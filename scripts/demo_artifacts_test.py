@@ -666,6 +666,39 @@ class DemoArtifactTests(unittest.TestCase):
             self.assertIn("skipped", (output / "prometheus-up.error.txt").read_text(encoding="utf-8"))
             self.assertIn("skipped", (output / "loki-business-logs.error.txt").read_text(encoding="utf-8"))
 
+    def test_collect_captures_known_investigation_from_owned_api(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            investigation_id = "d29ad40c-17b9-44f5-a09a-52b8c059de78"
+            with patch("demo_artifacts.capture_compose", return_value={"api"}), \
+                 patch("demo_artifacts.capture_queries"), \
+                 patch("demo_artifacts.collect_http") as capture:
+                output = collect("demo-test", root / "out", root, investigation_id=investigation_id)
+            self.assertEqual(investigation_id, (output / "investigation-id.txt").read_text())
+            urls = [call.args[0] for call in capture.call_args_list]
+            self.assertEqual(urls, [
+                f"http://127.0.0.1:28080/api/v1/investigations/{investigation_id}",
+                f"http://127.0.0.1:28080/api/v1/investigations/{investigation_id}/timeline?limit=100",
+            ])
+
+    def test_investigation_capture_rejects_invalid_id_and_skips_unowned_api(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            with patch("demo_artifacts.capture_compose", return_value=set()), \
+                 patch("demo_artifacts.capture_queries"), \
+                 patch("demo_artifacts.collect_http") as capture:
+                output = collect("demo-test", root / "out", root, investigation_id="../../other")
+            capture.assert_not_called()
+            self.assertIn("invalid", (output / "investigation.error.txt").read_text())
+
+            with patch("demo_artifacts.capture_compose", return_value=set()), \
+                 patch("demo_artifacts.capture_queries"), \
+                 patch("demo_artifacts.collect_http") as capture:
+                output = collect("demo-test", root / "out2", root, investigation_id="d29ad40c-17b9-44f5-a09a-52b8c059de78")
+            capture.assert_not_called()
+            self.assertIn("not running", (output / "investigation.error.txt").read_text())
+            self.assertEqual((output / "investigation-id.txt").read_text(), "d29ad40c-17b9-44f5-a09a-52b8c059de78")
+
     def test_smoke_failure_saves_redacted_bundle_and_preserves_cleanup(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

@@ -14,6 +14,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+import uuid
 from pathlib import Path
 
 
@@ -274,7 +275,7 @@ def capture_queries(output_dir, token, secrets, running_services):
         )
 
 
-def collect(project, output_dir, secret_dir, stage="unknown", exit_code=1):
+def collect(project, output_dir, secret_dir, stage="unknown", exit_code=1, investigation_id=""):
     output = Path(output_dir)
     output.mkdir(mode=0o700, parents=True, exist_ok=False)
     os.chmod(output, 0o700)
@@ -296,6 +297,22 @@ def collect(project, output_dir, secret_dir, stage="unknown", exit_code=1):
         except (OSError, UnicodeError):
             pass
     capture_queries(output, token, secrets, running_services)
+    if investigation_id:
+        try:
+            valid_id = str(uuid.UUID(investigation_id)) == investigation_id
+        except ValueError:
+            valid_id = False
+        if not valid_id:
+            write_capture(output / "investigation.error.txt", "skipped: invalid Investigation ID", secrets)
+        else:
+            write_capture(output / "investigation-id.txt", investigation_id, secrets)
+            if "api" not in running_services:
+                write_capture(output / "investigation.error.txt", "skipped: isolated Compose api service is not running", secrets)
+                return output
+            port = os.environ.get("RELYTHRA_API_PORT", "28080")
+            base = f"http://127.0.0.1:{port}/api/v1/investigations/{investigation_id}"
+            collect_http(base, output / "investigation.json", "", secrets)
+            collect_http(base + "/timeline?limit=100", output / "investigation-timeline.json", "", secrets)
     return output
 
 
@@ -306,9 +323,10 @@ def main():
     parser.add_argument("secret_dir")
     parser.add_argument("stage")
     parser.add_argument("exit_code", type=int)
+    parser.add_argument("investigation_id", nargs="?", default="")
     args = parser.parse_args()
     try:
-        output = collect(args.project, args.output_dir, args.secret_dir, args.stage, args.exit_code)
+        output = collect(args.project, args.output_dir, args.secret_dir, args.stage, args.exit_code, args.investigation_id)
     except (OSError, ValueError) as error:
         print(f"Could not create demo diagnostics bundle: {error}", file=sys.stderr)
         return 1

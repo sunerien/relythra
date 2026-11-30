@@ -27,7 +27,7 @@ cleanup() {
   if [ "$status" -ne 0 ]; then
     local artifact_root="${RELYTHRA_DEMO_ARTIFACT_DIR:-${TMPDIR:-/tmp}/relythra-demo-smoke-artifacts}"
     local artifact_dir="$artifact_root/$(date -u +%Y%m%dT%H%M%SZ)-$$-$RANDOM"
-    if ! (umask 077; python3 scripts/demo_artifacts.py "$project" "$artifact_dir" "$temp_dir" "$stage" "$status"); then
+    if ! (umask 077; python3 scripts/demo_artifacts.py "$project" "$artifact_dir" "$temp_dir" "$stage" "$status" "${investigation_id:-}"); then
       printf 'Could not save demo smoke diagnostics under %s\n' "$artifact_root" >&2
     fi
   fi
@@ -36,7 +36,7 @@ cleanup() {
       status=1
       local artifact_root="${RELYTHRA_DEMO_ARTIFACT_DIR:-${TMPDIR:-/tmp}/relythra-demo-smoke-artifacts}"
       local artifact_dir="$artifact_root/$(date -u +%Y%m%dT%H%M%SZ)-$$-$RANDOM"
-      if ! (umask 077; python3 scripts/demo_artifacts.py "$project" "$artifact_dir" "$temp_dir" "cleanup" "$status"); then
+      if ! (umask 077; python3 scripts/demo_artifacts.py "$project" "$artifact_dir" "$temp_dir" "cleanup" "$status" "${investigation_id:-}"); then
         printf 'Could not save demo smoke diagnostics under %s\n' "$artifact_root" >&2
       fi
     fi
