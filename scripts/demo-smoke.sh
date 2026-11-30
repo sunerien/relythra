@@ -103,17 +103,25 @@ stage="Grafana resolved webhook and evidence assertions"
 python3 scripts/demo-assert.py grafana-delivery "$investigation_id" RESOLVED
 python3 scripts/demo-assert.py healthy
 stage="deploy slow SQL fault fixture"
+slow_alert_started_at="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+investigation_id=""
 DEMO_ENABLE_FAULTS=true \
   DEMO_INVENTORY_RELEASE=slow-sql-fault \
   "${COMPOSE[@]}" up --force-recreate --no-build --no-deps --wait --wait-timeout 120 inventory
 stage="slow SQL fault telemetry assertions"
 python3 scripts/demo-assert.py slow-sql-fault
+stage="wait for slow SQL latency alert"
+investigation_id="$(python3 scripts/demo-assert.py wait-slow-sql-alert "$project" "$slow_alert_started_at")"
+test -n "$investigation_id"
+python3 scripts/demo-assert.py grafana-delivery "$investigation_id" FIRING
 stage="restore baseline inventory fixture"
 DEMO_ENABLE_FAULTS=false \
   DEMO_INVENTORY_RELEASE=baseline \
   "${COMPOSE[@]}" up --force-recreate --no-deps --wait --wait-timeout 120 inventory
 stage="slow SQL recovery telemetry assertions"
 python3 scripts/demo-assert.py slow-sql-recovered
+stage="verify slow SQL latency alert recovery"
+python3 scripts/demo-assert.py grafana-delivery "$investigation_id" RESOLVED
 stage="container identity and database isolation assertions"
 for service in api inventory orders; do
   test "$("${COMPOSE[@]}" exec -T "$service" awk '$1 == "Uid:" { print $2 }' /proc/1/status)" = "10001"
