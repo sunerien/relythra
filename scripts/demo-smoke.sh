@@ -3,6 +3,11 @@
 set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT_DIR"
+build_commit="$(git rev-parse HEAD)"
+if [ -n "$(git status --porcelain --untracked-files=all -- cmd internal migrations go.mod go.sum deploy/docker)" ]; then
+  printf 'Commit Go build inputs before registering their deployment source revision.\n' >&2
+  exit 1
+fi
 temp_dir="$(mktemp -d "${TMPDIR:-/tmp}/relythra-demo-smoke.XXXXXX")"
 chmod 700 "$temp_dir"
 project="relythra-demo-smoke-$$"
@@ -108,12 +113,26 @@ investigation_id=""
 DEMO_ENABLE_FAULTS=true \
   DEMO_INVENTORY_RELEASE=slow-sql-fault \
   "${COMPOSE[@]}" up --force-recreate --no-build --no-deps --wait --wait-timeout 120 inventory
+deployment_finished_at="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+stage="register slow SQL release configuration and actual deployment"
+release_id="$("${COMPOSE[@]}" exec -T postgres psql -U relythra -d relythra -qAt -v ON_ERROR_STOP=1 \
+  -v project_id="$project_id" -v service_id="$service_id" -v commit_sha="$build_commit" <<'SQL'
+INSERT INTO releases (project_id, service_id, version, commit_sha)
+VALUES (:'project_id', :'service_id', 'slow-sql-fault', :'commit_sha')
+RETURNING id;
+SQL
+)"
+test -n "$release_id"
+python3 scripts/demo-assert.py register-deployment "$project_id" "$service_id" "$release_id" \
+  "$build_commit" "$slow_alert_started_at" "$deployment_finished_at" > "$temp_dir/deployment.json"
 stage="slow SQL fault telemetry assertions"
 python3 scripts/demo-assert.py slow-sql-fault
 stage="wait for slow SQL latency alert"
 investigation_id="$(python3 scripts/demo-assert.py wait-slow-sql-alert "$project" "$slow_alert_started_at")"
 test -n "$investigation_id"
 python3 scripts/demo-assert.py grafana-delivery "$investigation_id" FIRING
+stage="slow SQL actual deployment Evidence timeline assertion"
+python3 scripts/demo-assert.py deployment-evidence "$investigation_id" "$temp_dir/deployment.json"
 stage="restore baseline inventory fixture"
 DEMO_ENABLE_FAULTS=false \
   DEMO_INVENTORY_RELEASE=baseline \

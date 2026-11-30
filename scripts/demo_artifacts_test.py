@@ -1,4 +1,5 @@
 import base64
+import copy
 import importlib.util
 import json
 import os
@@ -106,6 +107,124 @@ class SlowSQLAlertWaitTests(unittest.TestCase):
         self.assertIn("Demo inventory request latency high", run.call_args.kwargs["input"])
         self.assertIn("received_at >=", run.call_args.kwargs["input"])
         self.assertIn("started_at=2026-11-30T00:00:00Z", run.call_args.args[0])
+
+
+class DemoDeploymentEvidenceTests(unittest.TestCase):
+    def setUp(self):
+        spec = importlib.util.spec_from_file_location("demo_smoke_assert", ROOT / "scripts/demo-assert.py")
+        self.smoke = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(self.smoke)
+        self.event = {
+            "id": "deployment-id", "project_id": "project-id", "service_id": "inventory-id",
+            "release_id": "release-id", "environment": "demo", "status": "SUCCEEDED",
+            "version": "slow-sql-fault", "commit_sha": "a" * 40, "image_digest": "",
+            "started_at": "2026-11-30T00:00:00Z", "finished_at": "2026-11-30T00:00:05Z",
+            "instance_count": 1, "source_system": "manual", "event_version": 1,
+            "source_consistency": "UNVERIFIED", "source_conflicts": [], "source_reference": "",
+            "source_timezone": "UTC", "source_time_text": "2026-11-30T00:00:05Z",
+        }
+        summary_keys = (
+            "project_id", "release_id", "environment", "status", "version", "commit_sha",
+            "image_digest", "instance_count", "source_system", "event_version",
+            "source_consistency", "source_conflicts",
+        )
+        self.item = {
+            "id": "evidence-id", "investigation_id": "investigation-id",
+            "source_type": "DEPLOYMENT", "entity_type": "SERVICE",
+            "source_timezone": "UTC", "source_time_text": self.event["finished_at"],
+            "entity_id": "inventory-id", "completeness": "PARTIAL", "raw_reference": "",
+            "observed_start": self.event["started_at"], "observed_end": self.event["finished_at"],
+            "query_parameters": {"deployment_event_id": "deployment-id"},
+            "value_summary": {**{key: self.event[key] for key in summary_keys}, "finished": True},
+        }
+        self.timeline = {"investigation_id": "investigation-id", "items": [self.item]}
+
+    def register(self):
+        return self.smoke.register_deployment(
+            "project-id", "inventory-id", "release-id", "a" * 40,
+            "2026-11-30T00:00:00Z", "2026-11-30T00:00:05Z",
+        )
+
+    def test_registers_completed_deployment_with_management_auth(self):
+        with tempfile.TemporaryDirectory() as directory:
+            secret = Path(directory) / "management_token"
+            secret.write_text("test-management-token", encoding="utf-8")
+            with patch.dict(os.environ, {"RELYTHRA_MANAGEMENT_TOKEN_FILE": str(secret)}), \
+                 patch.object(self.smoke.urllib.request, "build_opener") as opener:
+                opener.return_value.open.return_value = FakeResponse(json.dumps({"data": self.event}).encode())
+                opener.return_value.open.return_value.status = 201
+                result = self.register()
+        self.assertEqual(result, self.event)
+        request = opener.return_value.open.call_args.args[0]
+        self.assertEqual(request.full_url, "http://127.0.0.1:28080/api/v1/deployment-events")
+        self.assertEqual(request.method, "POST")
+        self.assertEqual(request.get_header("Authorization"), "Bearer test-management-token")
+        body = json.loads(request.data)
+        self.assertEqual(body["external_deployment_id"], "demo-slow-sql-release-id")
+        for key in ("project_id", "service_id", "release_id", "commit_sha", "version", "status", "started_at", "finished_at"):
+            self.assertEqual(body[key], self.event[key])
+        self.assertNotIn("image_digest", body)
+        self.assertEqual(body["source_timezone"], "UTC")
+        self.assertEqual(opener.return_value.open.call_args.kwargs["timeout"], 12)
+
+    def test_rejects_registration_failure_and_changed_facts(self):
+        for field, wrong in (("status", "FAILED"), ("commit_sha", "b" * 40), ("release_id", "other"), ("id", "")):
+            with self.subTest(field=field), tempfile.TemporaryDirectory() as directory:
+                secret = Path(directory) / "management_token"
+                secret.write_text("test-management-token", encoding="utf-8")
+                response = FakeResponse(json.dumps({"data": {**self.event, field: wrong}}).encode())
+                response.status = 201
+                with patch.dict(os.environ, {"RELYTHRA_MANAGEMENT_TOKEN_FILE": str(secret)}), \
+                     patch.object(self.smoke.urllib.request, "build_opener") as opener:
+                    opener.return_value.open.return_value = response
+                    with self.assertRaises(AssertionError):
+                        self.register()
+        with tempfile.TemporaryDirectory() as directory:
+            secret = Path(directory) / "management_token"
+            secret.write_text("test-management-token", encoding="utf-8")
+            with patch.dict(os.environ, {"RELYTHRA_MANAGEMENT_TOKEN_FILE": str(secret)}), \
+                 patch.object(self.smoke.urllib.request, "build_opener") as opener:
+                opener.return_value.open.side_effect = self.smoke.urllib.error.HTTPError(
+                    "http://127.0.0.1:28080", 401, "unauthorized", {}, None,
+                )
+                with self.assertRaisesRegex(AssertionError, "HTTP 401"):
+                    self.register()
+
+    def test_timeline_requires_exact_deployment_facts_and_explicit_gaps(self):
+        assertion = self.smoke.assert_deployment_evidence_timeline
+        self.assertEqual(assertion(self.timeline, "investigation-id", self.event), self.item)
+        mutations = [
+            ([], "investigation_id", "other"), (["items", 0], "entity_id", "orders-id"),
+            (["items", 0], "investigation_id", "other"),
+            (["items", 0], "source_timezone", "Asia/Shanghai"),
+            (["items", 0], "entity_type", "HOST"), (["items", 0], "completeness", "COMPLETE"),
+            (["items", 0], "observed_start", "2026-11-30T00:00:01Z"),
+            (["items", 0], "observed_end", "2026-11-30T00:00:06Z"),
+            (["items", 0, "query_parameters"], "deployment_event_id", "other"),
+            (["items", 0, "value_summary"], "commit_sha", "b" * 40),
+            (["items", 0, "value_summary"], "status", "FAILED"),
+            (["items", 0, "value_summary"], "source_consistency", "MATCHED"),
+            (["items", 0, "value_summary"], "finished", False),
+        ]
+        for path, key, wrong in mutations:
+            candidate = copy.deepcopy(self.timeline)
+            target = candidate
+            for part in path:
+                target = target[part]
+            target[key] = wrong
+            with self.subTest(path=path, key=key), self.assertRaises(AssertionError):
+                assertion(candidate, "investigation-id", self.event)
+        with self.assertRaises(AssertionError):
+            assertion({"investigation_id": "investigation-id", "items": []}, "investigation-id", self.event)
+
+    def test_reads_same_investigation_timeline_and_evidence_deep_link(self):
+        responses = [(200, json.dumps({"data": self.timeline}).encode()), (200, json.dumps({"data": self.item}).encode())]
+        with patch.object(self.smoke, "http", side_effect=responses) as request, \
+             patch.object(self.smoke, "eventually", side_effect=lambda check, timeout: check()), \
+             patch("builtins.print"):
+            self.smoke.deployment_evidence("investigation-id", self.event)
+        self.assertIn("/investigations/investigation-id/timeline?source_type=DEPLOYMENT", request.call_args_list[0].args[1])
+        self.assertEqual(request.call_args_list[1].args[1], "/api/v1/evidence/evidence-id")
 
 
 class DemoPrometheusEvidenceTests(unittest.TestCase):

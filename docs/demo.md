@@ -110,12 +110,12 @@ docker compose -p relythra-demo -f deploy/compose/compose.yaml -f deploy/compose
 make demo-smoke
 ```
 
-需要 Python 3；脚本创建独立随机项目、随机 Secret、专用端口 28080/28081/23000/25432/28090/29090/23100/23001。验收结束只删除该项目的容器、网络、卷和临时 Secret。不要把这个脚本改成连接共享/生产数据库。
+需要 Python 3 和 Git；Go 构建输入（`cmd/`、`internal/`、`migrations/`、`go.mod`、`go.sum`、`deploy/docker/`）必须已经提交，以便记录本轮构建使用的 Commit。脚本创建独立随机项目、随机 Secret、专用端口 28080/28081/23000/25432/28090/29090/23100/23001。验收结束只删除该项目的容器、网络、卷和临时 Secret。不要把这个脚本改成连接共享/生产数据库。
 
 smoke 失败时，脚本会在系统临时目录（`$TMPDIR`，未设置时为 `/tmp`）下的 `relythra-demo-smoke-artifacts/` 创建一个权限为 `0700` 的运行目录，记录失败阶段与退出码，保存 Compose 服务状态、最近 100 行服务日志、Prometheus 的 `up`/订单延迟/服务身份查询、最近 15 分钟的 Loki 业务和 inventory 日志响应，以及运行中 Grafana 的健康响应。如果已获得 Investigation ID，还会保存该 ID，并在 API 运行时保存详情和时间线 API 响应（最多 100 条）。单文件最多 1 MiB；未运行或无法访问的数据源会留下对应的 `.error.txt`。所有文件权限为 `0600`，落盘前会移除本次随机 Secret 和常见 Authorization、token、password 字段。渲染后的 Compose 配置、环境变量与 Secret 文件不会进入诊断包；临时 Secret 仍会在退出时清理。
 
 可通过环境变量 `RELYTHRA_DEMO_ARTIFACT_DIR` 指定诊断包的父目录。成功运行不会创建诊断包。CI 中演示验收失败会上传诊断包并保留 3 天。失败诊断包可能包含演示日志和遥测数据，脱敏仅覆盖已知凭据和常见字段，应按诊断材料保管，分享前检查内容，不要提交到公开仓库或附加未脱敏的业务数据。
 
-检查项包括真实 Grafana 告警经 HMAC Webhook 写入控制面、真实业务请求、慢 SQL 故障与恢复期间的 Prometheus/Loki 信号、6 个 targets、业务/宿主机/非根 cgroup/Worker 样本、两种服务日志与标签、Viewer 面板、只读拒写、数据库权限、演示数据库中断/恢复、重启保留数据。Webhook 检查覆盖 FIRING/RESOLVED delivery、同一 Investigation 的 Grafana Evidence 与公开读取链接。同一调查还必须包含 Worker 自动采集的 Prometheus latency、Loki 业务日志和 8 类 Runtime HOST Evidence；每条 Runtime Evidence 都检查固定模板、HOST 归属、PARTIAL/MISSING 状态、数据缺口、原始引用以及 Evidence 深链。Runtime 的 PARTIAL/MISSING 结果是该受限演示环境的预期：smoke 不会伪造服务级 cgroup 映射或 Docker 生命周期事实。GitHub 自动采集与诊断候选仍由后续任务验证。任何组件没就绪都会失败并报告具体服务/缺失样本。首次下载镜像超时可在网络恢复后重新执行；不把重跑当作解决 flaky。
+检查项包括真实 Grafana 告警经 HMAC Webhook 写入控制面、真实业务请求、慢 SQL 故障与恢复期间的 Prometheus/Loki 信号、6 个 targets、业务/宿主机/非根 cgroup/Worker 样本、两种服务日志与标签、Viewer 面板、只读拒写、数据库权限、演示数据库中断/恢复、重启保留数据。Webhook 检查覆盖 FIRING/RESOLVED delivery、同一 Investigation 的 Grafana Evidence 与公开读取链接。同一调查还必须包含 Worker 自动采集的 Prometheus latency、Loki 业务日志和 8 类 Runtime HOST Evidence；每条 Runtime Evidence 都检查固定模板、HOST 归属、PARTIAL/MISSING 状态、数据缺口、原始引用以及 Evidence 深链。Runtime 的 PARTIAL/MISSING 结果是该受限演示环境的预期：smoke 不会伪造服务级 cgroup 映射或 Docker 生命周期事实。慢 SQL 容器发布健康后，脚本初始化 Release 配置，再通过带管理 Token 的固定 API 登记 `SUCCEEDED` DeploymentEvent，使用实际发布开始/完成时间和构建源 Commit。Grafana 延迟告警必须自动将该事件纳入同一 Investigation；验收核对部署 Evidence 的事件 ID、服务归属、Release、Commit、版本、状态、起止时间及 Evidence 深链。当前慢 SQL 版本由同一构建通过环境配置启用；本地构建缺少 registry manifest digest 和外部部署记录链接，部署证据必须保留 `UNVERIFIED`/`PARTIAL`。Release 是目录配置夹具，部署事件、候选关联和 Evidence 均经系统正常入口生成。GitHub 自动采集、代码变更关联与诊断候选仍由后续任务验证。任何组件没就绪都会失败并报告具体服务/缺失样本。首次下载镜像超时可在网络恢复后重新执行；不把重跑当作解决 flaky。
 
 `demo.sh up` 失败后不会清空数据；用 `status` 定位不健康组件，再用相同项目名和两个 compose 文件执行 `logs <service>`。不要输出 Secret、网关渲染文件或完整环境变量。Grafana 初始密码仅在空卷生效，修改 Secret 文件后应通过受控账号管理更新已有密码。
