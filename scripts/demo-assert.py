@@ -338,7 +338,9 @@ def inventory_request_logs(release, started_ns, slow):
         "query": selector,
         "limit": 100,
         "direction": "backward",
-        "start": str(started_ns),
+        # Container and host clocks can differ slightly; retain a bounded lookback
+        # so fast recovery logs are not excluded by the host-side marker.
+        "start": str(max(0, started_ns - 5_000_000_000)),
         "end": str(time.time_ns()),
     }), True)
     assert status == 200, ("Loki slow SQL query", status, raw[:200])

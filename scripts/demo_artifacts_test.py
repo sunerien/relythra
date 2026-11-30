@@ -260,6 +260,14 @@ class DemoLokiEvidenceTests(unittest.TestCase):
         spec.loader.exec_module(smoke)
         return smoke
 
+    def test_inventory_log_query_allows_bounded_clock_skew_before_marker(self):
+        smoke = self.load_smoke()
+        response = {"status": "success", "data": {"result": [{"values": [["1", json.dumps({"route": "/stock", "duration_ms": 2})]]}]}}
+        with patch.object(smoke, "http", return_value=(200, json.dumps(response).encode())) as call:
+            smoke.inventory_request_logs("baseline", 10_000_000_000, False)
+        query = smoke.urllib.parse.parse_qs(smoke.urllib.parse.urlparse(call.call_args.args[1]).query)
+        self.assertEqual(query["start"], [str(5_000_000_000)])
+
     def test_loki_post_probe_uses_form_query_and_requires_nonempty_success(self):
         smoke = self.load_smoke()
         result = {"status": "success", "data": {"resultType": "streams", "result": [{"stream": {"service": "inventory"}, "values": [["1", "request"]]}]}}
