@@ -109,6 +109,123 @@ class SlowSQLAlertWaitTests(unittest.TestCase):
         self.assertIn("started_at=2026-11-30T00:00:00Z", run.call_args.args[0])
 
 
+class SlowSQLDiagnosisEvidenceTests(unittest.TestCase):
+    def setUp(self):
+        spec = importlib.util.spec_from_file_location("demo_sql_smoke_assert", ROOT / "scripts/demo-assert.py")
+        self.smoke = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(self.smoke)
+        self.since = "2026-11-30T00:00:00Z"
+        common = {
+            "investigation_id": "demo-investigation", "entity_type": "SERVICE", "entity_id": "inventory-id",
+            "completeness": "PARTIAL", "observed_start": self.since, "observed_end": "2026-11-30T00:05:00Z",
+        }
+        self.metric = dict(common, id="metric-id", source_type="PROMETHEUS",
+                           query_parameters={"template_id": "prometheus.database.query_latency.v1", "template_version": 1},
+                           raw_reference="http://observability-gateway:9090/api/v1/query_range?query=db",
+                           value_summary={"series": [{"labels": {"operation": "SELECT"}, "samples": [{
+                               "timestamp": "2026-11-30T00:01:00Z", "value": 0.4,
+                           }]}]})
+        self.log = dict(common, id="log-id", source_type="LOKI",
+                        query_parameters={"template_id": "loki.service.slow_queries.v1", "template_version": 1},
+                        raw_reference="http://observability-gateway:3100/loki/api/v1/query_range?query=slow",
+                        value_summary={"entries": [{
+                            "timestamp": "2026-11-30T00:01:01Z", "outside_time_window": False,
+                            "labels": {"project": "relythra-demo", "service": "inventory", "env": "demo"},
+                            "line": {"trust": "untrusted_data", "source": "loki", "content": json.dumps({
+                                "msg": "slow query observed", "operation": "SELECT", "duration_ms": 200, "success": True,
+                            })},
+                        }]})
+        self.timeline = {"investigation_id": "demo-investigation", "total": 2, "has_more": False, "items": [self.metric, self.log]}
+        self.candidate = {
+            "rule_id": "slow-query-latency-correlation.v1", "fault_type": "DATABASE_PERFORMANCE",
+            "entity_type": "SERVICE", "entity_id": "inventory-id", "confidence": "LOW",
+            "support_evidence_ids": ["metric-id", "log-id"], "contradict_evidence_ids": [],
+            "missing_requirements": ["complete_source_evidence"],
+        }
+        self.diagnosis = {
+            "investigation_id": "demo-investigation", "evidence_total": 2, "evidence_truncated": False,
+            "status": "CANDIDATES_FOUND", "candidates": [self.candidate],
+        }
+
+    def verify(self):
+        return self.smoke.assert_slow_sql_diagnosis(self.timeline, self.diagnosis, "demo-investigation", "inventory-id", self.since)
+
+    def test_requires_real_database_samples_slow_log_and_cited_candidate(self):
+        self.assertEqual(set(self.verify()), {"metric-id", "log-id"})
+        self.metric["completeness"] = self.log["completeness"] = "COMPLETE"
+        self.candidate.update(confidence="MEDIUM", missing_requirements=[])
+        self.verify()
+
+    def test_rejects_wrong_scope_missing_links_or_unsupported_confidence(self):
+        mutations = [
+            (self.timeline, "investigation_id", "other"), (self.timeline, "has_more", True),
+            (self.diagnosis, "investigation_id", "other"), (self.diagnosis, "evidence_truncated", True),
+            (self.diagnosis, "status", "INCONCLUSIVE"), (self.diagnosis, "evidence_total", 5),
+            (self.candidate, "entity_id", "orders-id"), (self.candidate, "fault_type", "OTHER"),
+            (self.candidate, "support_evidence_ids", ["metric-id", "unknown-id"]),
+            (self.candidate, "contradict_evidence_ids", ["unknown-id"]), (self.candidate, "confidence", "MEDIUM"),
+            (self.candidate, "missing_requirements", []), (self.metric, "entity_id", "orders-id"),
+            (self.metric, "investigation_id", "other"), (self.metric, "completeness", "MISSING"),
+            (self.log, "raw_reference", ""),
+            (self.log, "raw_reference", "http://user:secret@observability-gateway:3100/loki/api/v1/query_range"),
+            (self.metric["query_parameters"], "template_id", "prometheus.service.latency.v1"),
+            (self.metric["query_parameters"], "template_version", 2),
+        ]
+        for target, key, value in mutations:
+            old = copy.deepcopy(target[key])
+            target[key] = value
+            with self.subTest(key=key, value=value), self.assertRaises(AssertionError):
+                self.verify()
+            target[key] = old
+
+    def test_rejects_invalid_old_or_non_database_samples_and_request_only_logs(self):
+        sample = self.metric["value_summary"]["series"][0]["samples"][0]
+        series = self.metric["value_summary"]["series"][0]
+        entry = self.log["value_summary"]["entries"][0]
+        mutations = [(sample, "value", v) for v in [0, 0.01, float("nan"), float("inf"), True, "0.4"]]
+        mutations += [(sample, "timestamp", v) for v in ["", "invalid", "2026-11-29T23:59:59Z", "2026-11-30T00:05:01Z"]]
+        mutations += [(series, "labels", {"operation": "HTTP"}), (entry, "outside_time_window", True),
+                      (entry, "timestamp", "2026-11-29T23:59:59Z"),
+                      (entry, "labels", {"service": "orders"}),
+                      (entry["line"], "trust", "trusted"),
+                      (entry["line"], "content", json.dumps({"msg": "request completed", "duration_ms": 200})),
+                      (entry["line"], "content", json.dumps({"msg": "slow query observed", "operation": "SELECT", "duration_ms": -1})),
+                      (entry["line"], "content", "invalid")]
+        for target, key, value in mutations:
+            old = copy.deepcopy(target[key])
+            target[key] = value
+            with self.subTest(key=key, value=value), self.assertRaises(AssertionError):
+                self.verify()
+            target[key] = old
+
+    def test_reads_diagnosis_and_every_supporting_evidence_deep_link(self):
+        paths = []
+        def http(port, path):
+            self.assertEqual(port, 28080)
+            paths.append(path)
+            if "/timeline?" in path:
+                data = self.timeline
+            elif path.endswith("/diagnosis"):
+                data = self.diagnosis
+            else:
+                data = {"metric-id": self.metric, "log-id": self.log}[path.rsplit("/", 1)[-1]]
+            return 200, json.dumps({"data": data}).encode()
+        with patch.object(self.smoke, "http", side_effect=http), \
+             patch.object(self.smoke, "eventually", side_effect=lambda check, timeout: check()), \
+             patch("builtins.print"):
+            self.smoke.slow_sql_diagnosis("demo-investigation", "inventory-id", self.since)
+        self.assertIn("/api/v1/evidence/metric-id", paths)
+        self.assertIn("/api/v1/evidence/log-id", paths)
+        self.assertIn("/api/v1/investigations/demo-investigation/diagnosis", paths)
+
+    def test_rejects_deep_link_with_changed_facts(self):
+        responses = [self.timeline, self.diagnosis, dict(self.metric, entity_id="other-service")]
+        with patch.object(self.smoke, "http", side_effect=[(200, json.dumps({"data": data}).encode()) for data in responses]), \
+             patch.object(self.smoke, "eventually", side_effect=lambda check, timeout: check()), \
+             self.assertRaises(AssertionError):
+            self.smoke.slow_sql_diagnosis("demo-investigation", "inventory-id", self.since)
+
+
 class DemoDeploymentEvidenceTests(unittest.TestCase):
     def setUp(self):
         spec = importlib.util.spec_from_file_location("demo_smoke_assert", ROOT / "scripts/demo-assert.py")
@@ -323,7 +440,7 @@ class DemoPrometheusEvidenceTests(unittest.TestCase):
         self.assertEqual(mapping["environment"], "demo")
         self.assertEqual(mapping["source_type"], "PROMETHEUS")
         self.assertEqual(mapping["public_settings"]["endpoint"], "http://observability-gateway:9090")
-        self.assertEqual(mapping["template_ids"], ["prometheus.service.latency.v1"])
+        self.assertEqual(mapping["template_ids"], ["prometheus.service.latency.v1", "prometheus.database.query_latency.v1"])
         self.assertEqual(mapping["secret_ref"], "file:/run/relythra-secrets/observability_token")
 
     def test_accepts_populated_latency_evidence_for_requested_investigation(self):

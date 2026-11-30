@@ -18,6 +18,7 @@ from demo_assertions import (
     assert_loki_evidence_timeline,
     assert_prometheus_evidence_timeline,
     assert_runtime_evidence_timeline,
+    assert_slow_sql_diagnosis,
     loki_mapping_payload,
     prometheus_mapping_payload,
     runtime_mapping_payload,
@@ -304,6 +305,28 @@ def runtime_evidence(investigation_id, host_id):
     print(f"Worker Runtime Evidence (8 fixed templates) verified for Investigation {investigation_id}")
 
 
+def slow_sql_diagnosis(investigation_id, service_id, since):
+    def collected():
+        status, raw = http(28080, f"/api/v1/investigations/{investigation_id}/timeline?limit=100")
+        assert status == 200, ("Slow SQL timeline read", status)
+        timeline = json.loads(raw).get("data")
+        assert isinstance(timeline, dict), "Slow SQL timeline has no data"
+        status, raw = http(28080, f"/api/v1/investigations/{investigation_id}/diagnosis")
+        assert status == 200, ("Slow SQL diagnosis read", status)
+        diagnosis = json.loads(raw).get("data")
+        assert isinstance(diagnosis, dict), "Slow SQL diagnosis has no data"
+        items = assert_slow_sql_diagnosis(timeline, diagnosis, investigation_id, service_id, since)
+        for evidence_id, item in items.items():
+            status, raw = http(28080, f"/api/v1/evidence/{evidence_id}")
+            evidence = json.loads(raw).get("data") if status == 200 else None
+            assert isinstance(evidence, dict), "Slow SQL Evidence deep link is unavailable"
+            for key in ("id", "investigation_id", "entity_type", "entity_id", "source_type", "completeness",
+                        "query_parameters", "value_summary", "raw_reference", "observed_start", "observed_end"):
+                assert evidence.get(key) == item.get(key), f"Slow SQL Evidence deep link mismatch for {key}"
+
+    eventually(collected, timeout=180)
+    print(f"Slow SQL database metric, query log and cited rule candidate verified for Investigation {investigation_id}")
+
 def prime_prometheus_latency():
     query = 'histogram_quantile(0.95, sum by (le, route) (rate(demo_http_request_duration_seconds_bucket{service="inventory",env="demo"}[5m])))'
 
@@ -495,6 +518,8 @@ if __name__ == "__main__":
     elif mode == "deployment-evidence":
         with open(sys.argv[3], encoding="utf-8") as source:
             deployment_evidence(sys.argv[2], json.load(source))
+    elif mode == "slow-sql-diagnosis":
+        slow_sql_diagnosis(*sys.argv[2:5])
     elif mode == "slow-sql-fault":
         slow_sql_fault()
     elif mode == "slow-sql-recovered":

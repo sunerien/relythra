@@ -1,10 +1,12 @@
 """Pure assertions shared by the disposable demo smoke and its unit tests."""
 
+import datetime
 import json
 import math
 import urllib.parse
 
 PROMETHEUS_LATENCY_TEMPLATE = "prometheus.service.latency.v1"
+DATABASE_LATENCY_TEMPLATE = "prometheus.database.query_latency.v1"
 LOKI_REQUEST_TEMPLATE = "loki.service.slow_queries.v1"
 RUNTIME_EVIDENCE_TEMPLATES = (
     "prometheus.runtime.host.cpu.v1",
@@ -64,7 +66,7 @@ def prometheus_mapping_payload(project_id, service_id):
         "environment": "demo",
         "source_type": "PROMETHEUS",
         "public_settings": {"endpoint": "http://observability-gateway:9090"},
-        "template_ids": [PROMETHEUS_LATENCY_TEMPLATE],
+        "template_ids": [PROMETHEUS_LATENCY_TEMPLATE, DATABASE_LATENCY_TEMPLATE],
         "secret_ref": "file:/run/relythra-secrets/observability_token",
     }
 
@@ -282,3 +284,89 @@ def assert_loki_evidence_timeline(timeline, investigation_id, service_id):
             if isinstance(duration, (int, float)) and not isinstance(duration, bool) and math.isfinite(duration) and duration >= 0:
                 return item
     raise AssertionError("Loki Evidence has no Inventory stock request log with finite duration")
+
+
+def evidence_time(value):
+    try:
+        parsed = datetime.datetime.fromisoformat(value.replace("Z", "+00:00"))
+        assert parsed.tzinfo is not None, "Evidence timestamp has no timezone"
+        return parsed
+    except (AttributeError, TypeError, ValueError):
+        raise AssertionError("Evidence timestamp is invalid") from None
+
+
+def assert_slow_sql_diagnosis(timeline, diagnosis, investigation_id, service_id, since):
+    assert timeline.get("investigation_id") == investigation_id, "Slow SQL timeline investigation ownership"
+    items = timeline.get("items")
+    assert isinstance(items, list) and not timeline.get("has_more"), "Slow SQL timeline is incomplete"
+    assert timeline.get("total") == len(items), "Slow SQL timeline is truncated"
+    assert diagnosis.get("investigation_id") == investigation_id, "Slow SQL diagnosis investigation ownership"
+    assert diagnosis.get("status") == "CANDIDATES_FOUND", "Slow SQL candidate is missing"
+    assert not diagnosis.get("evidence_truncated") and diagnosis.get("evidence_total") == len(items), "Slow SQL diagnosis snapshot is incomplete"
+    candidates = [candidate for candidate in diagnosis.get("candidates", [])
+                  if candidate.get("rule_id") == "slow-query-latency-correlation.v1"]
+    assert len(candidates) == 1, "Expected one slow SQL rule candidate"
+    candidate = candidates[0]
+    assert candidate.get("entity_type") == "SERVICE" and candidate.get("entity_id") == service_id, "Slow SQL candidate service ownership"
+    assert candidate.get("fault_type") == "DATABASE_PERFORMANCE", "Slow SQL candidate fault type"
+    assert candidate.get("contradict_evidence_ids") == [], "Unexpected slow SQL counterevidence references"
+    support = candidate.get("support_evidence_ids")
+    assert isinstance(support, list) and len(support) == 2 and len(set(support)) == 2, "Slow SQL supporting Evidence references"
+    by_id = {item.get("id"): item for item in items}
+    assert all(evidence_id in by_id for evidence_id in support), "Slow SQL citation is missing from timeline"
+    selected = {evidence_id: by_id[evidence_id] for evidence_id in support}
+    expected = {("PROMETHEUS", DATABASE_LATENCY_TEMPLATE), ("LOKI", LOKI_REQUEST_TEMPLATE)}
+    actual = set()
+    start = evidence_time(since)
+    sample_times, log_times = [], []
+    for item in selected.values():
+        assert item.get("investigation_id") == investigation_id, "Slow SQL Evidence investigation ownership"
+        assert item.get("entity_type") == "SERVICE" and item.get("entity_id") == service_id, "Slow SQL Evidence service ownership"
+        assert item.get("completeness") in ("COMPLETE", "PARTIAL"), "Slow SQL Evidence is unavailable"
+        query = item.get("query_parameters", {})
+        assert query.get("template_version") == 1, "Slow SQL template version"
+        pair = (item.get("source_type"), query.get("template_id"))
+        assert pair in expected, "Slow SQL Evidence uses an unexpected template"
+        actual.add(pair)
+        source = urllib.parse.urlparse(item.get("raw_reference", ""))
+        port, path = (9090, "/api/v1/query_range") if pair[0] == "PROMETHEUS" else (3100, "/loki/api/v1/query_range")
+        assert (source.scheme, source.hostname, source.port, source.path) == ("http", "observability-gateway", port, path), "Slow SQL original source reference"
+        assert source.username is None and source.password is None, "Slow SQL source reference contains credentials"
+        observed_start, observed_end = evidence_time(item.get("observed_start")), evidence_time(item.get("observed_end"))
+        lower = max(start, observed_start)
+        summary = item.get("value_summary", {})
+        if pair[0] == "PROMETHEUS":
+            for series in summary.get("series", []):
+                if series.get("labels", {}).get("operation") != "SELECT":
+                    continue
+                for sample in series.get("samples", []):
+                    value = sample.get("value")
+                    at = evidence_time(sample.get("timestamp"))
+                    if isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value) and value >= 0.15 and lower <= at <= observed_end:
+                        sample_times.append(at)
+        else:
+            for entry in summary.get("entries", []):
+                labels, line = entry.get("labels", {}), entry.get("line", {})
+                if not all(labels.get(key) == value for key, value in {"project": "relythra-demo", "service": "inventory", "env": "demo"}.items()):
+                    continue
+                if line.get("trust") != "untrusted_data" or line.get("source") != "loki" or entry.get("outside_time_window"):
+                    continue
+                try:
+                    log = json.loads(line.get("content"))
+                except (ValueError, TypeError):
+                    continue
+                if not isinstance(log, dict) or log.get("msg") != "slow query observed" or log.get("operation") != "SELECT":
+                    continue
+                duration = log.get("duration_ms")
+                at = evidence_time(entry.get("timestamp"))
+                if isinstance(duration, (int, float)) and not isinstance(duration, bool) and math.isfinite(duration) and duration >= 150 and log.get("success") is True and lower <= at <= observed_end:
+                    log_times.append(at)
+    assert actual == expected and sample_times and log_times, "Slow SQL database samples or slow query logs are missing from the deployment window"
+    overlap_start = max(evidence_time(item["observed_start"]) for item in selected.values())
+    overlap_end = min(evidence_time(item["observed_end"]) for item in selected.values())
+    assert any(overlap_start <= at <= overlap_end for at in sample_times) and any(overlap_start <= at <= overlap_end for at in log_times), "Slow SQL supporting observations do not overlap"
+    complete = all(item["completeness"] == "COMPLETE" for item in selected.values())
+    assert candidate.get("confidence") == ("MEDIUM" if complete else "LOW"), "Slow SQL confidence must reflect source completeness"
+    if not complete:
+        assert "complete_source_evidence" in candidate.get("missing_requirements", []), "Slow SQL source completeness gap is missing"
+    return selected

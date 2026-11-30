@@ -133,6 +133,10 @@ test -n "$investigation_id"
 python3 scripts/demo-assert.py grafana-delivery "$investigation_id" FIRING
 stage="slow SQL actual deployment Evidence timeline assertion"
 python3 scripts/demo-assert.py deployment-evidence "$investigation_id" "$temp_dir/deployment.json"
+stage="slow SQL collected database metric, query log and rule candidate assertion"
+python3 scripts/demo-assert.py slow-sql-diagnosis "$investigation_id" "$service_id" "$deployment_finished_at"
+stage="slow SQL Runtime Evidence timeline assertion"
+python3 scripts/demo-assert.py runtime-evidence "$investigation_id" demo-host
 stage="restore baseline inventory fixture"
 DEMO_ENABLE_FAULTS=false \
   DEMO_INVENTORY_RELEASE=baseline \
