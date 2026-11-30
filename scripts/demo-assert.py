@@ -3,6 +3,7 @@
 import base64
 import json
 import os
+import subprocess
 import sys
 import time
 import urllib.error
@@ -290,6 +291,40 @@ def grafana_delivery(investigation_id, expected_status):
     print(f"Grafana signed {expected_status} delivery and Evidence verified for Investigation {investigation_id}")
 
 
+def find_latency_investigation(project, started_at):
+    query = """
+SELECT i.id FROM alert_deliveries d
+JOIN alerts a ON a.id = d.alert_id
+JOIN projects p ON p.id = a.project_id
+JOIN services s ON s.id = a.service_id
+JOIN incidents n ON n.alert_id = a.id
+JOIN investigations i ON i.incident_id = n.id
+WHERE p.slug = 'relythra-demo' AND s.slug = 'inventory'
+  AND a.labels->>'alertname' = 'Demo inventory request latency high'
+  AND d.delivery_status = 'FIRING' AND d.mapping_status = 'MATCHED'
+  AND d.received_at >= :'started_at'::timestamptz
+ORDER BY d.received_at LIMIT 1;
+"""
+    command = ["docker", "compose", "--env-file", "/dev/null", "--project-name", project,
+               "--file", "deploy/compose/compose.yaml", "--file", "deploy/compose/demo.yaml",
+               "exec", "-T", "postgres", "psql", "-U", "relythra", "-d", "relythra",
+               "-v", "ON_ERROR_STOP=1", "-v", f"started_at={started_at}", "-At"]
+    result = subprocess.run(command, input=query, text=True, capture_output=True, check=True, timeout=15)
+    return result.stdout.strip()
+
+
+def wait_for_latency_alert(project, started_at):
+    deadline = time.monotonic() + 180
+    while time.monotonic() < deadline:
+        status, raw = http(28090, "/orders")
+        assert status == 200 and json.loads(raw).get("available") == 42, ("slow SQL workload", status)
+        investigation_id = find_latency_investigation(project, started_at)
+        if investigation_id:
+            return investigation_id
+        time.sleep(2)
+    raise AssertionError("Timed out waiting for the Inventory latency alert after slow SQL workload")
+
+
 def prometheus_scalar(query):
     status, raw = http(29090, "/api/v1/query?" + urllib.parse.urlencode({"query": query}), True)
     assert status == 200, ("Prometheus query", query, status)
@@ -303,7 +338,9 @@ def inventory_request_logs(release, started_ns, slow):
         "query": selector,
         "limit": 100,
         "direction": "backward",
-        "start": str(started_ns),
+        # Container and host clocks can differ slightly; retain a bounded lookback
+        # so fast recovery logs are not excluded by the host-side marker.
+        "start": str(max(0, started_ns - 5_000_000_000)),
         "end": str(time.time_ns()),
     }), True)
     assert status == 200, ("Loki slow SQL query", status, raw[:200])
@@ -396,6 +433,8 @@ if __name__ == "__main__":
         prime_prometheus_latency()
     elif mode == "grafana-delivery":
         grafana_delivery(sys.argv[2], sys.argv[3])
+    elif mode == "wait-slow-sql-alert":
+        print(wait_for_latency_alert(sys.argv[2], sys.argv[3]))
     elif mode == "slow-sql-fault":
         slow_sql_fault()
     elif mode == "slow-sql-recovered":

@@ -63,6 +63,51 @@ class DemoAlertRuleTests(unittest.TestCase):
                 assert_demo_alert_rules(invalid)
 
 
+class SlowSQLAlertWaitTests(unittest.TestCase):
+    def test_sends_requests_until_matching_alert_arrives(self):
+        spec = importlib.util.spec_from_file_location("demo_smoke_assert", ROOT / "scripts/demo-assert.py")
+        smoke = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(smoke)
+        with patch.object(smoke, "http", return_value=(200, b'{"available": 42}')) as request, \
+             patch.object(smoke, "find_latency_investigation", side_effect=["", "", "investigation-id"]) as find, \
+             patch.object(smoke.time, "sleep"):
+            self.assertEqual(smoke.wait_for_latency_alert("demo-project", "2026-11-30T00:00:00Z"), "investigation-id")
+        self.assertEqual(request.call_count, 3)
+        self.assertEqual(find.call_count, 3)
+
+    def test_rejects_failed_workload_request(self):
+        spec = importlib.util.spec_from_file_location("demo_smoke_assert", ROOT / "scripts/demo-assert.py")
+        smoke = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(smoke)
+        with patch.object(smoke, "http", return_value=(503, b'{}')), \
+             patch.object(smoke, "find_latency_investigation") as find:
+            with self.assertRaisesRegex(AssertionError, "slow SQL workload"):
+                smoke.wait_for_latency_alert("demo-project", "2026-11-30T00:00:00Z")
+        find.assert_not_called()
+
+    def test_times_out_when_no_matching_alert_arrives(self):
+        spec = importlib.util.spec_from_file_location("demo_smoke_assert", ROOT / "scripts/demo-assert.py")
+        smoke = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(smoke)
+        with patch.object(smoke.time, "monotonic", side_effect=[0, 1, 181]), \
+             patch.object(smoke.time, "sleep"), \
+             patch.object(smoke, "http", return_value=(200, b'{"available": 42}')), \
+             patch.object(smoke, "find_latency_investigation", return_value=""):
+            with self.assertRaisesRegex(AssertionError, "Timed out.*latency alert"):
+                smoke.wait_for_latency_alert("demo-project", "2026-11-30T00:00:00Z")
+
+    def test_query_selects_latency_alert_and_started_delivery(self):
+        spec = importlib.util.spec_from_file_location("demo_smoke_assert", ROOT / "scripts/demo-assert.py")
+        smoke = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(smoke)
+        with patch.object(smoke.subprocess, "run") as run:
+            run.return_value.stdout = "id\n"
+            self.assertEqual(smoke.find_latency_investigation("demo-project", "2026-11-30T00:00:00Z"), "id")
+        self.assertIn("Demo inventory request latency high", run.call_args.kwargs["input"])
+        self.assertIn("received_at >=", run.call_args.kwargs["input"])
+        self.assertIn("started_at=2026-11-30T00:00:00Z", run.call_args.args[0])
+
+
 class DemoPrometheusEvidenceTests(unittest.TestCase):
     def test_accepts_finite_positive_prometheus_range_latency(self):
         response = {"status": "success", "data": {"resultType": "matrix", "result": [
@@ -214,6 +259,14 @@ class DemoLokiEvidenceTests(unittest.TestCase):
         smoke = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(smoke)
         return smoke
+
+    def test_inventory_log_query_allows_bounded_clock_skew_before_marker(self):
+        smoke = self.load_smoke()
+        response = {"status": "success", "data": {"result": [{"values": [["1", json.dumps({"route": "/stock", "duration_ms": 2})]]}]}}
+        with patch.object(smoke, "http", return_value=(200, json.dumps(response).encode())) as call:
+            smoke.inventory_request_logs("baseline", 10_000_000_000, False)
+        query = smoke.urllib.parse.parse_qs(smoke.urllib.parse.urlparse(call.call_args.args[1]).query)
+        self.assertEqual(query["start"], [str(5_000_000_000)])
 
     def test_loki_post_probe_uses_form_query_and_requires_nonempty_success(self):
         smoke = self.load_smoke()

@@ -78,7 +78,7 @@ node_exporter 只读挂载 `/proc` 与 `/sys`，采集 CPU、内存、负载与�
 docker compose -p relythra-demo -f deploy/compose/compose.yaml -f deploy/compose/demo.yaml up -d --build --no-deps inventory
 ```
 
-所有故障测试默认关闭。`DEMO_ENABLE_FAULTS=true` 仅对显式重建的 inventory 容器生效：inventory 的真实 `/stock` 调用先执行固定 `SELECT pg_sleep(0.2)`，然后读取种子库存，业务请求总预算为 2 秒；同一开关也启用容器内 `GET /internal/test/slow-query`，该独立测试请求预算为 1 秒。无任意 SQL/命令输入，无公开管理端口。`make demo-smoke` 在自己的隔离 Compose 项目里用 `baseline → slow-sql-fault → baseline` 重建 inventory，经 orders 业务入口发送请求，再核对 orders Prometheus 延迟直方图和 inventory Loki `duration_ms` 日志，最后验证指标/日志回到基线。该受控 SQL 延迟是 Issue #16 的故障夹具切片，不代表 Grafana 告警、Relythra Investigation、Evidence 采集或诊断候选端到端链路已经实现；不能把测试编排状态写进观测日志当根因答案。
+所有故障测试默认关闭。`DEMO_ENABLE_FAULTS=true` 仅对显式重建的 inventory 容器生效：inventory 的真实 `/stock` 调用先执行固定 `SELECT pg_sleep(0.2)`，然后读取种子库存，业务请求总预算为 2 秒；同一开关也启用容器内 `GET /internal/test/slow-query`，该独立测试请求预算为 1 秒。无任意 SQL/命令输入，无公开管理端口。`make demo-smoke` 在自己的隔离 Compose 项目里用 `baseline → slow-sql-fault → baseline` 重建 inventory，经 orders 业务入口发送请求，再核对 orders Prometheus 延迟直方图和 inventory Loki `duration_ms` 日志，最后验证指标/日志回到基线。脚本继续发送请求并等待该延迟规则的 FIRING 通知，按告警名称和接收时间查找对应 Investigation，恢复基线后检查同一 Investigation 的 RESOLVED 通知和 Grafana Evidence。该自动关联仍需要在 Compose 环境中验证；完整慢 SQL 证据链还需验证部署、代码变更、Worker 采集和诊断候选。测试编排状态不能写入观测日志当作根因答案。
 
 数据库断开：inventory/orders 的 `/health/ready` 返回 503，业务请求 503，`/health/live` 保持 200；控制面数据库独立，Relythra readiness 不受演示数据库影响。恢复 demo 数据库后自动重连，不自动执行重启、扩容、回滚。
 
