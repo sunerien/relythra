@@ -8,8 +8,10 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 )
 
 type stockFake struct {
@@ -62,6 +64,9 @@ func TestOrdersCallsInventoryAndRecordsTelemetry(t *testing.T) {
 		if !strings.Contains(metrics, want) {
 			t.Fatalf("missing %s: %s", want, metrics)
 		}
+	}
+	if strings.Contains(metrics, "db_client_query_duration_seconds") {
+		t.Fatal("orders emitted database telemetry for an HTTP upstream call")
 	}
 	decoder := json.NewDecoder(&logs)
 	for decoder.More() {
@@ -165,4 +170,124 @@ func TestOrdersRejectsMissingOrOversizedInventoryData(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestInventoryRecordsDatabaseCallsAcrossNormalEntryPoints(t *testing.T) {
+	for _, failed := range []bool{false, true} {
+		t.Run(map[bool]string{false: "success", true: "failure"}[failed], func(t *testing.T) {
+			var logs bytes.Buffer
+			store := stockFake{quantity: 42}
+			if failed {
+				store.err = errors.New("password=private-database-error")
+			}
+			cfg := demoConfig("inventory")
+			cfg.EnableFaults = true
+			handler, err := NewHandler(cfg, store, nil, slog.New(slog.NewJSONHandler(&logs, nil)))
+			if err != nil {
+				t.Fatal(err)
+			}
+			// Readiness executes Stock once, stock executes delay then Stock on
+			// success, and the test endpoint executes the delay query once.
+			for _, path := range []string{"/health/ready", "/stock", "/internal/test/slow-query"} {
+				response := request(handler, path)
+				wantStatus := http.StatusOK
+				if failed {
+					wantStatus = http.StatusServiceUnavailable
+				}
+				if response.Code != wantStatus {
+					t.Fatalf("%s status=%d", path, response.Code)
+				}
+			}
+			wantCount := "4"
+			if failed {
+				wantCount = "3"
+			}
+			metrics := request(handler, "/metrics").Body.String()
+			for _, want := range []string{
+				`# TYPE db_client_query_duration_seconds histogram`,
+				`db_client_query_duration_seconds_count{service="inventory",operation="SELECT"} ` + wantCount,
+				`db_client_query_duration_seconds_bucket{service="inventory",operation="SELECT",le="+Inf"} ` + wantCount,
+			} {
+				if !strings.Contains(metrics, want) {
+					t.Fatalf("missing %s in %s", want, metrics)
+				}
+			}
+			if strings.Contains(logs.String()+metrics, "private-database-error") {
+				t.Fatal("database error leaked into telemetry")
+			}
+		})
+	}
+}
+
+func TestDatabaseObservationUsesRealDurationAndBoundedSlowLog(t *testing.T) {
+	var logs bytes.Buffer
+	logger := slog.New(slog.NewJSONHandler(&logs, nil))
+	metrics := &telemetry{service: "inventory"}
+	metrics.recordQuery(149*time.Millisecond, nil, logger)
+	metrics.recordQuery(150*time.Millisecond, nil, logger)
+	metrics.recordQuery(200*time.Millisecond, errors.New("password=private-database-error"), logger)
+	response := httptest.NewRecorder()
+	metrics.serve(response, httptest.NewRequest("GET", "/metrics", nil))
+	body := response.Body.String()
+	for _, want := range []string{
+		`db_client_query_duration_seconds_bucket{service="inventory",operation="SELECT",le="0.1"} 0`,
+		`db_client_query_duration_seconds_bucket{service="inventory",operation="SELECT",le="0.5"} 3`,
+		`db_client_query_duration_seconds_count{service="inventory",operation="SELECT"} 3`,
+	} {
+		if !strings.Contains(body, want) {
+			t.Fatalf("missing %s in %s", want, body)
+		}
+	}
+	decoder := json.NewDecoder(&logs)
+	for _, expected := range []struct {
+		duration float64
+		success  bool
+	}{{150, true}, {200, false}} {
+		var event map[string]any
+		if err := decoder.Decode(&event); err != nil {
+			t.Fatal(err)
+		}
+		if event["msg"] != "slow query observed" || event["operation"] != "SELECT" || event["duration_ms"] != expected.duration || event["success"] != expected.success {
+			t.Fatalf("unexpected database log: %v", event)
+		}
+	}
+	if decoder.More() || strings.Contains(logs.String(), "private-database-error") {
+		t.Fatalf("unexpected slow query logs: %s", logs.String())
+	}
+}
+
+type timedStock struct{ stockFake }
+
+func (s timedStock) Stock(ctx context.Context) (int, error) {
+	time.Sleep(10 * time.Millisecond)
+	return s.stockFake.Stock(ctx)
+}
+
+func (s timedStock) SlowQuery(ctx context.Context) error {
+	time.Sleep(10 * time.Millisecond)
+	return s.stockFake.SlowQuery(ctx)
+}
+
+func TestDatabaseTelemetryMeasuresBothQueryDurations(t *testing.T) {
+	cfg := demoConfig("inventory")
+	cfg.EnableFaults = true
+	handler, err := NewHandler(cfg, timedStock{}, nil, slog.Default())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if response := request(handler, "/stock"); response.Code != http.StatusOK {
+		t.Fatalf("stock status=%d", response.Code)
+	}
+	body := request(handler, "/metrics").Body.String()
+	for _, line := range strings.Split(body, "\n") {
+		if strings.HasPrefix(line, `db_client_query_duration_seconds_sum{`) {
+			fields := strings.Fields(line)
+			seconds, err := strconv.ParseFloat(fields[len(fields)-1], 64)
+			if err != nil || seconds < 0.02 {
+				t.Fatalf("database query timing omitted actual store delay: %s", line)
+			}
+			return
+		}
+	}
+	t.Fatal("database query duration sum is missing")
 }

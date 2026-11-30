@@ -38,6 +38,7 @@ type telemetry struct {
 	identity Config
 	requests map[string]uint64
 	routes   map[string]*observation
+	queries  observation
 }
 
 func NewHandler(cfg Config, store StockStore, client *http.Client, logger *slog.Logger) (http.Handler, error) {
@@ -66,6 +67,9 @@ func NewHandler(cfg Config, store StockStore, client *http.Client, logger *slog.
 	}
 	logger = logger.With("project", cfg.Project, "service", cfg.Service, "env", cfg.Environment, "release", cfg.Release, "host", cfg.Host, "container", cfg.Container, "runtime_type", "docker-compose")
 	metrics := &telemetry{service: cfg.Service, identity: cfg, requests: map[string]uint64{}, routes: map[string]*observation{}}
+	if cfg.Service == "inventory" {
+		store = observedStock{store: store, metrics: metrics, logger: logger}
+	}
 	mux := http.NewServeMux()
 	fetch := func(ctx context.Context, path string) (int, error) {
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, cfg.InventoryURL+path, nil)
@@ -160,6 +164,38 @@ func NewHandler(cfg Config, store StockStore, client *http.Client, logger *slog.
 	mux.HandleFunc("GET /metrics", metrics.serve)
 	return mux, nil
 }
+
+// observedStock measures database calls, including failures, independently of
+// HTTP response encoding and upstream request latency.
+type observedStock struct {
+	store   StockStore
+	metrics *telemetry
+	logger  *slog.Logger
+}
+
+func (s observedStock) Stock(ctx context.Context) (int, error) {
+	started := time.Now()
+	quantity, err := s.store.Stock(ctx)
+	s.metrics.recordQuery(time.Since(started), err, s.logger)
+	return quantity, err
+}
+
+func (s observedStock) SlowQuery(ctx context.Context) error {
+	started := time.Now()
+	err := s.store.SlowQuery(ctx)
+	s.metrics.recordQuery(time.Since(started), err, s.logger)
+	return err
+}
+
+func (m *telemetry) recordQuery(elapsed time.Duration, err error, logger *slog.Logger) {
+	m.mu.Lock()
+	m.queries.record(elapsed.Seconds())
+	m.mu.Unlock()
+	if elapsed >= 150*time.Millisecond {
+		logger.Info("slow query observed", "operation", "SELECT", "duration_ms", float64(elapsed)/float64(time.Millisecond), "success", err == nil)
+	}
+}
+
 func (m *telemetry) record(route string, status int, seconds float64) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -169,6 +205,10 @@ func (m *telemetry) record(route string, status int, seconds float64) {
 		o = &observation{}
 		m.routes[route] = o
 	}
+	o.record(seconds)
+}
+
+func (o *observation) record(seconds float64) {
 	o.Count++
 	o.Sum += seconds
 	for i, b := range bounds {
@@ -189,6 +229,13 @@ func (m *telemetry) serve(w http.ResponseWriter, _ *http.Request) {
 		_, _ = fmt.Fprintf(w, "demo_http_requests_total{service=%q,route=%q,status=%q} %d\n", m.service, parts[0], parts[1], count)
 	}
 	_, _ = fmt.Fprintln(w, "# HELP demo_http_request_duration_seconds Business request duration.\n# TYPE demo_http_request_duration_seconds histogram")
+	if m.queries.Count > 0 {
+		_, _ = fmt.Fprintln(w, "# HELP db_client_query_duration_seconds Database client query duration.\n# TYPE db_client_query_duration_seconds histogram")
+		for i, b := range bounds {
+			_, _ = fmt.Fprintf(w, "db_client_query_duration_seconds_bucket{service=%q,operation=\"SELECT\",le=%q} %d\n", m.service, fmt.Sprint(b), m.queries.Buckets[i])
+		}
+		_, _ = fmt.Fprintf(w, "db_client_query_duration_seconds_bucket{service=%q,operation=\"SELECT\",le=\"+Inf\"} %d\ndb_client_query_duration_seconds_sum{service=%q,operation=\"SELECT\"} %g\ndb_client_query_duration_seconds_count{service=%q,operation=\"SELECT\"} %d\n", m.service, m.queries.Count, m.service, m.queries.Sum, m.service, m.queries.Count)
+	}
 	for route, o := range m.routes {
 		for i, b := range bounds {
 			_, _ = fmt.Fprintf(w, "demo_http_request_duration_seconds_bucket{service=%q,route=%q,le=%q} %d\n", m.service, route, fmt.Sprint(b), o.Buckets[i])
