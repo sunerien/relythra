@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -15,17 +16,18 @@ import (
 	"github.com/Weiki886/relythra/internal/connector/github"
 	"github.com/Weiki886/relythra/internal/connector/loki"
 	"github.com/Weiki886/relythra/internal/connector/prometheus"
+	"github.com/Weiki886/relythra/internal/datasource"
 	"github.com/Weiki886/relythra/internal/diagnosis"
 	"github.com/Weiki886/relythra/internal/evidence"
 	"github.com/Weiki886/relythra/internal/security/redact"
 	"github.com/Weiki886/relythra/internal/security/secrets"
 	"github.com/Weiki886/relythra/internal/store"
+	"github.com/Weiki886/relythra/internal/worker"
 )
 
 // This integration test composes the existing public deployment and Grafana
-// ingestion paths with controlled connector snapshots and the read-only
-// diagnosis/timeline APIs. It does not assert that webhook receipt schedules
-// connector collection.
+// ingestion paths, the collection worker, controlled connector snapshots and
+// the read-only diagnosis/timeline APIs.
 func TestSlowSQLDeploymentAlertEvidenceDiagnosisTimelineIntegration(t *testing.T) {
 	db := openDiagnosisTestDB(t)
 	ctx := context.Background()
@@ -141,7 +143,7 @@ func TestSlowSQLDeploymentAlertEvidenceDiagnosisTimelineIntegration(t *testing.T
 	}
 
 	githubDiff := redact.UntrustedData{Trust: "untrusted_data", Source: "github", Content: "diff --git a/query.sql b/query.sql", OriginalBytes: len("diff --git a/query.sql b/query.sql")}
-	_, created, err = repository.PersistGitHubEvidence(ctx, github.Result{
+	githubResult := github.Result{
 		CommitSHA: commitSHA, DeploymentEventID: deployment.ID,
 		Message:    redact.UntrustedData{Trust: "untrusted_data", Source: "github", Content: "slow query index change", OriginalBytes: len("slow query index change")},
 		AuthorDate: start.Add(-time.Hour), SourceReference: "https://github.example.test/commit/" + commitSHA,
@@ -149,9 +151,35 @@ func TestSlowSQLDeploymentAlertEvidenceDiagnosisTimelineIntegration(t *testing.T
 		ChangedFiles: []github.ChangedFile{{Filename: "query.sql", Status: "modified", Additions: 2, Deletions: 1}},
 		OmittedFiles: []string{}, PullRequests: []github.PullRequest{}, DependencyFiles: []github.DependencyFile{},
 		Diff: &githubDiff, Warnings: []string{},
-	}, evidence.GitHubEvidenceContext{InvestigationID: alertResult.InvestigationID, CollectedAt: collectedAt}, filter)
-	if err != nil || !created {
-		t.Fatalf("persist deployment-linked GitHub evidence: created=%v err=%v", created, err)
+	}
+	_, _, err = repository.CreateDataSourceMapping(ctx, store.CreateDataSourceMappingInput{
+		ProjectID: projectID, ServiceID: serviceID, Environment: "demo", SourceType: datasource.SourceGitHub,
+		PublicSettings: datasource.PublicSettings{Endpoint: "https://api.github.com", Repository: "example/checkout"},
+		TemplateIDs:    []string{"github.commits.v1", "github.pull_requests.v1", "github.diff.v1"},
+	})
+	if err != nil {
+		t.Fatalf("create GitHub mapping: %v", err)
+	}
+	jobs, err := repository.ClaimInvestigationCollectionJobs(ctx, 1, 10*time.Minute)
+	if err != nil || len(jobs) != 1 || jobs[0].InvestigationID != alertResult.InvestigationID {
+		t.Fatalf("claim investigation collection job: jobs=%+v err=%v", jobs, err)
+	}
+	connector := &slowSQLGitHubConnector{result: githubResult}
+	processor, err := worker.NewCollectionProcessor(repository, slowSQLPrometheusConnector{}, slowSQLSecretResolver{}, filter, worker.CollectionOptions{
+		GitHubConnector: connector, Now: func() time.Time { return collectedAt },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := processor.Process(ctx, jobs[0]); err != nil {
+		t.Fatalf("process collection job: %v", err)
+	}
+	if connector.calls != 1 || connector.target.Repository != "example/checkout" || connector.target.Endpoint != "https://api.github.com" || connector.query.Revision.DeploymentEventID != deployment.ID || connector.query.Revision.CommitSHA != commitSHA {
+		t.Fatalf("GitHub calls=%d target=%+v revision=%+v", connector.calls, connector.target, connector.query.Revision)
+	}
+	var jobStatus string
+	if err := db.QueryRowContext(ctx, `SELECT status FROM investigation_collection_jobs WHERE id=$1`, jobs[0].ID).Scan(&jobStatus); err != nil || jobStatus != "COMPLETED" {
+		t.Fatalf("collection job status=%q err=%v", jobStatus, err)
 	}
 
 	diagnosisResponse := serve(handler, http.MethodGet, "/api/v1/investigations/"+alertResult.InvestigationID+"/diagnosis")
@@ -165,7 +193,7 @@ func TestSlowSQLDeploymentAlertEvidenceDiagnosisTimelineIntegration(t *testing.T
 		t.Fatal(err)
 	}
 	result := diagnosisEnvelope.Data
-	if result.InvestigationID != alertResult.InvestigationID || result.EvidenceTotal != 5 || result.EvidenceTruncated ||
+	if result.InvestigationID != alertResult.InvestigationID || result.EvidenceTotal != 6 || result.EvidenceTruncated ||
 		result.Status != diagnosis.StatusCandidatesFound || len(result.Candidates) != 1 {
 		t.Fatalf("diagnosis response=%+v", result)
 	}
@@ -191,12 +219,27 @@ func TestSlowSQLDeploymentAlertEvidenceDiagnosisTimelineIntegration(t *testing.T
 		t.Fatal(err)
 	}
 	timeline := timelineEnvelope.Data
-	if timeline.InvestigationID != alertResult.InvestigationID || timeline.Total != 5 || len(timeline.Items) != 5 {
+	if timeline.InvestigationID != alertResult.InvestigationID || timeline.Total != 6 || len(timeline.Items) != 6 {
 		t.Fatalf("timeline metadata/items=%+v", timeline)
 	}
 	bySource := make(map[string]store.InvestigationTimelineItem, len(timeline.Items))
+	var missingMapping bool
 	for _, item := range timeline.Items {
+		if item.SourceType == "PROMETHEUS" && item.Completeness == "MISSING" {
+			var summary struct {
+				ReasonCode string `json:"reason_code"`
+				TemplateID string `json:"template_id"`
+			}
+			if err := json.Unmarshal(item.ValueSummary, &summary); err != nil {
+				t.Fatal(err)
+			}
+			missingMapping = summary.ReasonCode == "missing_mapping" && summary.TemplateID == "prometheus.service.latency.v1"
+			continue
+		}
 		bySource[item.SourceType] = item
+	}
+	if !missingMapping {
+		t.Fatal("missing Prometheus mapping gap absent from timeline")
 	}
 	for source, wantReference := range map[string]string{
 		"DEPLOYMENT": "https://ci.example.test/runs/slow-sql-1",
@@ -220,4 +263,32 @@ func sameSortedStrings(got, want []string) bool {
 	slices.Sort(left)
 	slices.Sort(right)
 	return slices.Equal(left, right)
+}
+
+// The worker owns persistence and job completion. These fakes supply only the
+// bounded connector response and detect unexpected calls to other sources.
+type slowSQLGitHubConnector struct {
+	result github.Result
+	target github.Target
+	query  github.Query
+	calls  int
+}
+
+func (connector *slowSQLGitHubConnector) Query(_ context.Context, target github.Target, query github.Query) (github.Result, error) {
+	connector.calls++
+	connector.target = target
+	connector.query = query
+	return connector.result, nil
+}
+
+type slowSQLPrometheusConnector struct{}
+
+func (slowSQLPrometheusConnector) Query(context.Context, prometheus.Target, datasource.NormalizedQuery) (prometheus.Result, error) {
+	return prometheus.Result{}, errors.New("unexpected Prometheus query")
+}
+
+type slowSQLSecretResolver struct{}
+
+func (slowSQLSecretResolver) Resolve(context.Context, secrets.Reference) (secrets.Secret, error) {
+	return secrets.Secret{}, errors.New("unexpected secret resolution")
 }
