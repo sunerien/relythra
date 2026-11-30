@@ -29,6 +29,34 @@ def assert_demo_alert_rules(rules):
         assert labels.get(key) == expected, ("Grafana latency rule label", key, labels.get(key))
 
 
+def assert_deployment_evidence_timeline(timeline, investigation_id, event):
+    assert timeline.get("investigation_id") == investigation_id, "Deployment investigation ownership"
+    items = timeline.get("items")
+    assert isinstance(items, list), "Deployment timeline items are missing"
+    matches = [item for item in items if isinstance(item, dict)
+               and item.get("source_type") == "DEPLOYMENT"
+               and item.get("query_parameters", {}).get("deployment_event_id") == event["id"]]
+    assert len(matches) == 1, "Expected exactly one Evidence for the registered deployment"
+    item = matches[0]
+    assert item.get("id"), "Deployment Evidence ID is missing"
+    assert item.get("investigation_id") == investigation_id, "Deployment Evidence investigation ownership"
+    assert item.get("source_timezone") == event["source_timezone"], "Deployment source timezone"
+    assert item.get("source_time_text") == event["source_time_text"], "Deployment original source time"
+    assert item.get("entity_type") == "SERVICE" and item.get("entity_id") == event["service_id"], "Deployment service ownership"
+    assert item.get("observed_start") == event["started_at"], "Deployment start time"
+    assert item.get("observed_end") == event["finished_at"], "Deployment finish time"
+    summary = item.get("value_summary")
+    assert isinstance(summary, dict), "Deployment summary is missing"
+    for key in ("project_id", "release_id", "environment", "source_system", "status", "version",
+                "commit_sha", "image_digest", "instance_count", "event_version", "source_consistency", "source_conflicts"):
+        assert summary.get(key) == event[key], f"Deployment summary mismatch for {key}"
+    assert summary.get("finished") is True, "Deployment is unfinished"
+    assert item.get("completeness") == "PARTIAL", "Local build lacks registry digest and deployment source reference"
+    assert summary["source_consistency"] == "UNVERIFIED" and summary["source_conflicts"] == [], "Local build provenance gaps"
+    assert item.get("raw_reference") == "", "Local deployment has no external deployment reference"
+    return item
+
+
 def prometheus_mapping_payload(project_id, service_id):
     return {
         "project_id": project_id,

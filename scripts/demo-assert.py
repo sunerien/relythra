@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Assertions for the disposable demo stack; only reads local endpoints."""
+"""Assertions for the disposable demo stack; uses fixed local endpoints."""
 import base64
 import json
 import os
@@ -10,7 +10,9 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
+from demo_artifacts import NoRedirect
 from demo_assertions import (
+    assert_deployment_evidence_timeline,
     assert_finite_latency_response,
     assert_demo_alert_rules,
     assert_loki_evidence_timeline,
@@ -175,6 +177,59 @@ def configure_mapping(mapping, source_name):
     expected_secret_status = "configured" if mapping.get("secret_ref") else "not_configured"
     assert response.get("data", {}).get("secret_status") == expected_secret_status, f"{source_name} SecretRef status"
     print(f"Isolated Inventory {source_name} mapping created through the authenticated management API")
+
+
+def register_deployment(project_id, service_id, release_id, commit_sha, started_at, finished_at):
+    payload = {
+        "external_deployment_id": "demo-slow-sql-" + release_id,
+        "project_id": project_id, "service_id": service_id, "release_id": release_id,
+        "environment": "demo", "status": "SUCCEEDED", "version": "slow-sql-fault",
+        "commit_sha": commit_sha, "instance_count": 1,
+        "started_at": started_at, "finished_at": finished_at,
+        "source_timezone": "UTC", "source_time_text": finished_at,
+    }
+    with open(os.environ["RELYTHRA_MANAGEMENT_TOKEN_FILE"], encoding="utf-8") as secret:
+        token = secret.read().strip()
+    request = urllib.request.Request(
+        "http://127.0.0.1:28080/api/v1/deployment-events", data=json.dumps(payload).encode(),
+        headers={"Authorization": "Bearer " + token, "Content-Type": "application/json"}, method="POST",
+    )
+    try:
+        with urllib.request.build_opener(NoRedirect()).open(request, timeout=12) as response:
+            assert response.status == 201, ("Deployment registration", response.status)
+            raw = response.read(64 * 1024)
+    except urllib.error.HTTPError as error:
+        error.close()
+        raise AssertionError(f"Deployment API returned HTTP {error.code}") from None
+    assert token.encode() not in raw, "deployment response exposed the management token"
+    event = json.loads(raw).get("data")
+    assert isinstance(event, dict) and event.get("id"), "Deployment API returned no event ID"
+    for key, expected in payload.items():
+        if key != "external_deployment_id":
+            assert event.get(key) == expected, f"Deployment API mismatch for {key}"
+    assert event.get("source_system") == "manual", "Deployment registration source"
+    assert event.get("source_consistency") == "UNVERIFIED" and event.get("source_conflicts") == [], "Deployment provenance gaps"
+    assert event.get("image_digest") == "" and event.get("source_reference") == "", "Unexpected local deployment provenance"
+    return event
+
+
+def deployment_evidence(investigation_id, event):
+    path = f"/api/v1/investigations/{investigation_id}/timeline?" + urllib.parse.urlencode({
+        "source_type": "DEPLOYMENT", "limit": 100,
+    })
+
+    def collected():
+        status, raw = http(28080, path)
+        assert status == 200, ("Deployment timeline read", status)
+        item = assert_deployment_evidence_timeline(json.loads(raw)["data"], investigation_id, event)
+        status, raw = http(28080, f"/api/v1/evidence/{item['id']}")
+        assert status == 200, ("Deployment Evidence deep link", status)
+        detail = json.loads(raw)["data"]
+        assert detail.get("id") == item["id"], "Deployment Evidence deep link ID"
+        assert_deployment_evidence_timeline({"investigation_id": investigation_id, "items": [detail]}, investigation_id, event)
+
+    eventually(collected, timeout=180)
+    print(f"Actual deployment Evidence verified for Investigation {investigation_id}")
 
 
 def prometheus_evidence(investigation_id):
@@ -435,6 +490,11 @@ if __name__ == "__main__":
         grafana_delivery(sys.argv[2], sys.argv[3])
     elif mode == "wait-slow-sql-alert":
         print(wait_for_latency_alert(sys.argv[2], sys.argv[3]))
+    elif mode == "register-deployment":
+        print(json.dumps(register_deployment(*sys.argv[2:8])))
+    elif mode == "deployment-evidence":
+        with open(sys.argv[3], encoding="utf-8") as source:
+            deployment_evidence(sys.argv[2], json.load(source))
     elif mode == "slow-sql-fault":
         slow_sql_fault()
     elif mode == "slow-sql-recovered":
