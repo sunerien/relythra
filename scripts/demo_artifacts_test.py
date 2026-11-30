@@ -12,6 +12,7 @@ from demo_artifacts import MAX_CAPTURE_BYTES, capture_compose, collect, collect_
 from demo_assertions import (
     RUNTIME_EVIDENCE_TEMPLATES,
     assert_finite_latency_response,
+    assert_demo_alert_rules,
     assert_loki_evidence_timeline,
     assert_prometheus_evidence_timeline,
     assert_runtime_evidence_timeline,
@@ -48,6 +49,18 @@ def prometheus_timeline(investigation_id="demo-investigation"):
             "value_summary": {"series": [{"samples": [{"timestamp": "2026-11-26T00:00:00Z", "value": 0.42}]}]},
         }],
     }
+
+
+class DemoAlertRuleTests(unittest.TestCase):
+    def test_requires_health_and_inventory_latency_rules(self):
+        rules = [
+            {"uid": "demo-target-down"},
+            {"uid": "demo-inventory-latency", "labels": {"project": "relythra-demo", "service": "inventory", "env": "demo"}},
+        ]
+        assert_demo_alert_rules(rules)
+        for invalid in (rules[:1], [rules[0], {**rules[1], "labels": {"service": "orders"}}]):
+            with self.subTest(rules=invalid), self.assertRaises(AssertionError):
+                assert_demo_alert_rules(invalid)
 
 
 class DemoPrometheusEvidenceTests(unittest.TestCase):

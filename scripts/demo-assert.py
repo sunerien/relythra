@@ -11,6 +11,7 @@ import urllib.request
 
 from demo_assertions import (
     assert_finite_latency_response,
+    assert_demo_alert_rules,
     assert_loki_evidence_timeline,
     assert_prometheus_evidence_timeline,
     assert_runtime_evidence_timeline,
@@ -134,7 +135,8 @@ def healthy():
         assert status == 200 and len(json.loads(raw)) == 2, "Grafana datasources"
         assert b"secureJsonData" not in raw and b"Bearer " not in raw, "Grafana exposed credentials"
         status, raw = http(23001, "/api/v1/provisioning/alert-rules", admin=True)
-        assert status == 200 and any(rule["uid"] == "demo-target-down" for rule in json.loads(raw)), "Grafana alert provisioning"
+        assert status == 200, "Grafana alert provisioning request"
+        assert_demo_alert_rules(json.loads(raw))
     eventually(grafana_provisioned)
     assert http(23001, "/api/dashboards/db", method="POST")[0] in (401, 403), "Viewer can write dashboards"
     print("Real telemetry verified: six healthy scrape targets, business/node/cgroup/worker samples, labeled JSON logs and Grafana dashboard")

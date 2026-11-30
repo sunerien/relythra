@@ -18,6 +18,17 @@ RUNTIME_EVIDENCE_TEMPLATES = (
 )
 
 
+def assert_demo_alert_rules(rules):
+    assert isinstance(rules, list), "Grafana alert rules response is not a list"
+    by_uid = {rule.get("uid"): rule for rule in rules if isinstance(rule, dict)}
+    assert "demo-target-down" in by_uid, "Grafana target availability rule missing"
+    latency = by_uid.get("demo-inventory-latency")
+    assert latency is not None, "Grafana Inventory latency rule missing"
+    labels = latency.get("labels", {})
+    for key, expected in {"project": "relythra-demo", "service": "inventory", "env": "demo"}.items():
+        assert labels.get(key) == expected, ("Grafana latency rule label", key, labels.get(key))
+
+
 def prometheus_mapping_payload(project_id, service_id):
     return {
         "project_id": project_id,

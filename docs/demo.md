@@ -40,7 +40,7 @@ done
 
 所有发布端口仅绑定回环。inventory、演示数据库、Alloy、node_exporter、cAdvisor 和原始存储不发布端口。控制面 PostgreSQL 仍在 15432；演示数据库使用不同实例、网络、卷、账号和凭据。
 
-Grafana 管理员用户名为 `admin`，密码来自 `secrets/grafana_admin_password`，仅用于人工管理。数据源和面板由文件配置且不可在 UI 修改。初始告警 `Demo target unavailable` 检查每个示例服务的抓取可用性；它不表示数据库 readiness。告警 Contact Point 将事件发送到 Relythra 的 Grafana Webhook，使用 Grafana 原生 HMAC-SHA256 与时间戳签名；签名密钥由本地准备步骤随机生成，并通过独立 Secret 文件提供。普通 `demo.sh` 环境需要先在控制面创建 `relythra-demo` Project 及同名 Service，才能匹配并创建 Investigation。查看/编辑告警需要管理员，Viewer 用于浏览面板。
+Grafana 管理员用户名为 `admin`，密码来自 `secrets/grafana_admin_password`，仅用于人工管理。数据源和面板由文件配置且不可在 UI 修改。初始告警 `Demo target unavailable` 检查每个示例服务的抓取可用性；它不表示数据库 readiness。`Demo inventory request latency high` 根据最近 30 秒 Inventory `/stock` 请求的平均延迟，在持续超过 150 毫秒时触发；没有请求数据时不会触发。该规则与慢 SQL 故障演练的自动关联尚未验证。告警 Contact Point 将事件发送到 Relythra 的 Grafana Webhook，使用 Grafana 原生 HMAC-SHA256 与时间戳签名；签名密钥由本地准备步骤随机生成，并通过独立 Secret 文件提供。普通 `demo.sh` 环境需要先在控制面创建 `relythra-demo` Project 及同名 Service，才能匹配并创建 Investigation。查看/编辑告警需要管理员，Viewer 用于浏览面板。
 
 ## 产生与核验观测数据
 

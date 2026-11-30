@@ -36,3 +36,34 @@ groups:
         annotations:
           summary: A demo scrape target is unavailable; inspect target and dependency readiness.
         isPaused: false
+      - uid: demo-inventory-latency
+        title: Demo inventory request latency high
+        condition: threshold
+        data:
+          - refId: A
+            datasourceUid: demo-prometheus
+            relativeTimeRange: {from: 60, to: 0}
+            model:
+              refId: A
+              expr: 'sum(rate(demo_http_request_duration_seconds_sum{job="demo",service="inventory",route="/stock"}[30s])) / sum(rate(demo_http_request_duration_seconds_count{job="demo",service="inventory",route="/stock"}[30s]))'
+              instant: true
+              intervalMs: 1000
+              maxDataPoints: 43200
+          - refId: threshold
+            datasourceUid: __expr__
+            model:
+              refId: threshold
+              type: threshold
+              expression: A
+              conditions:
+                - evaluator: {type: gt, params: [0.15]}
+                  operator: {type: and}
+                  reducer: {type: last}
+                  type: query
+        noDataState: OK
+        execErrState: Error
+        for: 10s
+        labels: {project: relythra-demo, service: inventory, env: demo, severity: warning}
+        annotations:
+          summary: Demo inventory request latency is elevated; inspect metrics and logs.
+        isPaused: false
