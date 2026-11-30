@@ -56,10 +56,10 @@ class DemoAlertRuleTests(unittest.TestCase):
     def test_requires_health_and_inventory_latency_rules(self):
         rules = [
             {"uid": "demo-target-down"},
-            {"uid": "demo-inventory-latency", "labels": {"project": "relythra-demo", "service": "inventory", "env": "demo"}},
+            {"uid": "demo-inventory-latency", "for": "2m", "labels": {"project": "relythra-demo", "service": "inventory", "env": "demo"}},
         ]
         assert_demo_alert_rules(rules)
-        for invalid in (rules[:1], [rules[0], {**rules[1], "labels": {"service": "orders"}}]):
+        for invalid in (rules[:1], [rules[0], {**rules[1], "labels": {"service": "orders"}}], [rules[0], {**rules[1], "for": "10s"}]):
             with self.subTest(rules=invalid), self.assertRaises(AssertionError):
                 assert_demo_alert_rules(invalid)
 
@@ -90,12 +90,13 @@ class SlowSQLAlertWaitTests(unittest.TestCase):
         spec = importlib.util.spec_from_file_location("demo_smoke_assert", ROOT / "scripts/demo-assert.py")
         smoke = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(smoke)
-        with patch.object(smoke.time, "monotonic", side_effect=[0, 1, 181]), \
+        with patch.object(smoke.time, "monotonic", side_effect=[0, 1, 181, 301]), \
              patch.object(smoke.time, "sleep"), \
-             patch.object(smoke, "http", return_value=(200, b'{"available": 42}')), \
+             patch.object(smoke, "http", return_value=(200, b'{"available": 42}')) as request, \
              patch.object(smoke, "find_latency_investigation", return_value=""):
             with self.assertRaisesRegex(AssertionError, "Timed out.*latency alert"):
                 smoke.wait_for_latency_alert("demo-project", "2026-11-30T00:00:00Z")
+        self.assertEqual(request.call_count, 2)
 
     def test_query_selects_latency_alert_and_started_delivery(self):
         spec = importlib.util.spec_from_file_location("demo_smoke_assert", ROOT / "scripts/demo-assert.py")

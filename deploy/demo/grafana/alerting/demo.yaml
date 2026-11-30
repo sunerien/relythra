@@ -62,7 +62,8 @@ groups:
                   type: query
         noDataState: OK
         execErrState: Error
-        for: 10s
+        # Keep sustained fault traffic across the Worker two-minute query grid.
+        for: 2m
         labels: {project: relythra-demo, service: inventory, env: demo, severity: warning}
         annotations:
           summary: Demo inventory request latency is elevated; inspect metrics and logs.

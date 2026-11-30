@@ -392,7 +392,7 @@ ORDER BY d.received_at LIMIT 1;
 
 
 def wait_for_latency_alert(project, started_at):
-    deadline = time.monotonic() + 180
+    deadline = time.monotonic() + 300
     while time.monotonic() < deadline:
         status, raw = http(28090, "/orders")
         assert status == 200 and json.loads(raw).get("available") == 42, ("slow SQL workload", status)

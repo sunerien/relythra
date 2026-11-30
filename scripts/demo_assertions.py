@@ -26,6 +26,7 @@ def assert_demo_alert_rules(rules):
     assert "demo-target-down" in by_uid, "Grafana target availability rule missing"
     latency = by_uid.get("demo-inventory-latency")
     assert latency is not None, "Grafana Inventory latency rule missing"
+    assert latency.get("for") == "2m", "Grafana latency pending period must cover the Worker two-minute sample grid"
     labels = latency.get("labels", {})
     for key, expected in {"project": "relythra-demo", "service": "inventory", "env": "demo"}.items():
         assert labels.get(key) == expected, ("Grafana latency rule label", key, labels.get(key))
