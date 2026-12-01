@@ -56,6 +56,54 @@ def prometheus_timeline(investigation_id="demo-investigation"):
     }
 
 
+class DemoRepeatSmokeTests(unittest.TestCase):
+    def run_repeat(self, fail_on=None):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            fake_bin = root / "bin"
+            fake_bin.mkdir()
+            log_path = root / "make-calls.txt"
+            fake_make = fake_bin / "make"
+            fake_make.write_text(
+                "#!/usr/bin/env python3\n"
+                "import os, sys\n"
+                "path = os.environ['DEMO_REPEAT_TEST_LOG']\n"
+                "with open(path, 'a', encoding='utf-8') as log: log.write(' '.join(sys.argv[1:]) + '\\n')\n"
+                "with open(path, encoding='utf-8') as log: count = sum(1 for _ in log)\n"
+                "if os.environ.get('DEMO_REPEAT_TEST_FAIL_ON') == str(count): sys.exit(23)\n"
+                "if sys.argv[1:] != ['demo-smoke']: sys.exit(24)\n",
+                encoding="utf-8",
+            )
+            fake_make.chmod(0o755)
+            environment = dict(os.environ)
+            environment["PATH"] = str(fake_bin) + os.pathsep + environment["PATH"]
+            environment["DEMO_REPEAT_TEST_LOG"] = str(log_path)
+            if fail_on is not None:
+                environment["DEMO_REPEAT_TEST_FAIL_ON"] = str(fail_on)
+            result = subprocess.run(
+                ["bash", str(ROOT / "scripts/demo-repeat-smoke.sh")],
+                cwd=ROOT,
+                env=environment,
+                text=True,
+                capture_output=True,
+                check=False,
+            )
+            calls = log_path.read_text(encoding="utf-8").splitlines() if log_path.exists() else []
+            return result, calls
+
+    def test_runs_three_clean_smokes_sequentially(self):
+        result, calls = self.run_repeat()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(calls, ["demo-smoke", "demo-smoke", "demo-smoke"])
+        self.assertIn("Three consecutive demo smoke runs passed", result.stdout)
+
+    def test_stops_after_first_failed_smoke_and_preserves_exit_code(self):
+        result, calls = self.run_repeat(fail_on=2)
+        self.assertEqual(result.returncode, 23)
+        self.assertEqual(calls, ["demo-smoke", "demo-smoke"])
+        self.assertIn("run 2/3 failed", result.stderr)
+
+
 class DemoAlertRuleTests(unittest.TestCase):
     def test_requires_health_and_inventory_latency_rules(self):
         rules = [
