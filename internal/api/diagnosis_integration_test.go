@@ -523,7 +523,7 @@ func TestDiagnosisFromPersistedRuntimeMemoryPeerEvidence(t *testing.T) {
 		collector, err := runtimeconnector.NewCollector(
 			diagnosisRuntimeMetrics(func(query datasource.NormalizedQuery) prometheus.Result {
 				result := prometheus.Result{SourceReference: prometheusReference}
-				if query.TemplateID != "prometheus.runtime.container.memory.v1" {
+				if query.TemplateID != "prometheus.runtime.container.memory.v1" && query.TemplateID != "prometheus.runtime.container.cpu.v1" {
 					result.Empty = true
 					return result
 				}
@@ -534,9 +534,13 @@ func TestDiagnosisFromPersistedRuntimeMemoryPeerEvidence(t *testing.T) {
 					}
 					return samples
 				}
+				targetValues, peerValues := snapshot.target, snapshot.peer
+				if query.TemplateID == "prometheus.runtime.container.cpu.v1" {
+					targetValues, peerValues = []float64{0.2, 0.2, 0.2}, []float64{0.3, 0.3, 0.3}
+				}
 				result.Series = []prometheus.Series{
-					{Labels: map[string]string{"id": targetCgroup, "host_id": hostID}, Samples: makeSamples(snapshot.target)},
-					{Labels: map[string]string{"id": peerCgroup, "host_id": hostID}, Samples: makeSamples(snapshot.peer)},
+					{Labels: map[string]string{"id": targetCgroup, "host_id": hostID}, Samples: makeSamples(targetValues)},
+					{Labels: map[string]string{"id": peerCgroup, "host_id": hostID}, Samples: makeSamples(peerValues)},
 				}
 				return result
 			}), diagnosisRuntimeLogClient{result: loki.Result{SourceReference: "https://loki.example.test/loki/api/v1/query_range"}},
