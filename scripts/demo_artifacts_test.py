@@ -11,12 +11,16 @@ from unittest.mock import patch
 
 from demo_artifacts import MAX_CAPTURE_BYTES, capture_compose, collect, collect_http, compose_command, read_secrets, redact, remove_partial_secret, safe_compose_output, write_capture
 from demo_assertions import (
+    GITHUB_DEMO_ENDPOINT,
+    GITHUB_DEMO_REPOSITORY,
     RUNTIME_EVIDENCE_TEMPLATES,
+    assert_github_evidence_timeline,
     assert_finite_latency_response,
     assert_demo_alert_rules,
     assert_loki_evidence_timeline,
     assert_prometheus_evidence_timeline,
     assert_runtime_evidence_timeline,
+    github_mapping_payload,
     loki_mapping_payload,
     prometheus_mapping_payload,
     runtime_mapping_payload,
@@ -62,6 +66,40 @@ class DemoAlertRuleTests(unittest.TestCase):
         for invalid in (rules[:1], [rules[0], {**rules[1], "labels": {"service": "orders"}}], [rules[0], {**rules[1], "for": "10s"}]):
             with self.subTest(rules=invalid), self.assertRaises(AssertionError):
                 assert_demo_alert_rules(invalid)
+
+
+class DemoComposeHealthcheckTests(unittest.TestCase):
+    def test_github_fixture_healthcheck_uses_binary_in_go_image(self):
+        spec = importlib.util.spec_from_file_location("demo_compose_config_assert", ROOT / "scripts/demo-assert.py")
+        smoke = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(smoke)
+        expected_test = ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8081/healthz"]
+        config = {
+            "services": {
+                "demo-postgres": {"mem_limit": "256m", "cpus": 0.5, "pids_limit": 128, "healthcheck": {"test": ["CMD", "true"]}},
+                "api": {"mem_limit": "256m", "cpus": 0.5, "pids_limit": 128, "healthcheck": {"test": ["CMD", "true"]}, "environment": {}},
+                "worker": {"mem_limit": "256m", "cpus": 0.5, "pids_limit": 128, "healthcheck": {"test": ["CMD", "true"]}, "environment": {
+                    "RELYTHRA_DATASOURCE_ALLOWED_HOSTS": "observability-gateway,grafana,github-fixture",
+                    "RELYTHRA_DATASOURCE_ALLOWED_PORTS": "9090,3100,3000,8081",
+                }},
+                "github-fixture": {"mem_limit": "256m", "cpus": 0.5, "pids_limit": 128, "healthcheck": {"test": expected_test}},
+            },
+            "networks": {},
+        }
+        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8") as source:
+            json.dump(config, source)
+            source.flush()
+            with patch("builtins.print"):
+                smoke.check_config(source.name)
+            config["services"]["github-fixture"]["healthcheck"]["test"] = [
+                "CMD", "/usr/local/bin/relythra-probe", "http://127.0.0.1:8081/healthz",
+            ]
+            source.seek(0)
+            source.truncate()
+            json.dump(config, source)
+            source.flush()
+            with patch("builtins.print"), self.assertRaisesRegex(AssertionError, "GitHub fixture healthcheck"):
+                smoke.check_config(source.name)
 
 
 class SlowSQLAlertWaitTests(unittest.TestCase):
@@ -1021,6 +1059,14 @@ class DemoArtifactTests(unittest.TestCase):
                 encoding="utf-8",
             )
             fake_docker.chmod(0o700)
+            fake_git = fake_bin / "git"
+            fake_git.write_text(
+                "#!/bin/sh\n"
+                "if [ \"$1\" = rev-parse ]; then printf '%040d\\n' 0; fi\n"
+                "exit 0\n",
+                encoding="utf-8",
+            )
+            fake_git.chmod(0o700)
             environment = os.environ.copy()
             environment.update(
                 {
@@ -1056,3 +1102,121 @@ class DemoArtifactTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class DemoGitHubEvidenceTests(unittest.TestCase):
+    def setUp(self):
+        self.commit_sha = "e1de05132b2783f7a76e49ed8cb6f35c98077133"
+        self.event = {
+            "id": "deployment-event-id",
+            "commit_sha": self.commit_sha,
+            "service_id": "inventory-id",
+        }
+        self.item = {
+            "id": "github-evidence-id",
+            "investigation_id": "demo-investigation",
+            "source_type": "GITHUB",
+            "entity_type": "SERVICE",
+            "entity_id": "inventory-id",
+            "completeness": "PARTIAL",
+            "query_parameters": {
+                "commit_sha": self.commit_sha,
+                "deployment_event_id": self.event["id"],
+                "response_sha256": "a" * 64,
+                "diff_sha256": "b" * 64,
+                "time_basis": "commit_author_time",
+            },
+            "raw_reference": f"{GITHUB_DEMO_ENDPOINT}/repos/{GITHUB_DEMO_REPOSITORY}/commits/{self.commit_sha}",
+            "value_summary": {
+                "message": {"trust": "untrusted_data", "source": "github", "content": "test demo assertions"},
+                "changed_files": [{"filename": "go.mod", "status": "modified"}],
+                "omitted_files": [],
+                "pull_requests": [{"number": 1, "reference": f"{GITHUB_DEMO_ENDPOINT}/repos/{GITHUB_DEMO_REPOSITORY}/commits/{self.commit_sha}/pulls"}],
+                "dependency_files": [{
+                    "path": "go.mod",
+                    "reference": f"{GITHUB_DEMO_ENDPOINT}/repos/{GITHUB_DEMO_REPOSITORY}/contents/go.mod?ref={self.commit_sha}",
+                    "content": {"trust": "untrusted_data", "source": "github", "content": "module github.com/Weiki886/relythra"},
+                }],
+                "diff": {"trust": "untrusted_data", "source": "github", "content": "diff --git a/go.mod b/go.mod"},
+                "warnings": [],
+                "partial": False,
+                "truncated": False,
+                "missing_pull_request": False,
+                "pull_requests_truncated": False,
+            },
+        }
+
+    def verify(self):
+        return assert_github_evidence_timeline(
+            {"investigation_id": "demo-investigation", "items": [self.item]},
+            "demo-investigation", "inventory-id", self.event, GITHUB_DEMO_REPOSITORY,
+        )
+
+    def test_mapping_is_scoped_to_fixed_repository_and_controlled_read_only_fixture(self):
+        mapping = github_mapping_payload("project-id", "inventory-id")
+        self.assertEqual(mapping, {
+            "project_id": "project-id", "service_id": "inventory-id", "environment": "demo",
+            "source_type": "GITHUB",
+            "public_settings": {"endpoint": GITHUB_DEMO_ENDPOINT, "repository": GITHUB_DEMO_REPOSITORY},
+            "template_ids": ["github.commits.v1", "github.pull_requests.v1", "github.diff.v1"],
+        })
+
+    def test_accepts_github_evidence_bound_to_the_deployed_commit(self):
+        self.assertEqual(self.verify()["id"], "github-evidence-id")
+
+    def test_accepts_file_patch_when_non_text_aggregate_diff_is_omitted(self):
+        item = copy.deepcopy(self.item)
+        item["value_summary"]["diff"] = None
+        item["value_summary"]["changed_files"][0]["patch"] = {
+            "trust": "untrusted_data", "source": "github", "content": "@@ -1 +1 @@\n-old\n+new",
+        }
+        self.assertEqual(assert_github_evidence_timeline(
+            {"investigation_id": "demo-investigation", "items": [item]},
+            "demo-investigation", "inventory-id", self.event, GITHUB_DEMO_REPOSITORY,
+        )["id"], "github-evidence-id")
+
+    def test_rejects_wrong_deployment_sha_scope_and_unsafe_or_missing_code_evidence(self):
+        mutations = [
+            lambda item: item["query_parameters"].update(commit_sha="0" * 40),
+            lambda item: item["query_parameters"].update(deployment_event_id="another-event"),
+            lambda item: item.update(entity_id="orders-id"),
+            lambda item: item.update(investigation_id="another-investigation"),
+            lambda item: item.update(source_type="PROMETHEUS"),
+            lambda item: item.update(raw_reference=f"https://github.com/{GITHUB_DEMO_REPOSITORY}/commit/{self.commit_sha}"),
+            lambda item: item.update(raw_reference=f"{GITHUB_DEMO_ENDPOINT.replace('http://', 'http://user:secret@')}/repos/{GITHUB_DEMO_REPOSITORY}/commits/{self.commit_sha}"),
+            lambda item: item.update(raw_reference=f"{GITHUB_DEMO_ENDPOINT}/repos/{GITHUB_DEMO_REPOSITORY}/commits/{'0' * 40}"),
+            lambda item: item["value_summary"].update(changed_files=[]),
+            lambda item: (item["value_summary"].update(diff=None), item["value_summary"]["changed_files"][0].update(patch=None)),
+            lambda item: item["value_summary"]["message"].update(trust="trusted"),
+            lambda item: item["value_summary"].update(pull_requests=[]),
+        ]
+        for mutate in mutations:
+            item = copy.deepcopy(self.item)
+            mutate(item)
+            with self.subTest(item=item), self.assertRaises(AssertionError):
+                assert_github_evidence_timeline(
+                    {"investigation_id": "demo-investigation", "items": [item]},
+                    "demo-investigation", "inventory-id", self.event, GITHUB_DEMO_REPOSITORY,
+                )
+
+    def test_github_mode_reads_and_verifies_the_persisted_evidence_deep_link(self):
+        smoke = importlib.util.spec_from_file_location("demo_github_smoke_assert", ROOT / "scripts/demo-assert.py")
+        module = importlib.util.module_from_spec(smoke)
+        smoke.loader.exec_module(module)
+        timeline = {"investigation_id": "demo-investigation", "items": [self.item]}
+        detail = dict(self.item)
+        responses = {
+            f"/api/v1/investigations/demo-investigation/timeline?source_type=GITHUB&limit=100":
+                (200, json.dumps({"data": timeline}).encode()),
+            "/api/v1/evidence/github-evidence-id": (200, json.dumps({"data": detail}).encode()),
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            event_path = Path(directory) / "deployment.json"
+            event_path.write_text(json.dumps(self.event), encoding="utf-8")
+            with patch.object(module, "http", side_effect=lambda port, path: responses[path]) as request, \
+                 patch("builtins.print"):
+                module.github_evidence("demo-investigation", "inventory-id", str(event_path))
+            self.assertEqual(request.call_count, 2)
+            self.assertEqual(request.call_args_list[0].args, (
+                28080, "/api/v1/investigations/demo-investigation/timeline?source_type=GITHUB&limit=100",
+            ))
