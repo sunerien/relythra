@@ -4,10 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"net/url"
 	"strings"
 	"testing"
 	"time"
 
+	lokiconnector "github.com/Weiki886/relythra/internal/connector/loki"
 	prometheusconnector "github.com/Weiki886/relythra/internal/connector/prometheus"
 	runtimeconnector "github.com/Weiki886/relythra/internal/connector/runtime"
 	"github.com/Weiki886/relythra/internal/datasource"
@@ -149,5 +151,162 @@ func TestPersistedRuntimeEvidenceAppearsInInvestigationTimeline(t *testing.T) {
 	lifecycle := byTemplate["loki.container.restarts.v1"]
 	if lifecycle.RawReference != lokiReference || !strings.Contains(string(lifecycle.ValueSummary), "unverified_log_match") || !strings.Contains(string(lifecycle.ValueSummary), "container restart observed") || !strings.Contains(string(lifecycle.ValueSummary), "healthy_peer_evidence_unavailable") {
 		t.Errorf("lifecycle Evidence or collection gap was not preserved: %+v", lifecycle)
+	}
+}
+
+func TestRuntimeContainerReplacementHistorySurvivesTimelineAPI(t *testing.T) {
+	db := openDiagnosisTestDB(t)
+	ctx := context.Background()
+	investigationID, serviceID := insertDiagnosisFixture(t, db)
+	repository := store.NewPostgres(db)
+	filter, err := redact.NewFilter()
+	if err != nil {
+		t.Fatal(err)
+	}
+	base := time.Date(2026, 11, 24, 4, 0, 0, 0, time.UTC)
+	const hostID = "host-runtime-replacement-1"
+	const oldCgroup = "/system.slice/docker-checkout-old.scope"
+	const newCgroup = "/system.slice/docker-checkout-new.scope"
+	const sourceReference = "https://prometheus.example.test/api/v1/query_range"
+	observations := make([]struct {
+		containerID string
+		instanceID  string
+		start       time.Time
+		end         time.Time
+		startedAt   time.Time
+		cgroup      string
+	}, 0, 2)
+
+	for index, incarnation := range []struct {
+		cgroup         string
+		mappingVersion int
+		start          time.Time
+	}{
+		{cgroup: oldCgroup, mappingVersion: 3, start: base},
+		{cgroup: newCgroup, mappingVersion: 4, start: base.Add(10 * time.Minute)},
+	} {
+		start, end := incarnation.start, incarnation.start.Add(5*time.Minute)
+		containerStart := start.Add(-time.Hour)
+		collector, err := runtimeconnector.NewCollector(
+			diagnosisRuntimeMetrics(func(query datasource.NormalizedQuery) prometheusconnector.Result {
+				result := prometheusconnector.Result{SourceReference: sourceReference}
+				var value float64
+				switch query.TemplateID {
+				case "prometheus.runtime.container.cpu.v1":
+					value = 0.25
+				case "prometheus.runtime.container.memory.v1":
+					value = 1024
+				case "prometheus.runtime.container.oom_events.v1":
+					value = 0
+				case "prometheus.runtime.container.start_time.v1":
+					value = float64(containerStart.Unix())
+				default:
+					result.Empty = true
+					return result
+				}
+				result.Series = []prometheusconnector.Series{{
+					Labels:  map[string]string{"id": incarnation.cgroup, "host_id": hostID},
+					Samples: []prometheusconnector.Sample{{Timestamp: end, Value: value}},
+				}}
+				return result
+			}), diagnosisRuntimeLogClient{result: lokiconnector.Result{
+				SourceReference: "https://loki.example.test/loki/api/v1/query_range",
+			}},
+		)
+		if err != nil {
+			t.Fatal(err)
+		}
+		runtimeResult, err := collector.Query(ctx, runtimeconnector.Target{}, runtimeconnector.Request{
+			Runtime: datasource.RuntimeDockerCompose, Service: "checkout-api", Environment: "prod", HostID: hostID,
+			MappingVersion: incarnation.mappingVersion, Start: start, End: end, Step: time.Minute,
+			ContainerMappings: []datasource.RuntimeContainerMapping{{HostID: hostID, CgroupID: incarnation.cgroup}},
+		})
+		if err != nil {
+			t.Fatalf("collect Runtime incarnation %d: %v", index, err)
+		}
+		if len(runtimeResult.Containers) != 1 {
+			t.Fatalf("incarnation %d returned %d containers, want one: %+v", index, len(runtimeResult.Containers), runtimeResult.Containers)
+		}
+		container := runtimeResult.Containers[0]
+		if container.ID == "" || container.InstanceID == "" || container.ID == incarnation.cgroup || strings.Contains(container.ID, incarnation.cgroup) {
+			t.Fatalf("incarnation %d identity is missing or exposes cgroup: %+v", index, container)
+		}
+		persisted, created, err := repository.PersistRuntimeEvidence(ctx, runtimeResult, store.RuntimeEvidencePersistenceContext{
+			InvestigationID: investigationID, ServiceID: serviceID, CollectedAt: end.Add(time.Minute),
+		}, filter)
+		if err != nil {
+			t.Fatalf("persist Runtime incarnation %d: %v", index, err)
+		}
+		if len(persisted) != 8 || len(created) != 8 {
+			t.Fatalf("incarnation %d persisted %d evidence records, want 8", index, len(persisted))
+		}
+		for _, wasCreated := range created {
+			if !wasCreated {
+				t.Fatalf("incarnation %d was unexpectedly treated as a replay", index)
+			}
+		}
+		observations = append(observations, struct {
+			containerID string
+			instanceID  string
+			start       time.Time
+			end         time.Time
+			startedAt   time.Time
+			cgroup      string
+		}{containerID: container.ID, instanceID: container.InstanceID, start: start, end: end, startedAt: containerStart, cgroup: incarnation.cgroup})
+	}
+	if observations[0].containerID == observations[1].containerID || observations[0].instanceID == observations[1].instanceID {
+		t.Fatalf("replacement reused old container identity: old=%+v new=%+v", observations[0], observations[1])
+	}
+
+	for _, expected := range observations {
+		path := "/api/v1/investigations/" + investigationID + "/timeline?source_type=RUNTIME&container_id=" + url.QueryEscape(expected.containerID) + "&limit=20"
+		response := serve(NewHandler(repository, discardLogger()), http.MethodGet, path)
+		if response.Code != http.StatusOK {
+			t.Fatalf("timeline status=%d body=%s", response.Code, response.Body.String())
+		}
+		var envelope struct {
+			Data store.InvestigationTimeline `json:"data"`
+		}
+		if err := json.Unmarshal(response.Body.Bytes(), &envelope); err != nil {
+			t.Fatalf("decode timeline for %s: %v", expected.containerID, err)
+		}
+		if envelope.Data.InvestigationID != investigationID || envelope.Data.Total != 4 || len(envelope.Data.Items) != 4 || envelope.Data.HasMore {
+			t.Fatalf("timeline for %s = %+v, want four container-template records", expected.containerID, envelope.Data)
+		}
+		for _, item := range envelope.Data.Items {
+			if item.SourceType != evidence.SourceRuntime || !item.ObservedStart.Equal(expected.start) || !item.ObservedEnd.Equal(expected.end) {
+				t.Fatalf("timeline for %s crossed incarnation window: %+v", expected.containerID, item)
+			}
+			var summary struct {
+				Measurements []struct {
+					EntityID   string     `json:"entity_id"`
+					InstanceID string     `json:"instance_id"`
+					StartTime  *time.Time `json:"start_time"`
+				} `json:"measurements"`
+			}
+			var query struct {
+				TemplateID string `json:"template_id"`
+			}
+			if err := json.Unmarshal(item.ValueSummary, &summary); err != nil {
+				t.Fatalf("decode Runtime summary for %s: %v", expected.containerID, err)
+			}
+			if err := json.Unmarshal(item.QueryParameters, &query); err != nil {
+				t.Fatalf("decode Runtime template for %s: %v", expected.containerID, err)
+			}
+			if len(summary.Measurements) != 1 || summary.Measurements[0].EntityID != expected.containerID ||
+				summary.Measurements[0].InstanceID != expected.instanceID {
+				t.Fatalf("timeline for %s returned another container identity: %+v", expected.containerID, summary.Measurements)
+			}
+			if query.TemplateID == "prometheus.runtime.container.start_time.v1" {
+				if summary.Measurements[0].StartTime == nil || !summary.Measurements[0].StartTime.Equal(expected.startedAt) {
+					t.Fatalf("timeline for %s lost its start time: %+v", expected.containerID, summary.Measurements[0])
+				}
+			} else if summary.Measurements[0].StartTime != nil {
+				t.Fatalf("timeline for %s attributed start time to template %s", expected.containerID, query.TemplateID)
+			}
+			if strings.Contains(response.Body.String(), expected.cgroup) {
+				t.Fatalf("timeline for %s leaked raw cgroup %q", expected.containerID, expected.cgroup)
+			}
+		}
 	}
 }
