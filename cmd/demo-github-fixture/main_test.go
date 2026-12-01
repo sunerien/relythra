@@ -22,7 +22,7 @@ func TestGitHubFixtureReturnsBoundedCommitPullRequestDiffAndDependency(t *testin
 		{"commit", "/repos/sunerien/relythra/commits/" + sha + "?page=1&per_page=100", "application/vnd.github+json", "\"sha\":\"" + sha + "\""},
 		{"pull requests", "/repos/sunerien/relythra/commits/" + sha + "/pulls", "application/vnd.github+json", "fixture PR"},
 		{"diff", "/repos/sunerien/relythra/commits/" + sha, "application/vnd.github.diff", "diff --git a/go.mod b/go.mod"},
-		{"dependency", "/repos/sunerien/relythra/contents/go.mod?ref=" + sha, "application/vnd.github.raw+json", "module github.com/sunerien/relythra"},
+		{"dependency", "/repos/sunerien/relythra/contents/go.mod?ref=" + sha, "application/vnd.github.raw+json", "module github.com/Weiki886/relythra"},
 	}
 	for _, test := range requests {
 		t.Run(test.name, func(t *testing.T) {
