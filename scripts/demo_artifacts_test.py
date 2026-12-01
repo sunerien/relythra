@@ -11,12 +11,15 @@ from unittest.mock import patch
 
 from demo_artifacts import MAX_CAPTURE_BYTES, capture_compose, collect, collect_http, compose_command, read_secrets, redact, remove_partial_secret, safe_compose_output, write_capture
 from demo_assertions import (
+    GITHUB_DEMO_REPOSITORY,
     RUNTIME_EVIDENCE_TEMPLATES,
+    assert_github_evidence_timeline,
     assert_finite_latency_response,
     assert_demo_alert_rules,
     assert_loki_evidence_timeline,
     assert_prometheus_evidence_timeline,
     assert_runtime_evidence_timeline,
+    github_mapping_payload,
     loki_mapping_payload,
     prometheus_mapping_payload,
     runtime_mapping_payload,
@@ -1056,3 +1059,117 @@ class DemoArtifactTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class DemoGitHubEvidenceTests(unittest.TestCase):
+    def setUp(self):
+        self.commit_sha = "e1de05132b2783f7a76e49ed8cb6f35c98077133"
+        self.event = {
+            "id": "deployment-event-id",
+            "commit_sha": self.commit_sha,
+            "service_id": "inventory-id",
+        }
+        self.item = {
+            "id": "github-evidence-id",
+            "investigation_id": "demo-investigation",
+            "source_type": "GITHUB",
+            "entity_type": "SERVICE",
+            "entity_id": "inventory-id",
+            "completeness": "PARTIAL",
+            "query_parameters": {
+                "commit_sha": self.commit_sha,
+                "deployment_event_id": self.event["id"],
+                "response_sha256": "a" * 64,
+                "diff_sha256": "b" * 64,
+                "time_basis": "commit_author_time",
+            },
+            "raw_reference": f"https://github.com/{GITHUB_DEMO_REPOSITORY}/commit/{self.commit_sha}",
+            "value_summary": {
+                "message": {"trust": "untrusted_data", "source": "github", "content": "test demo assertions"},
+                "changed_files": [{"filename": "scripts/demo_assertions.py", "status": "modified"}],
+                "omitted_files": [],
+                "pull_requests": [{"number": 117, "reference": "https://github.com/sunerien/relythra/pull/117"}],
+                "dependency_files": [],
+                "diff": {"trust": "untrusted_data", "source": "github", "content": "diff --git a/scripts/demo_assertions.py b/scripts/demo_assertions.py"},
+                "warnings": [],
+                "partial": False,
+                "truncated": False,
+                "missing_pull_request": False,
+                "pull_requests_truncated": False,
+            },
+        }
+
+    def verify(self):
+        return assert_github_evidence_timeline(
+            {"investigation_id": "demo-investigation", "items": [self.item]},
+            "demo-investigation", "inventory-id", self.event, GITHUB_DEMO_REPOSITORY,
+        )
+
+    def test_mapping_is_scoped_to_public_repository_and_fixed_read_only_templates(self):
+        mapping = github_mapping_payload("project-id", "inventory-id")
+        self.assertEqual(mapping, {
+            "project_id": "project-id", "service_id": "inventory-id", "environment": "demo",
+            "source_type": "GITHUB",
+            "public_settings": {"endpoint": "https://api.github.com", "repository": GITHUB_DEMO_REPOSITORY},
+            "template_ids": ["github.commits.v1", "github.pull_requests.v1", "github.diff.v1"],
+        })
+
+    def test_accepts_github_evidence_bound_to_the_deployed_commit(self):
+        self.assertEqual(self.verify()["id"], "github-evidence-id")
+
+    def test_accepts_file_patch_when_non_text_aggregate_diff_is_omitted(self):
+        item = copy.deepcopy(self.item)
+        item["value_summary"]["diff"] = None
+        item["value_summary"]["changed_files"][0]["patch"] = {
+            "trust": "untrusted_data", "source": "github", "content": "@@ -1 +1 @@\n-old\n+new",
+        }
+        self.assertEqual(assert_github_evidence_timeline(
+            {"investigation_id": "demo-investigation", "items": [item]},
+            "demo-investigation", "inventory-id", self.event, GITHUB_DEMO_REPOSITORY,
+        )["id"], "github-evidence-id")
+
+    def test_rejects_wrong_deployment_sha_scope_and_unsafe_or_missing_code_evidence(self):
+        mutations = [
+            lambda item: item["query_parameters"].update(commit_sha="0" * 40),
+            lambda item: item["query_parameters"].update(deployment_event_id="another-event"),
+            lambda item: item.update(entity_id="orders-id"),
+            lambda item: item.update(investigation_id="another-investigation"),
+            lambda item: item.update(source_type="PROMETHEUS"),
+            lambda item: item.update(raw_reference="http://github.com/sunerien/relythra/commit/" + self.commit_sha),
+            lambda item: item.update(raw_reference="https://user:secret@github.com/sunerien/relythra/commit/" + self.commit_sha),
+            lambda item: item.update(raw_reference="https://github.com/sunerien/relythra/commit/" + "0" * 40),
+            lambda item: item["value_summary"].update(changed_files=[]),
+            lambda item: (item["value_summary"].update(diff=None), item["value_summary"]["changed_files"][0].update(patch=None)),
+            lambda item: item["value_summary"]["message"].update(trust="trusted"),
+            lambda item: item["value_summary"].update(pull_requests=[]),
+        ]
+        for mutate in mutations:
+            item = copy.deepcopy(self.item)
+            mutate(item)
+            with self.subTest(item=item), self.assertRaises(AssertionError):
+                assert_github_evidence_timeline(
+                    {"investigation_id": "demo-investigation", "items": [item]},
+                    "demo-investigation", "inventory-id", self.event, GITHUB_DEMO_REPOSITORY,
+                )
+
+    def test_github_mode_reads_and_verifies_the_persisted_evidence_deep_link(self):
+        smoke = importlib.util.spec_from_file_location("demo_github_smoke_assert", ROOT / "scripts/demo-assert.py")
+        module = importlib.util.module_from_spec(smoke)
+        smoke.loader.exec_module(module)
+        timeline = {"investigation_id": "demo-investigation", "items": [self.item]}
+        detail = dict(self.item)
+        responses = {
+            f"/api/v1/investigations/demo-investigation/timeline?source_type=GITHUB&limit=100":
+                (200, json.dumps({"data": timeline}).encode()),
+            "/api/v1/evidence/github-evidence-id": (200, json.dumps({"data": detail}).encode()),
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            event_path = Path(directory) / "deployment.json"
+            event_path.write_text(json.dumps(self.event), encoding="utf-8")
+            with patch.object(module, "http", side_effect=lambda port, path: responses[path]) as request, \
+                 patch("builtins.print"):
+                module.github_evidence("demo-investigation", "inventory-id", str(event_path))
+            self.assertEqual(request.call_count, 2)
+            self.assertEqual(request.call_args_list[0].args, (
+                28080, "/api/v1/investigations/demo-investigation/timeline?source_type=GITHUB&limit=100",
+            ))

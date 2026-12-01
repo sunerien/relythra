@@ -8,6 +8,12 @@ import urllib.parse
 PROMETHEUS_LATENCY_TEMPLATE = "prometheus.service.latency.v1"
 DATABASE_LATENCY_TEMPLATE = "prometheus.database.query_latency.v1"
 LOKI_REQUEST_TEMPLATE = "loki.service.slow_queries.v1"
+GITHUB_DEMO_REPOSITORY = "sunerien/relythra"
+GITHUB_EVIDENCE_TEMPLATES = (
+    "github.commits.v1",
+    "github.pull_requests.v1",
+    "github.diff.v1",
+)
 RUNTIME_EVIDENCE_TEMPLATES = (
     "prometheus.runtime.host.cpu.v1",
     "prometheus.runtime.host.memory_available.v1",
@@ -57,6 +63,88 @@ def assert_deployment_evidence_timeline(timeline, investigation_id, event):
     assert item.get("completeness") == "PARTIAL", "Local build lacks registry digest and deployment source reference"
     assert summary["source_consistency"] == "UNVERIFIED" and summary["source_conflicts"] == [], "Local build provenance gaps"
     assert item.get("raw_reference") == "", "Local deployment has no external deployment reference"
+    return item
+
+
+def github_mapping_payload(project_id, service_id):
+    return {
+        "project_id": project_id,
+        "service_id": service_id,
+        "environment": "demo",
+        "source_type": "GITHUB",
+        "public_settings": {
+            "endpoint": "https://api.github.com",
+            "repository": GITHUB_DEMO_REPOSITORY,
+        },
+        "template_ids": list(GITHUB_EVIDENCE_TEMPLATES),
+    }
+
+
+def assert_github_evidence_timeline(timeline, investigation_id, service_id, event, repository):
+    assert timeline.get("investigation_id") == investigation_id, "GitHub investigation ownership"
+    items = timeline.get("items")
+    assert isinstance(items, list), "GitHub timeline items are missing"
+    matches = [
+        item for item in items
+        if isinstance(item, dict)
+        and item.get("source_type") == "GITHUB"
+        and isinstance(item.get("query_parameters"), dict)
+        and item["query_parameters"].get("deployment_event_id") == event.get("id")
+    ]
+    assert len(matches) == 1, "Expected exactly one GitHub Evidence for the registered deployment"
+    item = matches[0]
+    assert item.get("id"), "GitHub Evidence ID is missing"
+    assert item.get("investigation_id") == investigation_id, "GitHub Evidence investigation ownership"
+    assert item.get("entity_type") == "SERVICE" and item.get("entity_id") == service_id, "GitHub service ownership"
+    assert item.get("completeness") in ("COMPLETE", "PARTIAL"), "GitHub Evidence completeness is invalid"
+
+    parameters = item["query_parameters"]
+    commit_sha = event.get("commit_sha", "").lower()
+    assert len(commit_sha) == 40 and all(char in "0123456789abcdef" for char in commit_sha), "Deployment Commit SHA is invalid"
+    assert parameters.get("commit_sha", "").lower() == commit_sha, "GitHub Evidence does not match deployment Commit"
+    assert parameters.get("time_basis") == "commit_author_time", "GitHub Evidence time basis"
+    for digest_name in ("response_sha256", "diff_sha256"):
+        digest = parameters.get(digest_name, "")
+        assert len(digest) == 64 and all(char in "0123456789abcdef" for char in digest), f"GitHub {digest_name} is invalid"
+
+    reference = urllib.parse.urlsplit(item.get("raw_reference", ""))
+    expected_path = f"/{repository}/commit/{commit_sha}"
+    assert reference.scheme == "https" and reference.hostname == "github.com", "GitHub source reference must be HTTPS on github.com"
+    assert reference.username is None and reference.password is None and not reference.query and not reference.fragment, "GitHub source reference contains unsafe URL components"
+    assert reference.path.lower() == expected_path.lower(), "GitHub source reference does not identify the deployed Commit"
+
+    summary = item.get("value_summary")
+    assert isinstance(summary, dict), "GitHub value summary is missing"
+    changed_files = summary.get("changed_files")
+    assert isinstance(changed_files, list) and changed_files, "GitHub Evidence has no changed files"
+    assert all(isinstance(file, dict) and file.get("filename") for file in changed_files), "GitHub changed file metadata is incomplete"
+    message = summary.get("message")
+    assert isinstance(message, dict) and message.get("trust") == "untrusted_data" and message.get("source") == "github", "GitHub commit message trust metadata"
+    diff = summary.get("diff")
+    if diff is not None:
+        assert diff.get("trust") == "untrusted_data" and diff.get("source") == "github" and isinstance(diff.get("content"), str) and diff["content"], "GitHub diff trust metadata"
+    else:
+        assert any(
+            isinstance(file.get("patch"), dict)
+            and file["patch"].get("trust") == "untrusted_data"
+            and file["patch"].get("source") == "github"
+            and isinstance(file["patch"].get("content"), str)
+            and file["patch"]["content"]
+            for file in changed_files if isinstance(file, dict)
+        ), "GitHub Evidence has neither a complete diff nor a file-level patch"
+    pull_requests = summary.get("pull_requests")
+    assert isinstance(pull_requests, list) and pull_requests, "GitHub Evidence has no associated pull request"
+    for pull_request in pull_requests:
+        assert isinstance(pull_request, dict) and isinstance(pull_request.get("number"), int) and pull_request["number"] > 0, "GitHub pull request metadata is invalid"
+        pr_reference = urllib.parse.urlsplit(pull_request.get("reference", ""))
+        assert pr_reference.scheme == "https" and pr_reference.hostname == "github.com", "GitHub pull request reference must be HTTPS on github.com"
+        assert pr_reference.username is None and pr_reference.password is None and not pr_reference.query and not pr_reference.fragment, "GitHub pull request reference contains unsafe URL components"
+        assert pr_reference.path.startswith(f"/{repository}/pull/"), "GitHub pull request belongs to another repository"
+    dependency_files = summary.get("dependency_files")
+    assert isinstance(dependency_files, list), "GitHub dependency evidence is missing"
+    assert all(isinstance(file, dict) and file.get("path") and isinstance(file.get("content"), dict)
+               and file["content"].get("trust") == "untrusted_data" and file["content"].get("source") == "github"
+               for file in dependency_files), "GitHub dependency evidence trust metadata"
     return item
 
 

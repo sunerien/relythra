@@ -12,13 +12,16 @@ import urllib.request
 
 from demo_artifacts import NoRedirect
 from demo_assertions import (
+    GITHUB_DEMO_REPOSITORY,
     assert_deployment_evidence_timeline,
     assert_finite_latency_response,
     assert_demo_alert_rules,
+    assert_github_evidence_timeline,
     assert_loki_evidence_timeline,
     assert_prometheus_evidence_timeline,
     assert_runtime_evidence_timeline,
     assert_slow_sql_diagnosis,
+    github_mapping_payload,
     loki_mapping_payload,
     prometheus_mapping_payload,
     runtime_mapping_payload,
@@ -43,6 +46,15 @@ def check_config(path):
             if mount["type"] == "bind":
                 assert mount.get("read_only"), (name, mount)
     assert not config["services"]["demo-postgres"].get("ports")
+    worker_environment = config["services"]["worker"].get("environment", {})
+    assert set(worker_environment["RELYTHRA_DATASOURCE_ALLOWED_HOSTS"].split(",")) == {
+        "observability-gateway", "grafana", "api.github.com",
+    }, "Worker outbound host allowlist must contain only configured demo sources and GitHub API"
+    assert set(worker_environment["RELYTHRA_DATASOURCE_ALLOWED_PORTS"].split(",")) == {
+        "9090", "3100", "3000", "443",
+    }, "Worker outbound port allowlist must include only configured demo sources and HTTPS"
+    api_environment = config["services"]["api"].get("environment", {})
+    assert "api.github.com" not in api_environment.get("RELYTHRA_DATASOURCE_ALLOWED_HOSTS", "").split(","), "GitHub egress must remain Worker-only"
     print("Compose boundaries: health, limits, loopback, mounts and socket isolation verified")
 
 
@@ -305,6 +317,37 @@ def runtime_evidence(investigation_id, host_id):
     print(f"Worker Runtime Evidence (8 fixed templates) verified for Investigation {investigation_id}")
 
 
+def github_evidence(investigation_id, service_id, deployment_path):
+    with open(deployment_path, encoding="utf-8") as source:
+        event = json.load(source)
+    path = f"/api/v1/investigations/{investigation_id}/timeline?" + urllib.parse.urlencode({
+        "source_type": "GITHUB",
+        "limit": 100,
+    })
+
+    def collected():
+        status, raw = http(28080, path)
+        assert status == 200, ("GitHub timeline read", status)
+        timeline = json.loads(raw).get("data")
+        assert isinstance(timeline, dict), "GitHub timeline response has no data"
+        item = assert_github_evidence_timeline(
+            timeline, investigation_id, service_id, event, GITHUB_DEMO_REPOSITORY,
+        )
+        status, raw = http(28080, f"/api/v1/evidence/{item['id']}")
+        evidence = json.loads(raw).get("data") if status == 200 else None
+        assert isinstance(evidence, dict) and evidence.get("id") == item["id"], "GitHub Evidence deep link is unavailable"
+        for key in ("investigation_id", "entity_type", "entity_id", "source_type", "completeness",
+                    "query_parameters", "value_summary", "raw_reference", "observed_start", "observed_end"):
+            assert evidence.get(key) == item.get(key), f"GitHub Evidence deep link mismatch for {key}"
+        assert_github_evidence_timeline(
+            {"investigation_id": investigation_id, "items": [evidence]},
+            investigation_id, service_id, event, GITHUB_DEMO_REPOSITORY,
+        )
+
+    eventually(collected, timeout=180)
+    print(f"Worker GitHub Commit/PR/Diff Evidence verified for Investigation {investigation_id}")
+
+
 def slow_sql_diagnosis(investigation_id, service_id, since):
     def collected():
         status, raw = http(28080, f"/api/v1/investigations/{investigation_id}/timeline?limit=100")
@@ -501,12 +544,16 @@ if __name__ == "__main__":
         configure_mapping(loki_mapping_payload(sys.argv[2], sys.argv[3]), "Loki")
     elif mode == "configure-runtime-mapping":
         configure_mapping(runtime_mapping_payload(sys.argv[2], sys.argv[3]), "Runtime")
+    elif mode == "configure-github-mapping":
+        configure_mapping(github_mapping_payload(sys.argv[2], sys.argv[3]), "GitHub")
     elif mode == "loki-evidence":
         loki_evidence(sys.argv[2], sys.argv[3])
     elif mode == "prometheus-evidence":
         prometheus_evidence(sys.argv[2])
     elif mode == "runtime-evidence":
         runtime_evidence(sys.argv[2], sys.argv[3])
+    elif mode == "github-evidence":
+        github_evidence(sys.argv[2], sys.argv[3], sys.argv[4])
     elif mode == "prime-prometheus-latency":
         prime_prometheus_latency()
     elif mode == "grafana-delivery":

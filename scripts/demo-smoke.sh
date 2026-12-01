@@ -108,6 +108,7 @@ stage="Grafana resolved webhook and evidence assertions"
 python3 scripts/demo-assert.py grafana-delivery "$investigation_id" RESOLVED
 python3 scripts/demo-assert.py healthy
 stage="deploy slow SQL fault fixture"
+python3 scripts/demo-assert.py configure-github-mapping "$project_id" "$service_id"
 slow_alert_started_at="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 investigation_id=""
 DEMO_ENABLE_FAULTS=true \
@@ -133,6 +134,8 @@ test -n "$investigation_id"
 python3 scripts/demo-assert.py grafana-delivery "$investigation_id" FIRING
 stage="slow SQL actual deployment Evidence timeline assertion"
 python3 scripts/demo-assert.py deployment-evidence "$investigation_id" "$temp_dir/deployment.json"
+stage="slow SQL GitHub Commit and code change Evidence timeline assertion"
+python3 scripts/demo-assert.py github-evidence "$investigation_id" "$service_id" "$temp_dir/deployment.json"
 stage="slow SQL collected database metric, query log and rule candidate assertion"
 python3 scripts/demo-assert.py slow-sql-diagnosis "$investigation_id" "$service_id" "$deployment_finished_at"
 stage="slow SQL Runtime Evidence timeline assertion"

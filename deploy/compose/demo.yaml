@@ -40,8 +40,8 @@ services:
   worker:
     <<: *limits
     environment:
-      RELYTHRA_DATASOURCE_ALLOWED_HOSTS: observability-gateway,grafana
-      RELYTHRA_DATASOURCE_ALLOWED_PORTS: 9090,3100,3000
+      RELYTHRA_DATASOURCE_ALLOWED_HOSTS: observability-gateway,grafana,api.github.com
+      RELYTHRA_DATASOURCE_ALLOWED_PORTS: 9090,3100,3000,443
       RELYTHRA_DATASOURCE_ALLOW_HTTP: "true"
       RELYTHRA_DATASOURCE_ALLOW_PRIVATE: "true"
     secrets:

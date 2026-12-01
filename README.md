@@ -290,7 +290,7 @@ RELYTHRA_POSTGRES_PASSWORD_FILE=/absolute/path/to/local-password \
 - `docs/security/`：威胁模型、控制与剩余风险，见 [安全威胁模型](docs/security/threat-model.md)。
 - `scripts/smoke.sh`：真实服务端到端冒烟；领域夹具与断言位于 `scripts/smoke_domain.sql`。
 
-Worker 的 Loki 自动采集每个模板最多读取一页、20 条日志，固定使用调查服务与环境筛选和 `backward` 顺序，不跟随分页游标。查询取告警前五分钟至当前采集时刻，已恢复告警最多延伸到恢复后五分钟；超过两小时则只采集最近两小时并标记 `PARTIAL`。连接器响应上限为 4 MiB，内部最多处理 1000 条；保存前同时限制原始与脱敏 JSON 为 32 KiB，超限时缩短日志前缀并记录警告，保证 Evidence 的 64 KiB 边界。分页、警告、时间偏差或日志截断均保留部分采集语义；成功空结果按现有契约保存为 `MISSING`。查询失败保存稳定原因的缺口并重试，其他可用模板继续采集；Evidence 保存失败时保留任务重试状态。未装配 Loki 连接器的自定义 Worker 调用仍保存明确的未支持缺口。完整慢 SQL 演示的自动 Loki 采集与诊断候选验收仍由 Issue #16 跟踪。
+Worker 的 Loki 自动采集每个模板最多读取一页、20 条日志，固定使用调查服务与环境筛选和 `backward` 顺序，不跟随分页游标。查询取告警前五分钟至当前采集时刻，已恢复告警最多延伸到恢复后五分钟；超过两小时则只采集最近两小时并标记 `PARTIAL`。连接器响应上限为 4 MiB，内部最多处理 1000 条；保存前同时限制原始与脱敏 JSON 为 32 KiB，超限时缩短日志前缀并记录警告，保证 Evidence 的 64 KiB 边界。分页、警告、时间偏差或日志截断均保留部分采集语义；成功空结果按现有契约保存为 `MISSING`。查询失败保存稳定原因的缺口并重试，其他可用模板继续采集；Evidence 保存失败时保留任务重试状态。未装配 Loki 连接器的自定义 Worker 调用仍保存明确的未支持缺口。慢 SQL 演示已覆盖自动 Loki 采集、诊断候选和部署时间线；Issue #16 继续跟踪 GitHub Evidence 的真实 Compose 端到端验证，以及重复运行和已有卷验收。
 
 ## 配置与数据边界
 
