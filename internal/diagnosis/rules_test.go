@@ -333,21 +333,57 @@ func TestAnalyzeRuntimeMemoryGrowthIsPerExplicitlyMappedContainer(t *testing.T) 
 		!contains(candidate.MissingRequirements, "peer_health_not_established") {
 		t.Fatalf("runtime memory candidate overstates evidence: %+v", candidate)
 	}
-	if candidate.PeerComparison == nil || len(candidate.PeerComparison.ObservedContainerIDs) != 1 ||
-		candidate.PeerComparison.ObservedContainerIDs[0] != "fedcba9876543210" ||
-		len(candidate.PeerComparison.NoIncreasingTrendContainerIDs) != 1 ||
-		candidate.PeerComparison.NoIncreasingTrendContainerIDs[0] != "fedcba9876543210" ||
-		len(candidate.PeerComparison.IncreasingContainerIDs) != 0 || len(candidate.PeerComparison.UnavailableContainerIDs) != 0 {
+	if candidate.PeerComparison == nil || len(candidate.PeerComparison.Snapshots) != 1 ||
+		candidate.PeerComparison.Snapshots[0].EvidenceID != memoryEvidenceID ||
+		!candidate.PeerComparison.Snapshots[0].ObservedStart.Equal(item.ObservedStart) ||
+		!candidate.PeerComparison.Snapshots[0].ObservedEnd.Equal(item.ObservedEnd) ||
+		len(candidate.PeerComparison.Snapshots[0].ObservedContainerIDs) != 1 ||
+		candidate.PeerComparison.Snapshots[0].ObservedContainerIDs[0] != "fedcba9876543210" ||
+		len(candidate.PeerComparison.Snapshots[0].NoIncreasingTrendContainerIDs) != 1 ||
+		candidate.PeerComparison.Snapshots[0].NoIncreasingTrendContainerIDs[0] != "fedcba9876543210" ||
+		len(candidate.PeerComparison.Snapshots[0].IncreasingContainerIDs) != 0 || len(candidate.PeerComparison.Snapshots[0].UnavailableContainerIDs) != 0 {
 		t.Fatalf("peer memory contrast = %+v", candidate.PeerComparison)
 	}
 	secondSnapshot := item
 	secondSnapshot.ID = secondMemoryEvidenceID
+	secondSnapshot.ObservedStart = start.Add(9 * time.Minute)
+	secondSnapshot.ObservedEnd = start.Add(13 * time.Minute)
+	var secondSummary runtimeSummary
+	if err := json.Unmarshal(item.ValueSummary, &secondSummary); err != nil {
+		t.Fatal(err)
+	}
+	for index := range secondSummary.Measurements {
+		for sampleIndex := range secondSummary.Measurements[index].Measurement.Samples {
+			sample := &secondSummary.Measurements[index].Measurement.Samples[sampleIndex]
+			sample.Timestamp = secondSnapshot.ObservedStart.Add(time.Duration(sampleIndex+1) * time.Minute)
+			if secondSummary.Measurements[index].EntityID == "fedcba9876543210" {
+				sample.Value = float64(200 + (sampleIndex * 20))
+			}
+		}
+	}
+	secondSnapshot.ValueSummary, err = json.Marshal(secondSummary)
+	if err != nil {
+		t.Fatal(err)
+	}
 	result, err = Analyze(context.Background(), AnalysisInput{InvestigationID: ruleTestInvestigationID, Evidence: []Evidence{item, secondSnapshot}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(result.Candidates) != 1 || len(result.Candidates[0].SupportEvidenceIDs) != 2 {
+	var targetCandidate *Candidate
+	for index := range result.Candidates {
+		if result.Candidates[index].EntityID == "0123456789abcdef" {
+			targetCandidate = &result.Candidates[index]
+		}
+	}
+	if targetCandidate == nil || len(targetCandidate.SupportEvidenceIDs) != 2 {
 		t.Fatalf("same container snapshots were not coalesced: %+v", result.Candidates)
+	}
+	snapshots := targetCandidate.PeerComparison.Snapshots
+	if len(snapshots) != 2 || snapshots[0].EvidenceID != memoryEvidenceID || snapshots[1].EvidenceID != secondMemoryEvidenceID ||
+		len(snapshots[0].NoIncreasingTrendContainerIDs) != 1 || len(snapshots[0].IncreasingContainerIDs) != 0 ||
+		len(snapshots[1].IncreasingContainerIDs) != 1 || len(snapshots[1].NoIncreasingTrendContainerIDs) != 0 ||
+		!snapshots[1].ObservedStart.Equal(secondSnapshot.ObservedStart) {
+		t.Fatalf("peer trend categories lost Evidence/window scope: %+v", snapshots)
 	}
 }
 

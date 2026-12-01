@@ -87,10 +87,19 @@ type Candidate struct {
 // PeerMemoryComparison reports only whether the observed memory series rises
 // over the sampled window. It does not label peers healthy or unhealthy.
 type PeerMemoryComparison struct {
-	ObservedContainerIDs          []string `json:"observed_container_ids"`
-	IncreasingContainerIDs        []string `json:"increasing_container_ids"`
-	NoIncreasingTrendContainerIDs []string `json:"no_increasing_trend_container_ids"`
-	UnavailableContainerIDs       []string `json:"unavailable_container_ids"`
+	Snapshots []PeerMemorySnapshot `json:"snapshots"`
+}
+
+// PeerMemorySnapshot keeps classifications scoped to the Evidence window that
+// supports them, so separate observations cannot create contradictory unions.
+type PeerMemorySnapshot struct {
+	EvidenceID                    string    `json:"evidence_id"`
+	ObservedStart                 time.Time `json:"observed_start"`
+	ObservedEnd                   time.Time `json:"observed_end"`
+	ObservedContainerIDs          []string  `json:"observed_container_ids"`
+	IncreasingContainerIDs        []string  `json:"increasing_container_ids"`
+	NoIncreasingTrendContainerIDs []string  `json:"no_increasing_trend_container_ids"`
+	UnavailableContainerIDs       []string  `json:"unavailable_container_ids"`
 }
 
 type queryMetadata struct {
@@ -538,7 +547,9 @@ func Analyze(ctx context.Context, input AnalysisInput) (AnalysisResult, error) {
 			if !observation.Usable || !observation.Comparable || !observation.Increasing {
 				continue
 			}
-			comparison := &PeerMemoryComparison{ObservedContainerIDs: []string{}, IncreasingContainerIDs: []string{},
+			comparison := PeerMemorySnapshot{EvidenceID: memory.evidence.ID,
+				ObservedStart: memory.evidence.ObservedStart, ObservedEnd: memory.evidence.ObservedEnd,
+				ObservedContainerIDs: []string{}, IncreasingContainerIDs: []string{},
 				NoIncreasingTrendContainerIDs: []string{}, UnavailableContainerIDs: []string{}}
 			for _, peerID := range observation.Observation.PeerContainerIDs {
 				peer, exists := byContainer[peerID]
@@ -565,8 +576,7 @@ func Analyze(ctx context.Context, input AnalysisInput) (AnalysisResult, error) {
 					EntityID: observation.Observation.EntityID, Confidence: ConfidenceLow,
 					SupportEvidenceIDs: []string{}, ContradictEvidenceIDs: []string{},
 					MissingRequirements: []string{"memory_leak_causality_unproven", "peer_health_not_established"},
-					PeerComparison: &PeerMemoryComparison{ObservedContainerIDs: []string{}, IncreasingContainerIDs: []string{},
-						NoIncreasingTrendContainerIDs: []string{}, UnavailableContainerIDs: []string{}},
+					PeerComparison:      &PeerMemoryComparison{Snapshots: []PeerMemorySnapshot{}},
 				}
 				runtimeMemoryCandidates[key] = candidate
 			}
@@ -577,10 +587,7 @@ func Analyze(ctx context.Context, input AnalysisInput) (AnalysisResult, error) {
 			if len(observation.Observation.PeerContainerIDs) == 0 || len(comparison.UnavailableContainerIDs) > 0 {
 				candidate.MissingRequirements = appendUnique(candidate.MissingRequirements, "healthy_peer_evidence_unavailable")
 			}
-			candidate.PeerComparison.ObservedContainerIDs = appendUnique(candidate.PeerComparison.ObservedContainerIDs, comparison.ObservedContainerIDs...)
-			candidate.PeerComparison.IncreasingContainerIDs = appendUnique(candidate.PeerComparison.IncreasingContainerIDs, comparison.IncreasingContainerIDs...)
-			candidate.PeerComparison.NoIncreasingTrendContainerIDs = appendUnique(candidate.PeerComparison.NoIncreasingTrendContainerIDs, comparison.NoIncreasingTrendContainerIDs...)
-			candidate.PeerComparison.UnavailableContainerIDs = appendUnique(candidate.PeerComparison.UnavailableContainerIDs, comparison.UnavailableContainerIDs...)
+			candidate.PeerComparison.Snapshots = append(candidate.PeerComparison.Snapshots, comparison)
 		}
 	}
 	runtimeMemoryCandidateKeys := make([]string, 0, len(runtimeMemoryCandidates))
@@ -592,10 +599,15 @@ func Analyze(ctx context.Context, input AnalysisInput) (AnalysisResult, error) {
 		candidate := runtimeMemoryCandidates[key]
 		sort.Strings(candidate.SupportEvidenceIDs)
 		sort.Strings(candidate.MissingRequirements)
-		sort.Strings(candidate.PeerComparison.ObservedContainerIDs)
-		sort.Strings(candidate.PeerComparison.IncreasingContainerIDs)
-		sort.Strings(candidate.PeerComparison.NoIncreasingTrendContainerIDs)
-		sort.Strings(candidate.PeerComparison.UnavailableContainerIDs)
+		sort.Slice(candidate.PeerComparison.Snapshots, func(left, right int) bool {
+			if candidate.PeerComparison.Snapshots[left].ObservedStart.Equal(candidate.PeerComparison.Snapshots[right].ObservedStart) {
+				if candidate.PeerComparison.Snapshots[left].ObservedEnd.Equal(candidate.PeerComparison.Snapshots[right].ObservedEnd) {
+					return candidate.PeerComparison.Snapshots[left].EvidenceID < candidate.PeerComparison.Snapshots[right].EvidenceID
+				}
+				return candidate.PeerComparison.Snapshots[left].ObservedEnd.Before(candidate.PeerComparison.Snapshots[right].ObservedEnd)
+			}
+			return candidate.PeerComparison.Snapshots[left].ObservedStart.Before(candidate.PeerComparison.Snapshots[right].ObservedStart)
+		})
 		result.Candidates = append(result.Candidates, *candidate)
 	}
 

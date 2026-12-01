@@ -2,7 +2,7 @@
 
 ## Goal and scope
 
-Add one bounded diagnosis slice for explicit Docker Compose Runtime mappings: detect a strictly increasing memory series for an explicitly mapped container and compare its declared same-host/service/mapping-version peers over the same Evidence window. Return a low-confidence per-container memory-growth signal and a structured comparison containing only observed trend classifications.
+Add one bounded diagnosis slice for explicit Docker Compose Runtime mappings: detect a strictly increasing memory series for an explicitly mapped container and compare its declared same-host/service/mapping-version peers over the same Evidence window. Return a low-confidence per-container memory-growth signal and a structured comparison containing only observed trend classifications, each scoped to its source Evidence ID and observation window.
 
 This does not claim a peer is healthy, infer a leak or restart cause, identify raw cgroups as services, add lifecycle facts, or complete Issue #13. Unmapped, stale, partial, clock-skewed, wrong-scope, and unsupported-template observations cannot support the candidate. Evidence source independence remains one Prometheus group.
 
