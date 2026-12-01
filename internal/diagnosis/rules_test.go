@@ -286,6 +286,114 @@ func TestAnalyzeContainerMemoryGrowthNeedsThreeIncreasingSamplesFromOneSeries(t 
 	}
 }
 
+func TestAnalyzeRuntimeMemoryGrowthIsPerExplicitlyMappedContainer(t *testing.T) {
+	start := time.Date(2026, 11, 19, 2, 0, 0, 0, time.UTC)
+	peerIDs := []string{"fedcba9876543210"}
+	makeObservation := func(id string, values []float64, peers []string, mapping string) map[string]any {
+		samples := make([]map[string]any, 0, len(values))
+		for index, value := range values {
+			samples = append(samples, map[string]any{"timestamp": start.Add(time.Duration(index+1) * time.Minute), "value": value})
+		}
+		return map[string]any{
+			"entity_type": "CONTAINER", "entity_id": id, "host_id": "host-a", "service": "checkout-api",
+			"mapping_status": mapping, "mapping_version": 3, "state": "observed", "stale": false,
+			"clock_skew": false, "peer_container_ids": peers,
+			"measurement": map[string]any{"samples": samples, "source_reference": "https://prometheus.example.test/query"},
+		}
+	}
+	summary, err := json.Marshal(map[string]any{"measurements": []any{
+		makeObservation("0123456789abcdef", []float64{100, 120, 140}, peerIDs, "explicit_mapping"),
+		makeObservation("fedcba9876543210", []float64{200, 200, 200}, []string{"0123456789abcdef"}, "explicit_mapping"),
+		makeObservation("0011223344556677", []float64{10, 20, 30}, []string{}, "raw_cgroup_only"),
+	}, "events": []any{}, "gaps": []string{}, "partial": false})
+	if err != nil {
+		t.Fatal(err)
+	}
+	query, err := json.Marshal(map[string]any{"template_id": "prometheus.runtime.container.memory.v1", "template_version": 1,
+		"runtime": "docker-compose", "service": "checkout-api", "environment": "prod", "host_id": "host-a",
+		"mapping_version": 3, "underlying_source": "PROMETHEUS"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	item := Evidence{ID: memoryEvidenceID, InvestigationID: ruleTestInvestigationID, SourceType: "RUNTIME", EntityType: "HOST",
+		EntityID: stringPointer("host-a"), ObservedStart: start, ObservedEnd: start.Add(4 * time.Minute),
+		QueryParameters: query, ValueSummary: summary, Completeness: "COMPLETE",
+		IndependenceGroup: "prometheus:prometheus.runtime.container.memory.v1:v1"}
+	result, err := Analyze(context.Background(), AnalysisInput{InvestigationID: ruleTestInvestigationID, Evidence: []Evidence{item}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(result.Candidates) != 1 {
+		t.Fatalf("runtime memory candidates = %+v", result.Candidates)
+	}
+	candidate := result.Candidates[0]
+	if candidate.EntityType != "CONTAINER" || candidate.EntityID != "0123456789abcdef" || candidate.RuleID != RuleContainerMemoryGrowth ||
+		candidate.Confidence != ConfidenceLow || len(candidate.SupportEvidenceIDs) != 1 || candidate.SupportEvidenceIDs[0] != memoryEvidenceID ||
+		!contains(candidate.MissingRequirements, "memory_leak_causality_unproven") ||
+		!contains(candidate.MissingRequirements, "peer_health_not_established") {
+		t.Fatalf("runtime memory candidate overstates evidence: %+v", candidate)
+	}
+	if candidate.PeerComparison == nil || len(candidate.PeerComparison.ObservedContainerIDs) != 1 ||
+		candidate.PeerComparison.ObservedContainerIDs[0] != "fedcba9876543210" ||
+		len(candidate.PeerComparison.NoIncreasingTrendContainerIDs) != 1 ||
+		candidate.PeerComparison.NoIncreasingTrendContainerIDs[0] != "fedcba9876543210" ||
+		len(candidate.PeerComparison.IncreasingContainerIDs) != 0 || len(candidate.PeerComparison.UnavailableContainerIDs) != 0 {
+		t.Fatalf("peer memory contrast = %+v", candidate.PeerComparison)
+	}
+	secondSnapshot := item
+	secondSnapshot.ID = secondMemoryEvidenceID
+	result, err = Analyze(context.Background(), AnalysisInput{InvestigationID: ruleTestInvestigationID, Evidence: []Evidence{item, secondSnapshot}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(result.Candidates) != 1 || len(result.Candidates[0].SupportEvidenceIDs) != 2 {
+		t.Fatalf("same container snapshots were not coalesced: %+v", result.Candidates)
+	}
+}
+
+func TestAnalyzeRuntimeMemoryGrowthIgnoresUnmappedOrStaleContainers(t *testing.T) {
+	start := time.Date(2026, 11, 19, 2, 0, 0, 0, time.UTC)
+	for _, test := range []struct {
+		name    string
+		mapping string
+		stale   bool
+	}{
+		{name: "unmapped", mapping: "raw_cgroup_only"},
+		{name: "stale", mapping: "explicit_mapping", stale: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			summary, err := json.Marshal(map[string]any{"measurements": []any{map[string]any{
+				"entity_type": "CONTAINER", "entity_id": "0123456789abcdef", "host_id": "host-a", "service": "checkout-api",
+				"mapping_status": test.mapping, "mapping_version": 3, "state": "stale", "stale": test.stale, "clock_skew": false,
+				"measurement": map[string]any{"samples": []any{
+					map[string]any{"timestamp": start.Add(time.Minute), "value": 100},
+					map[string]any{"timestamp": start.Add(2 * time.Minute), "value": 120},
+					map[string]any{"timestamp": start.Add(3 * time.Minute), "value": 140},
+				}},
+			}}, "events": []any{}, "gaps": []string{}, "partial": false})
+			if err != nil {
+				t.Fatal(err)
+			}
+			query, err := json.Marshal(map[string]any{"template_id": "prometheus.runtime.container.memory.v1", "template_version": 1,
+				"runtime": "docker-compose", "service": "checkout-api", "environment": "prod", "host_id": "host-a",
+				"mapping_version": 3, "underlying_source": "PROMETHEUS"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			item := Evidence{ID: memoryEvidenceID, InvestigationID: ruleTestInvestigationID, SourceType: "RUNTIME", EntityType: "HOST",
+				EntityID: stringPointer("host-a"), ObservedStart: start, ObservedEnd: start.Add(4 * time.Minute), QueryParameters: query,
+				ValueSummary: summary, Completeness: "COMPLETE", IndependenceGroup: "prometheus:prometheus.runtime.container.memory.v1:v1"}
+			result, err := Analyze(context.Background(), AnalysisInput{InvestigationID: ruleTestInvestigationID, Evidence: []Evidence{item}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(result.Candidates) != 0 {
+				t.Fatalf("ineligible Runtime Evidence created candidate: %+v", result.Candidates)
+			}
+		})
+	}
+}
+
 func TestAnalyzeContainerMemoryGrowthKeepsPartialAndRejectsUnavailableEvidence(t *testing.T) {
 	start := time.Date(2026, 11, 19, 2, 0, 0, 0, time.UTC)
 	series := []prometheusconnector.Series{memorySeries(start, []float64{100, 120, 140}, []string{"container-a"})}

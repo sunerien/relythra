@@ -17,7 +17,7 @@ import (
 )
 
 const (
-	RuleSetVersion               = "v0.5.0"
+	RuleSetVersion               = "v0.6.0"
 	RuleSlowQueryLatency         = "slow-query-latency-correlation.v1"
 	RuleContainerMemoryGrowth    = "container-memory-growth-trend.v1"
 	RuleConfigurationErrorSignal = "configuration-error-log-signal.v1"
@@ -72,15 +72,25 @@ type AnalysisResult struct {
 }
 
 type Candidate struct {
-	EntityType            string   `json:"entity_type"`
-	RuleID                string   `json:"rule_id"`
-	FaultType             string   `json:"fault_type"`
-	EntityID              string   `json:"entity_id"`
-	Confidence            string   `json:"confidence"`
-	SupportEvidenceIDs    []string `json:"support_evidence_ids"`
-	ContradictEvidenceIDs []string `json:"contradict_evidence_ids"`
-	MissingRequirements   []string `json:"missing_requirements"`
-	TriggerChange         string   `json:"trigger_change,omitempty"`
+	EntityType            string                `json:"entity_type"`
+	RuleID                string                `json:"rule_id"`
+	FaultType             string                `json:"fault_type"`
+	EntityID              string                `json:"entity_id"`
+	Confidence            string                `json:"confidence"`
+	SupportEvidenceIDs    []string              `json:"support_evidence_ids"`
+	ContradictEvidenceIDs []string              `json:"contradict_evidence_ids"`
+	MissingRequirements   []string              `json:"missing_requirements"`
+	TriggerChange         string                `json:"trigger_change,omitempty"`
+	PeerComparison        *PeerMemoryComparison `json:"peer_memory_comparison,omitempty"`
+}
+
+// PeerMemoryComparison reports only whether the observed memory series rises
+// over the sampled window. It does not label peers healthy or unhealthy.
+type PeerMemoryComparison struct {
+	ObservedContainerIDs          []string `json:"observed_container_ids"`
+	IncreasingContainerIDs        []string `json:"increasing_container_ids"`
+	NoIncreasingTrendContainerIDs []string `json:"no_increasing_trend_container_ids"`
+	UnavailableContainerIDs       []string `json:"unavailable_container_ids"`
 }
 
 type queryMetadata struct {
@@ -103,18 +113,19 @@ type lokiSummary struct {
 }
 
 type runtimeMeasurementObservation struct {
-	EntityType     string                       `json:"entity_type"`
-	EntityID       string                       `json:"entity_id"`
-	HostID         string                       `json:"host_id"`
-	Service        string                       `json:"service"`
-	MappingStatus  string                       `json:"mapping_status"`
-	MappingVersion int                          `json:"mapping_version"`
-	StartTime      *time.Time                   `json:"start_time"`
-	LastObservedAt *time.Time                   `json:"last_observed_at"`
-	State          string                       `json:"state"`
-	Stale          *bool                        `json:"stale"`
-	ClockSkew      bool                         `json:"clock_skew"`
-	Measurement    runtimeconnector.Measurement `json:"measurement"`
+	EntityType       string                       `json:"entity_type"`
+	EntityID         string                       `json:"entity_id"`
+	HostID           string                       `json:"host_id"`
+	Service          string                       `json:"service"`
+	MappingStatus    string                       `json:"mapping_status"`
+	MappingVersion   int                          `json:"mapping_version"`
+	PeerContainerIDs []string                     `json:"peer_container_ids"`
+	StartTime        *time.Time                   `json:"start_time"`
+	LastObservedAt   *time.Time                   `json:"last_observed_at"`
+	State            string                       `json:"state"`
+	Stale            *bool                        `json:"stale"`
+	ClockSkew        bool                         `json:"clock_skew"`
+	Measurement      runtimeconnector.Measurement `json:"measurement"`
 }
 
 type runtimeSummary struct {
@@ -123,6 +134,13 @@ type runtimeSummary struct {
 	OOMWindowObservations []runtimeconnector.OOMWindowObservation `json:"oom_window_observations"`
 	Gaps                  []string                                `json:"gaps"`
 	Partial               bool                                    `json:"partial"`
+}
+
+type runtimeMemoryObservation struct {
+	Observation runtimeMeasurementObservation
+	Increasing  bool
+	Usable      bool
+	Comparable  bool
 }
 
 type matchedEvidence struct {
@@ -177,6 +195,7 @@ func Analyze(ctx context.Context, input AnalysisInput) (AnalysisResult, error) {
 
 	seenIDs := make(map[string]struct{}, len(input.Evidence))
 	var latencyEvidence, memoryEvidence, slowQueryEvidence, configurationErrorEvidence []matchedEvidence
+	runtimeMemoryEvidence := make([]matchedEvidence, 0)
 	latencySourcePresent, memorySourcePresent, memoryUsableSourcePresent, slowQuerySourcePresent, configurationErrorSourcePresent, configurationErrorUsableSourcePresent := false, false, false, false, false, false
 	hostSourcePresent := map[string]bool{}
 	hostUsableSourcePresent := map[string]bool{}
@@ -212,6 +231,17 @@ func Analyze(ctx context.Context, input AnalysisInput) (AnalysisResult, error) {
 			}
 			if item.EntityID == nil || !validHostID(*item.EntityID) {
 				return AnalysisResult{}, ErrInvalidInput
+			}
+			if metadata.TemplateID == "prometheus.runtime.container.memory.v1" {
+				if item.Completeness == "MISSING" || item.Completeness == "EXPIRED" {
+					continue
+				}
+				if item.IndependenceGroup != "prometheus:prometheus.runtime.container.memory.v1:v1" {
+					independenceMismatch = true
+					continue
+				}
+				runtimeMemoryEvidence = append(runtimeMemoryEvidence, matchedEvidence{evidence: item, complete: item.Completeness == "COMPLETE"})
+				continue
 			}
 			switch metadata.TemplateID {
 			case containerStartTimeTemplateID:
@@ -487,6 +517,87 @@ func Analyze(ctx context.Context, input AnalysisInput) (AnalysisResult, error) {
 		sort.Strings(candidate.MissingRequirements)
 		result.Candidates = append(result.Candidates, *candidate)
 	}
+	runtimeMemoryCandidates := make(map[string]*Candidate)
+	for _, memory := range runtimeMemoryEvidence {
+		metadata, _, err := registeredTemplate(memory.evidence)
+		if err != nil {
+			return AnalysisResult{}, err
+		}
+		if metadata.Runtime != "docker-compose" || metadata.HostID != *memory.evidence.EntityID || metadata.MappingVersion < 1 || metadata.Service == "" || metadata.UnderlyingSource != "PROMETHEUS" {
+			continue
+		}
+		observations, err := findRuntimeContainerMemoryTrends(memory.evidence, metadata)
+		if err != nil {
+			return AnalysisResult{}, err
+		}
+		byContainer := make(map[string]runtimeMemoryObservation, len(observations))
+		for _, observation := range observations {
+			byContainer[observation.Observation.EntityID] = observation
+		}
+		for _, observation := range observations {
+			if !observation.Usable || !observation.Comparable || !observation.Increasing {
+				continue
+			}
+			comparison := &PeerMemoryComparison{ObservedContainerIDs: []string{}, IncreasingContainerIDs: []string{},
+				NoIncreasingTrendContainerIDs: []string{}, UnavailableContainerIDs: []string{}}
+			for _, peerID := range observation.Observation.PeerContainerIDs {
+				peer, exists := byContainer[peerID]
+				if !exists || !peer.Usable || !peer.Comparable {
+					comparison.UnavailableContainerIDs = append(comparison.UnavailableContainerIDs, peerID)
+					continue
+				}
+				comparison.ObservedContainerIDs = append(comparison.ObservedContainerIDs, peerID)
+				if peer.Increasing {
+					comparison.IncreasingContainerIDs = append(comparison.IncreasingContainerIDs, peerID)
+				} else {
+					comparison.NoIncreasingTrendContainerIDs = append(comparison.NoIncreasingTrendContainerIDs, peerID)
+				}
+			}
+			sort.Strings(comparison.ObservedContainerIDs)
+			sort.Strings(comparison.IncreasingContainerIDs)
+			sort.Strings(comparison.NoIncreasingTrendContainerIDs)
+			sort.Strings(comparison.UnavailableContainerIDs)
+			key := fmt.Sprintf("%s\x00%s\x00%d\x00%s", metadata.HostID, metadata.Service, metadata.MappingVersion, observation.Observation.EntityID)
+			candidate := runtimeMemoryCandidates[key]
+			if candidate == nil {
+				candidate = &Candidate{
+					EntityType: "CONTAINER", RuleID: RuleContainerMemoryGrowth, FaultType: "CONTAINER_MEMORY_GROWTH_SIGNAL",
+					EntityID: observation.Observation.EntityID, Confidence: ConfidenceLow,
+					SupportEvidenceIDs: []string{}, ContradictEvidenceIDs: []string{},
+					MissingRequirements: []string{"memory_leak_causality_unproven", "peer_health_not_established"},
+					PeerComparison: &PeerMemoryComparison{ObservedContainerIDs: []string{}, IncreasingContainerIDs: []string{},
+						NoIncreasingTrendContainerIDs: []string{}, UnavailableContainerIDs: []string{}},
+				}
+				runtimeMemoryCandidates[key] = candidate
+			}
+			candidate.SupportEvidenceIDs = appendUnique(candidate.SupportEvidenceIDs, memory.evidence.ID)
+			if !memory.complete {
+				candidate.MissingRequirements = appendUnique(candidate.MissingRequirements, "complete_memory_source_evidence")
+			}
+			if len(observation.Observation.PeerContainerIDs) == 0 || len(comparison.UnavailableContainerIDs) > 0 {
+				candidate.MissingRequirements = appendUnique(candidate.MissingRequirements, "healthy_peer_evidence_unavailable")
+			}
+			candidate.PeerComparison.ObservedContainerIDs = appendUnique(candidate.PeerComparison.ObservedContainerIDs, comparison.ObservedContainerIDs...)
+			candidate.PeerComparison.IncreasingContainerIDs = appendUnique(candidate.PeerComparison.IncreasingContainerIDs, comparison.IncreasingContainerIDs...)
+			candidate.PeerComparison.NoIncreasingTrendContainerIDs = appendUnique(candidate.PeerComparison.NoIncreasingTrendContainerIDs, comparison.NoIncreasingTrendContainerIDs...)
+			candidate.PeerComparison.UnavailableContainerIDs = appendUnique(candidate.PeerComparison.UnavailableContainerIDs, comparison.UnavailableContainerIDs...)
+		}
+	}
+	runtimeMemoryCandidateKeys := make([]string, 0, len(runtimeMemoryCandidates))
+	for key := range runtimeMemoryCandidates {
+		runtimeMemoryCandidateKeys = append(runtimeMemoryCandidateKeys, key)
+	}
+	sort.Strings(runtimeMemoryCandidateKeys)
+	for _, key := range runtimeMemoryCandidateKeys {
+		candidate := runtimeMemoryCandidates[key]
+		sort.Strings(candidate.SupportEvidenceIDs)
+		sort.Strings(candidate.MissingRequirements)
+		sort.Strings(candidate.PeerComparison.ObservedContainerIDs)
+		sort.Strings(candidate.PeerComparison.IncreasingContainerIDs)
+		sort.Strings(candidate.PeerComparison.NoIncreasingTrendContainerIDs)
+		sort.Strings(candidate.PeerComparison.UnavailableContainerIDs)
+		result.Candidates = append(result.Candidates, *candidate)
+	}
 
 	hostIDs := make([]string, 0, len(hostTrendByHost))
 	for hostID := range hostTrendByHost {
@@ -632,10 +743,62 @@ func registeredTemplate(item Evidence) (queryMetadata, bool, error) {
 	if item.SourceType == "PROMETHEUS" &&
 		(metadata.TemplateID == latencyTemplateID || metadata.TemplateID == containerMemoryTemplateID) ||
 		item.SourceType == "LOKI" && (metadata.TemplateID == slowQueryTemplateID || metadata.TemplateID == configurationErrorTemplateID) ||
-		item.SourceType == "RUNTIME" && (metadata.TemplateID == hostCPUtemplateID || metadata.TemplateID == hostMemoryTemplateID || metadata.TemplateID == hostLoadTemplateID || metadata.TemplateID == containerStartTimeTemplateID || metadata.TemplateID == containerRestartTemplateID) {
+		item.SourceType == "RUNTIME" && (metadata.TemplateID == hostCPUtemplateID || metadata.TemplateID == hostMemoryTemplateID || metadata.TemplateID == hostLoadTemplateID || metadata.TemplateID == containerStartTimeTemplateID || metadata.TemplateID == containerRestartTemplateID || metadata.TemplateID == "prometheus.runtime.container.memory.v1") {
 		return metadata, true, nil
 	}
 	return metadata, false, nil
+}
+
+func findRuntimeContainerMemoryTrends(item Evidence, metadata queryMetadata) ([]runtimeMemoryObservation, error) {
+	var summary runtimeSummary
+	if err := json.Unmarshal(item.ValueSummary, &summary); err != nil {
+		return nil, fmt.Errorf("%w: decode runtime container memory Evidence", ErrInvalidInput)
+	}
+	observations := make([]runtimeMemoryObservation, 0)
+	for _, observation := range summary.Measurements {
+		if observation.EntityType != "CONTAINER" || observation.HostID != metadata.HostID ||
+			observation.MappingStatus != "explicit_mapping" || observation.MappingVersion != metadata.MappingVersion ||
+			observation.Service != metadata.Service || !validContainerEvidenceID(observation.EntityID) {
+			continue
+		}
+		usable := observation.Stale != nil && !*observation.Stale && !observation.ClockSkew && observation.State == "observed" &&
+			!observation.Measurement.Empty && !observation.Measurement.Stale && !observation.Measurement.Partial
+		trend, comparable := false, false
+		if usable {
+			var err error
+			trend, comparable, err = analyzeMemorySamples(observation.Measurement.Samples, item.ObservedStart, item.ObservedEnd)
+			if err != nil {
+				return nil, err
+			}
+		}
+		observations = append(observations, runtimeMemoryObservation{Observation: observation, Increasing: trend, Usable: usable, Comparable: comparable})
+	}
+	sort.Slice(observations, func(left, right int) bool {
+		return observations[left].Observation.EntityID < observations[right].Observation.EntityID
+	})
+	return observations, nil
+}
+
+func analyzeMemorySamples(input []prometheusconnector.Sample, start, end time.Time) (bool, bool, error) {
+	samples := append([]prometheusconnector.Sample(nil), input...)
+	for _, sample := range samples {
+		if sample.Timestamp.IsZero() || sample.Timestamp.Before(start) || sample.Timestamp.After(end) ||
+			math.IsNaN(sample.Value) || math.IsInf(sample.Value, 0) || sample.Value < 0 {
+			return false, false, fmt.Errorf("%w: invalid container memory sample", ErrInvalidInput)
+		}
+	}
+	sort.SliceStable(samples, func(left, right int) bool { return samples[left].Timestamp.Before(samples[right].Timestamp) })
+	comparable := false
+	for index := 2; index < len(samples); index++ {
+		first, second, third := samples[index-2], samples[index-1], samples[index]
+		if first.Timestamp.Before(second.Timestamp) && second.Timestamp.Before(third.Timestamp) {
+			comparable = true
+			if first.Value < second.Value && second.Value < third.Value {
+				return true, true, nil
+			}
+		}
+	}
+	return false, comparable, nil
 }
 
 func validHostID(value string) bool {
