@@ -68,6 +68,40 @@ class DemoAlertRuleTests(unittest.TestCase):
                 assert_demo_alert_rules(invalid)
 
 
+class DemoComposeHealthcheckTests(unittest.TestCase):
+    def test_github_fixture_healthcheck_uses_binary_in_go_image(self):
+        spec = importlib.util.spec_from_file_location("demo_compose_config_assert", ROOT / "scripts/demo-assert.py")
+        smoke = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(smoke)
+        expected_test = ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8081/healthz"]
+        config = {
+            "services": {
+                "demo-postgres": {"mem_limit": "256m", "cpus": 0.5, "pids_limit": 128, "healthcheck": {"test": ["CMD", "true"]}},
+                "api": {"mem_limit": "256m", "cpus": 0.5, "pids_limit": 128, "healthcheck": {"test": ["CMD", "true"]}, "environment": {}},
+                "worker": {"mem_limit": "256m", "cpus": 0.5, "pids_limit": 128, "healthcheck": {"test": ["CMD", "true"]}, "environment": {
+                    "RELYTHRA_DATASOURCE_ALLOWED_HOSTS": "observability-gateway,grafana,github-fixture",
+                    "RELYTHRA_DATASOURCE_ALLOWED_PORTS": "9090,3100,3000,8081",
+                }},
+                "github-fixture": {"mem_limit": "256m", "cpus": 0.5, "pids_limit": 128, "healthcheck": {"test": expected_test}},
+            },
+            "networks": {},
+        }
+        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8") as source:
+            json.dump(config, source)
+            source.flush()
+            with patch("builtins.print"):
+                smoke.check_config(source.name)
+            config["services"]["github-fixture"]["healthcheck"]["test"] = [
+                "CMD", "/usr/local/bin/relythra-probe", "http://127.0.0.1:8081/healthz",
+            ]
+            source.seek(0)
+            source.truncate()
+            json.dump(config, source)
+            source.flush()
+            with patch("builtins.print"), self.assertRaisesRegex(AssertionError, "GitHub fixture healthcheck"):
+                smoke.check_config(source.name)
+
+
 class SlowSQLAlertWaitTests(unittest.TestCase):
     def test_sends_requests_until_matching_alert_arrives(self):
         spec = importlib.util.spec_from_file_location("demo_smoke_assert", ROOT / "scripts/demo-assert.py")

@@ -191,7 +191,7 @@ services:
     networks: [diagnosis]
     healthcheck:
       <<: *health
-      test: [CMD, /usr/local/bin/relythra-probe, 'http://127.0.0.1:8081/healthz']
+      test: [CMD, wget, -q, -O, /dev/null, 'http://127.0.0.1:8081/healthz']
 
   grafana:
     <<: *limits

@@ -57,6 +57,9 @@ def check_config(path):
     api_environment = config["services"]["api"].get("environment", {})
     assert "github-fixture" not in api_environment.get("RELYTHRA_DATASOURCE_ALLOWED_HOSTS", "").split(","), "GitHub fixture access must remain Worker-only"
     assert config["services"]["github-fixture"].get("ports") is None, "GitHub fixture must stay inside the Compose network"
+    assert config["services"]["github-fixture"]["healthcheck"].get("test") == [
+        "CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8081/healthz",
+    ], "GitHub fixture healthcheck must use the Go image's built-in wget"
     print("Compose boundaries: health, limits, loopback, mounts and socket isolation verified")
 
 
