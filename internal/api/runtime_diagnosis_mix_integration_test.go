@@ -1,0 +1,238 @@
+package api
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/Weiki886/relythra/internal/connector/loki"
+	"github.com/Weiki886/relythra/internal/connector/prometheus"
+	runtimeconnector "github.com/Weiki886/relythra/internal/connector/runtime"
+	"github.com/Weiki886/relythra/internal/datasource"
+	"github.com/Weiki886/relythra/internal/diagnosis"
+	"github.com/Weiki886/relythra/internal/security/redact"
+	"github.com/Weiki886/relythra/internal/store"
+)
+
+func TestDiagnosisFromPersistedMixedRuntimePressureMemoryAndRestartEvidence(t *testing.T) {
+	db := openDiagnosisTestDB(t)
+	ctx := context.Background()
+	investigationID, serviceID := insertDiagnosisFixture(t, db)
+	repository := store.NewPostgres(db)
+	filter, err := redact.NewFilter()
+	if err != nil {
+		t.Fatal(err)
+	}
+	start := time.Date(2026, 11, 24, 5, 0, 0, 0, time.UTC)
+	end := start.Add(5 * time.Minute)
+	restartAt := start.Add(2*time.Minute + 30*time.Second)
+	oldStart, newStart := start.Add(-time.Hour), start.Add(2*time.Minute)
+	peerStart := start.Add(-30 * time.Minute)
+	const hostID = "host-mixed-runtime-1"
+	const targetCgroup = "/system.slice/docker-checkout-target.scope"
+	const peerCgroup = "/system.slice/docker-checkout-peer.scope"
+	const prometheusReference = "https://prometheus.example.test/api/v1/query_range"
+	const lokiReference = "https://loki.example.test/loki/api/v1/query_range"
+	mappings := []datasource.RuntimeContainerMapping{
+		{HostID: hostID, CgroupID: targetCgroup},
+		{HostID: hostID, CgroupID: peerCgroup},
+	}
+	makeSamples := func(values []float64) []prometheus.Sample {
+		samples := make([]prometheus.Sample, len(values))
+		for index, value := range values {
+			samples[index] = prometheus.Sample{Timestamp: start.Add(time.Duration(index+1) * time.Minute), Value: value}
+		}
+		return samples
+	}
+	collector, err := runtimeconnector.NewCollector(
+		diagnosisRuntimeMetrics(func(query datasource.NormalizedQuery) prometheus.Result {
+			result := prometheus.Result{SourceReference: prometheusReference, Empty: true}
+			switch query.TemplateID {
+			case "prometheus.runtime.host.cpu.v1":
+				result.Empty = false
+				result.Series = []prometheus.Series{{Labels: map[string]string{"host_id": hostID, "instance": "node:9100"}, Samples: makeSamples([]float64{0.4, 0.7, 0.95})}}
+			case "prometheus.runtime.host.memory_available.v1":
+				result.Empty = false
+				result.Series = []prometheus.Series{{Labels: map[string]string{"host_id": hostID, "instance": "node:9100"}, Samples: makeSamples([]float64{1024, 900, 700})}}
+			case "prometheus.runtime.host.load.v1":
+				result.Empty = false
+				result.Series = []prometheus.Series{{Labels: map[string]string{"host_id": hostID, "instance": "node:9100"}, Samples: makeSamples([]float64{1, 2, 4})}}
+			case "prometheus.runtime.container.cpu.v1":
+				result.Empty = false
+				result.Series = []prometheus.Series{
+					{Labels: map[string]string{"id": targetCgroup, "host_id": hostID}, Samples: makeSamples([]float64{0.2, 0.3, 0.4})},
+					{Labels: map[string]string{"id": peerCgroup, "host_id": hostID}, Samples: makeSamples([]float64{0.1, 0.1, 0.1})},
+				}
+			case "prometheus.runtime.container.memory.v1":
+				result.Empty = false
+				result.Series = []prometheus.Series{
+					{Labels: map[string]string{"id": targetCgroup, "host_id": hostID}, Samples: makeSamples([]float64{100, 120, 140})},
+					{Labels: map[string]string{"id": peerCgroup, "host_id": hostID}, Samples: makeSamples([]float64{200, 200, 200})},
+				}
+			case "prometheus.runtime.container.oom_events.v1":
+				result.Empty = false
+				result.Series = []prometheus.Series{
+					{Labels: map[string]string{"id": targetCgroup, "host_id": hostID}, Samples: makeSamples([]float64{0, 0, 0})},
+					{Labels: map[string]string{"id": peerCgroup, "host_id": hostID}, Samples: makeSamples([]float64{0, 0, 0})},
+				}
+			case "prometheus.runtime.container.start_time.v1":
+				result.Empty = false
+				result.Series = []prometheus.Series{
+					{Labels: map[string]string{"id": targetCgroup, "host_id": hostID}, Samples: []prometheus.Sample{
+						{Timestamp: start.Add(time.Minute), Value: float64(oldStart.Unix())},
+						{Timestamp: end, Value: float64(newStart.Unix())},
+					}},
+					{Labels: map[string]string{"id": peerCgroup, "host_id": hostID}, Samples: []prometheus.Sample{
+						{Timestamp: start.Add(time.Minute), Value: float64(peerStart.Unix())},
+						{Timestamp: end, Value: float64(peerStart.Unix())},
+					}},
+				}
+			}
+			return result
+		}), diagnosisRuntimeLogClient{result: loki.Result{
+			SourceReference: lokiReference,
+			Entries: []loki.Entry{{
+				Timestamp: restartAt,
+				Labels: map[string]string{
+					"cgroup_id": targetCgroup, "host_id": hostID, "service": "checkout-api", "env": "prod",
+				},
+				Line: redact.UntrustedData{Trust: "untrusted_data", Source: "loki", Content: "container restarted", OriginalBytes: len("container restarted")},
+			}},
+		}},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	runtimeResult, err := collector.Query(ctx, runtimeconnector.Target{}, runtimeconnector.Request{
+		Runtime: datasource.RuntimeDockerCompose, Service: "checkout-api", Environment: "prod", HostID: hostID,
+		MappingVersion: 9, Start: start, End: end, Step: time.Minute, ContainerMappings: mappings,
+	})
+	if err != nil {
+		t.Fatalf("collect mixed Runtime evidence: %v", err)
+	}
+	if len(runtimeResult.Containers) != 2 || len(runtimeResult.Events) != 1 {
+		t.Fatalf("collector lost the mapped target, peer, or lifecycle event: %+v", runtimeResult)
+	}
+	var targetContainerID, peerContainerID string
+	for _, container := range runtimeResult.Containers {
+		if container.ID == targetCgroup || container.ID == peerCgroup || strings.Contains(container.ID, targetCgroup) || strings.Contains(container.ID, peerCgroup) {
+			t.Fatalf("collector exposed raw cgroup identity: %+v", container)
+		}
+		if len(container.Memory.Samples) == 0 {
+			t.Fatalf("collector returned no memory samples: %+v", container)
+		}
+		if container.Memory.Samples[0].Value == 100 {
+			targetContainerID = container.ID
+		} else if container.Memory.Samples[0].Value == 200 {
+			peerContainerID = container.ID
+		}
+	}
+	if targetContainerID == "" || peerContainerID == "" || targetContainerID == peerContainerID || runtimeResult.Events[0].ContainerID != targetContainerID {
+		t.Fatalf("collector mapped target/peer/restart incorrectly: target=%s peer=%s event=%+v", targetContainerID, peerContainerID, runtimeResult.Events)
+	}
+
+	persisted, created, err := repository.PersistRuntimeEvidence(ctx, runtimeResult, store.RuntimeEvidencePersistenceContext{
+		InvestigationID: investigationID, ServiceID: serviceID, CollectedAt: end.Add(time.Minute),
+	}, filter)
+	if err != nil {
+		t.Fatalf("persist mixed Runtime evidence: %v", err)
+	}
+	if len(persisted) != 8 || len(created) != len(persisted) {
+		t.Fatalf("persisted Runtime evidence count=%d created=%d, want 8", len(persisted), len(created))
+	}
+	evidenceIDsByTemplate := make(map[string]string, len(persisted))
+	for index, item := range persisted {
+		if !created[index] {
+			t.Fatalf("Runtime evidence %s was unexpectedly treated as a replay", item.ID)
+		}
+		var parameters struct {
+			TemplateID string `json:"template_id"`
+		}
+		if err := json.Unmarshal(item.QueryParameters, &parameters); err != nil {
+			t.Fatalf("decode Runtime query parameters: %v", err)
+		}
+		evidenceIDsByTemplate[parameters.TemplateID] = item.ID
+	}
+
+	response := serve(NewHandler(repository, discardLogger()), http.MethodGet,
+		"/api/v1/investigations/"+investigationID+"/diagnosis")
+	if response.Code != http.StatusOK {
+		t.Fatalf("diagnosis status=%d body=%s", response.Code, response.Body.String())
+	}
+	var envelope struct {
+		Data investigationDiagnosis `json:"data"`
+	}
+	if err := json.Unmarshal(response.Body.Bytes(), &envelope); err != nil {
+		t.Fatal(err)
+	}
+	if envelope.Data.Status != diagnosis.StatusCandidatesFound || len(envelope.Data.Candidates) != 3 {
+		t.Fatalf("mixed Runtime candidates = %+v", envelope.Data)
+	}
+	findCandidate := func(ruleID, entityID string) *diagnosis.Candidate {
+		t.Helper()
+		for index := range envelope.Data.Candidates {
+			candidate := &envelope.Data.Candidates[index]
+			if candidate.RuleID == ruleID && candidate.EntityID == entityID {
+				return candidate
+			}
+		}
+		return nil
+	}
+	hostCandidate := findCandidate(diagnosis.RuleHostResourcePressure, hostID)
+	if hostCandidate == nil || hostCandidate.EntityType != "HOST" || hostCandidate.Confidence != diagnosis.ConfidenceLow ||
+		!slices.Contains(hostCandidate.MissingRequirements, "host_pressure_causality_unproven") {
+		t.Fatalf("host pressure candidate exceeded its scope or evidence: %+v", envelope.Data.Candidates)
+	}
+	expectedHostIDs := []string{
+		evidenceIDsByTemplate["prometheus.runtime.host.cpu.v1"],
+		evidenceIDsByTemplate["prometheus.runtime.host.memory_available.v1"],
+		evidenceIDsByTemplate["prometheus.runtime.host.load.v1"],
+	}
+	slices.Sort(expectedHostIDs)
+	if !slices.Equal(hostCandidate.SupportEvidenceIDs, expectedHostIDs) {
+		t.Fatalf("host pressure Evidence IDs = %v, want %v", hostCandidate.SupportEvidenceIDs, expectedHostIDs)
+	}
+
+	memoryCandidate := findCandidate(diagnosis.RuleContainerMemoryGrowth, targetContainerID)
+	if memoryCandidate == nil || memoryCandidate.EntityType != "CONTAINER" || memoryCandidate.Confidence != diagnosis.ConfidenceLow ||
+		!slices.Contains(memoryCandidate.MissingRequirements, "memory_leak_causality_unproven") ||
+		!slices.Contains(memoryCandidate.MissingRequirements, "peer_health_not_established") ||
+		!slices.Equal(memoryCandidate.SupportEvidenceIDs, []string{evidenceIDsByTemplate["prometheus.runtime.container.memory.v1"]}) ||
+		memoryCandidate.PeerComparison == nil || len(memoryCandidate.PeerComparison.Snapshots) != 1 {
+		t.Fatalf("container memory candidate overstated or lost evidence: %+v", envelope.Data.Candidates)
+	}
+	peerSnapshot := memoryCandidate.PeerComparison.Snapshots[0]
+	if peerSnapshot.EvidenceID != evidenceIDsByTemplate["prometheus.runtime.container.memory.v1"] ||
+		!peerSnapshot.ObservedStart.Equal(start) || !peerSnapshot.ObservedEnd.Equal(end) ||
+		!slices.Contains(peerSnapshot.NoIncreasingTrendContainerIDs, peerContainerID) ||
+		!slices.Contains(peerSnapshot.ObservedContainerIDs, peerContainerID) {
+		t.Fatalf("peer comparison lost scoped trend evidence: %+v", peerSnapshot)
+	}
+
+	restartCandidate := findCandidate(diagnosis.RuleContainerRestartSignal, targetContainerID)
+	if restartCandidate == nil || restartCandidate.EntityType != "CONTAINER" || restartCandidate.Confidence != diagnosis.ConfidenceLow ||
+		!slices.Contains(restartCandidate.MissingRequirements, "restart_causality_unproven") ||
+		!slices.Contains(restartCandidate.MissingRequirements, "lifecycle_log_unverified") {
+		t.Fatalf("container restart candidate exceeded its evidence: %+v", envelope.Data.Candidates)
+	}
+	expectedRestartIDs := []string{
+		evidenceIDsByTemplate["prometheus.runtime.container.start_time.v1"],
+		evidenceIDsByTemplate["loki.container.restarts.v1"],
+	}
+	slices.Sort(expectedRestartIDs)
+	if !slices.Equal(restartCandidate.SupportEvidenceIDs, expectedRestartIDs) {
+		t.Fatalf("restart Evidence IDs = %v, want %v", restartCandidate.SupportEvidenceIDs, expectedRestartIDs)
+	}
+	for _, private := range []string{prometheusReference, lokiReference, targetCgroup, peerCgroup} {
+		if strings.Contains(response.Body.String(), private) {
+			t.Fatalf("diagnosis leaked %q", private)
+		}
+	}
+	if strings.Contains(response.Body.String(), `"healthy":true`) {
+		t.Fatalf("peer trend was overstated as health: %s", response.Body.String())
+	}
+}
