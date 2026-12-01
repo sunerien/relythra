@@ -12,6 +12,7 @@ import urllib.request
 
 from demo_artifacts import NoRedirect
 from demo_assertions import (
+    GITHUB_DEMO_ENDPOINT,
     GITHUB_DEMO_REPOSITORY,
     assert_deployment_evidence_timeline,
     assert_finite_latency_response,
@@ -48,13 +49,14 @@ def check_config(path):
     assert not config["services"]["demo-postgres"].get("ports")
     worker_environment = config["services"]["worker"].get("environment", {})
     assert set(worker_environment["RELYTHRA_DATASOURCE_ALLOWED_HOSTS"].split(",")) == {
-        "observability-gateway", "grafana", "api.github.com",
-    }, "Worker outbound host allowlist must contain only configured demo sources and GitHub API"
+        "observability-gateway", "grafana", "github-fixture",
+    }, "Worker outbound host allowlist must contain only configured demo sources and GitHub fixture"
     assert set(worker_environment["RELYTHRA_DATASOURCE_ALLOWED_PORTS"].split(",")) == {
-        "9090", "3100", "3000", "443",
-    }, "Worker outbound port allowlist must include only configured demo sources and HTTPS"
+        "9090", "3100", "3000", "8081",
+    }, "Worker outbound port allowlist must include only configured demo sources and GitHub fixture"
     api_environment = config["services"]["api"].get("environment", {})
-    assert "api.github.com" not in api_environment.get("RELYTHRA_DATASOURCE_ALLOWED_HOSTS", "").split(","), "GitHub egress must remain Worker-only"
+    assert "github-fixture" not in api_environment.get("RELYTHRA_DATASOURCE_ALLOWED_HOSTS", "").split(","), "GitHub fixture access must remain Worker-only"
+    assert config["services"]["github-fixture"].get("ports") is None, "GitHub fixture must stay inside the Compose network"
     print("Compose boundaries: health, limits, loopback, mounts and socket isolation verified")
 
 
@@ -345,7 +347,7 @@ def github_evidence(investigation_id, service_id, deployment_path):
         )
 
     eventually(collected, timeout=180)
-    print(f"Worker GitHub Commit/PR/Diff Evidence verified for Investigation {investigation_id}")
+    print(f"Worker GitHub fixture Commit/PR/Diff/dependency Evidence verified for Investigation {investigation_id}")
 
 
 def slow_sql_diagnosis(investigation_id, service_id, since):

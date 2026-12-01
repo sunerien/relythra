@@ -9,6 +9,7 @@ PROMETHEUS_LATENCY_TEMPLATE = "prometheus.service.latency.v1"
 DATABASE_LATENCY_TEMPLATE = "prometheus.database.query_latency.v1"
 LOKI_REQUEST_TEMPLATE = "loki.service.slow_queries.v1"
 GITHUB_DEMO_REPOSITORY = "sunerien/relythra"
+GITHUB_DEMO_ENDPOINT = "http://github-fixture:8081"
 GITHUB_EVIDENCE_TEMPLATES = (
     "github.commits.v1",
     "github.pull_requests.v1",
@@ -73,7 +74,7 @@ def github_mapping_payload(project_id, service_id):
         "environment": "demo",
         "source_type": "GITHUB",
         "public_settings": {
-            "endpoint": "https://api.github.com",
+            "endpoint": GITHUB_DEMO_ENDPOINT,
             "repository": GITHUB_DEMO_REPOSITORY,
         },
         "template_ids": list(GITHUB_EVIDENCE_TEMPLATES),
@@ -108,10 +109,10 @@ def assert_github_evidence_timeline(timeline, investigation_id, service_id, even
         assert len(digest) == 64 and all(char in "0123456789abcdef" for char in digest), f"GitHub {digest_name} is invalid"
 
     reference = urllib.parse.urlsplit(item.get("raw_reference", ""))
-    expected_path = f"/{repository}/commit/{commit_sha}"
-    assert reference.scheme == "https" and reference.hostname == "github.com", "GitHub source reference must be HTTPS on github.com"
+    endpoint = urllib.parse.urlsplit(GITHUB_DEMO_ENDPOINT)
+    assert reference.scheme == endpoint.scheme and reference.hostname == endpoint.hostname and reference.port == endpoint.port, "GitHub source reference must point to the controlled fixture"
     assert reference.username is None and reference.password is None and not reference.query and not reference.fragment, "GitHub source reference contains unsafe URL components"
-    assert reference.path.lower() == expected_path.lower(), "GitHub source reference does not identify the deployed Commit"
+    assert reference.path.lower() == f"/repos/{repository}/commits/{commit_sha}".lower(), "GitHub source reference does not identify the deployed Commit"
 
     summary = item.get("value_summary")
     assert isinstance(summary, dict), "GitHub value summary is missing"
@@ -137,14 +138,21 @@ def assert_github_evidence_timeline(timeline, investigation_id, service_id, even
     for pull_request in pull_requests:
         assert isinstance(pull_request, dict) and isinstance(pull_request.get("number"), int) and pull_request["number"] > 0, "GitHub pull request metadata is invalid"
         pr_reference = urllib.parse.urlsplit(pull_request.get("reference", ""))
-        assert pr_reference.scheme == "https" and pr_reference.hostname == "github.com", "GitHub pull request reference must be HTTPS on github.com"
+        assert pr_reference.scheme == endpoint.scheme and pr_reference.hostname == endpoint.hostname and pr_reference.port == endpoint.port, "GitHub pull request reference must point to the controlled fixture"
         assert pr_reference.username is None and pr_reference.password is None and not pr_reference.query and not pr_reference.fragment, "GitHub pull request reference contains unsafe URL components"
-        assert pr_reference.path.startswith(f"/{repository}/pull/"), "GitHub pull request belongs to another repository"
+        assert pr_reference.path == f"/repos/{repository}/commits/{commit_sha}/pulls", "GitHub pull request reference is outside the fixed fixture route"
     dependency_files = summary.get("dependency_files")
-    assert isinstance(dependency_files, list), "GitHub dependency evidence is missing"
+    assert isinstance(dependency_files, list) and dependency_files, "GitHub dependency evidence is missing"
     assert all(isinstance(file, dict) and file.get("path") and isinstance(file.get("content"), dict)
                and file["content"].get("trust") == "untrusted_data" and file["content"].get("source") == "github"
                for file in dependency_files), "GitHub dependency evidence trust metadata"
+    assert any(file.get("path") == "go.mod" for file in dependency_files), "GitHub fixture dependency evidence is missing go.mod"
+    for dependency in dependency_files:
+        dependency_reference = urllib.parse.urlsplit(dependency.get("reference", ""))
+        assert dependency_reference.scheme == endpoint.scheme and dependency_reference.hostname == endpoint.hostname and dependency_reference.port == endpoint.port, "GitHub dependency reference must point to the controlled fixture"
+        assert dependency_reference.username is None and dependency_reference.password is None and not dependency_reference.fragment, "GitHub dependency reference contains unsafe URL components"
+        assert dependency_reference.path == f"/repos/{repository}/contents/{dependency['path']}", "GitHub dependency reference path mismatch"
+        assert urllib.parse.parse_qs(dependency_reference.query) == {"ref": [commit_sha]}, "GitHub dependency reference Commit mismatch"
     return item
 
 

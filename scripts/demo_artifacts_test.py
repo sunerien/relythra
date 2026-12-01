@@ -11,6 +11,7 @@ from unittest.mock import patch
 
 from demo_artifacts import MAX_CAPTURE_BYTES, capture_compose, collect, collect_http, compose_command, read_secrets, redact, remove_partial_secret, safe_compose_output, write_capture
 from demo_assertions import (
+    GITHUB_DEMO_ENDPOINT,
     GITHUB_DEMO_REPOSITORY,
     RUNTIME_EVIDENCE_TEMPLATES,
     assert_github_evidence_timeline,
@@ -1024,6 +1025,14 @@ class DemoArtifactTests(unittest.TestCase):
                 encoding="utf-8",
             )
             fake_docker.chmod(0o700)
+            fake_git = fake_bin / "git"
+            fake_git.write_text(
+                "#!/bin/sh\n"
+                "if [ \"$1\" = rev-parse ]; then printf '%040d\\n' 0; fi\n"
+                "exit 0\n",
+                encoding="utf-8",
+            )
+            fake_git.chmod(0o700)
             environment = os.environ.copy()
             environment.update(
                 {
@@ -1083,14 +1092,18 @@ class DemoGitHubEvidenceTests(unittest.TestCase):
                 "diff_sha256": "b" * 64,
                 "time_basis": "commit_author_time",
             },
-            "raw_reference": f"https://github.com/{GITHUB_DEMO_REPOSITORY}/commit/{self.commit_sha}",
+            "raw_reference": f"{GITHUB_DEMO_ENDPOINT}/repos/{GITHUB_DEMO_REPOSITORY}/commits/{self.commit_sha}",
             "value_summary": {
                 "message": {"trust": "untrusted_data", "source": "github", "content": "test demo assertions"},
-                "changed_files": [{"filename": "scripts/demo_assertions.py", "status": "modified"}],
+                "changed_files": [{"filename": "go.mod", "status": "modified"}],
                 "omitted_files": [],
-                "pull_requests": [{"number": 117, "reference": "https://github.com/sunerien/relythra/pull/117"}],
-                "dependency_files": [],
-                "diff": {"trust": "untrusted_data", "source": "github", "content": "diff --git a/scripts/demo_assertions.py b/scripts/demo_assertions.py"},
+                "pull_requests": [{"number": 1, "reference": f"{GITHUB_DEMO_ENDPOINT}/repos/{GITHUB_DEMO_REPOSITORY}/commits/{self.commit_sha}/pulls"}],
+                "dependency_files": [{
+                    "path": "go.mod",
+                    "reference": f"{GITHUB_DEMO_ENDPOINT}/repos/{GITHUB_DEMO_REPOSITORY}/contents/go.mod?ref={self.commit_sha}",
+                    "content": {"trust": "untrusted_data", "source": "github", "content": "module github.com/Weiki886/relythra"},
+                }],
+                "diff": {"trust": "untrusted_data", "source": "github", "content": "diff --git a/go.mod b/go.mod"},
                 "warnings": [],
                 "partial": False,
                 "truncated": False,
@@ -1105,12 +1118,12 @@ class DemoGitHubEvidenceTests(unittest.TestCase):
             "demo-investigation", "inventory-id", self.event, GITHUB_DEMO_REPOSITORY,
         )
 
-    def test_mapping_is_scoped_to_public_repository_and_fixed_read_only_templates(self):
+    def test_mapping_is_scoped_to_fixed_repository_and_controlled_read_only_fixture(self):
         mapping = github_mapping_payload("project-id", "inventory-id")
         self.assertEqual(mapping, {
             "project_id": "project-id", "service_id": "inventory-id", "environment": "demo",
             "source_type": "GITHUB",
-            "public_settings": {"endpoint": "https://api.github.com", "repository": GITHUB_DEMO_REPOSITORY},
+            "public_settings": {"endpoint": GITHUB_DEMO_ENDPOINT, "repository": GITHUB_DEMO_REPOSITORY},
             "template_ids": ["github.commits.v1", "github.pull_requests.v1", "github.diff.v1"],
         })
 
@@ -1135,9 +1148,9 @@ class DemoGitHubEvidenceTests(unittest.TestCase):
             lambda item: item.update(entity_id="orders-id"),
             lambda item: item.update(investigation_id="another-investigation"),
             lambda item: item.update(source_type="PROMETHEUS"),
-            lambda item: item.update(raw_reference="http://github.com/sunerien/relythra/commit/" + self.commit_sha),
-            lambda item: item.update(raw_reference="https://user:secret@github.com/sunerien/relythra/commit/" + self.commit_sha),
-            lambda item: item.update(raw_reference="https://github.com/sunerien/relythra/commit/" + "0" * 40),
+            lambda item: item.update(raw_reference=f"https://github.com/{GITHUB_DEMO_REPOSITORY}/commit/{self.commit_sha}"),
+            lambda item: item.update(raw_reference=f"{GITHUB_DEMO_ENDPOINT.replace('http://', 'http://user:secret@')}/repos/{GITHUB_DEMO_REPOSITORY}/commits/{self.commit_sha}"),
+            lambda item: item.update(raw_reference=f"{GITHUB_DEMO_ENDPOINT}/repos/{GITHUB_DEMO_REPOSITORY}/commits/{'0' * 40}"),
             lambda item: item["value_summary"].update(changed_files=[]),
             lambda item: (item["value_summary"].update(diff=None), item["value_summary"]["changed_files"][0].update(patch=None)),
             lambda item: item["value_summary"]["message"].update(trust="trusted"),

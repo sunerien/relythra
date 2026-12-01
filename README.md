@@ -2,7 +2,7 @@
 
 Relythra 是一个面向发布后异常排查的只读诊断系统：关联发布与代码变更、指标、日志和运行状态，组织可追溯的根因假设与处理建议。
 
-当前仓库已完成 Issue #2 的工程骨架、Issue #3 的领域持久化契约、Issue #5 的安全数据边界、Issue #4 的数据源映射管理、Issue #7 的诊断评测案例契约、Issue #8 的部署事件接入，以及 Issue #9 的 Grafana 告警接入：Go API 与 Worker、React 健康状态页、PostgreSQL 领域与不可变审计迁移、受签名保护的部署与告警 Webhook、告警去重/Incident/Investigation 创建、人工告警重映射、部署候选查询、只读追溯 API、SecretRef、脱敏、Prompt allowlist、固定查询模板、受限连接测试、Docker Compose 和 CI。Worker 消费 PostgreSQL 持久化采集任务，并对精确映射的 Prometheus、Loki 固定模板执行有界只读查询。Runtime 采集复用同作用域的 Prometheus/Loki 映射，并要求 Runtime 与底层映射授权完整固定模板包；缺少依赖时记录结构化缺口。GitHub Worker 仅在映射授权完整固定模板包且 Investigation 关联有效 DeploymentEvent 候选时，按候选 Commit SHA 执行有界只读采集并持久化证据；缺候选、查询失败或候选超限时写入结构化 Evidence 缺口。GitHub Compose 端到端验证、完整慢 SQL Compose E2E、Agent、完整工作台与通知能力尚未完成；本项目不是生产部署方案。
+当前仓库已完成 Issue #2 的工程骨架、Issue #3 的领域持久化契约、Issue #5 的安全数据边界、Issue #4 的数据源映射管理、Issue #7 的诊断评测案例契约、Issue #8 的部署事件接入，以及 Issue #9 的 Grafana 告警接入：Go API 与 Worker、React 健康状态页、PostgreSQL 领域与不可变审计迁移、受签名保护的部署与告警 Webhook、告警去重/Incident/Investigation 创建、人工告警重映射、部署候选查询、只读追溯 API、SecretRef、脱敏、Prompt allowlist、固定查询模板、受限连接测试、Docker Compose 和 CI。Worker 消费 PostgreSQL 持久化采集任务，并对精确映射的 Prometheus、Loki 固定模板执行有界只读查询。Runtime 采集复用同作用域的 Prometheus/Loki 映射，并要求 Runtime 与底层映射授权完整固定模板包；缺少依赖时记录结构化缺口。GitHub Worker 仅在映射授权完整固定模板包且 Investigation 关联有效 DeploymentEvent 候选时，按候选 Commit SHA 执行有界只读采集并持久化证据；缺候选、查询失败或候选超限时写入结构化 Evidence 缺口。基于受控 GitHub API fixture 的 Compose 证据校验已加入；完整慢 SQL Compose E2E、重复运行与卷验收、Agent、完整工作台与通知能力尚未完成；本项目不是生产部署方案。
 
 ## 工具链
 
@@ -290,7 +290,7 @@ RELYTHRA_POSTGRES_PASSWORD_FILE=/absolute/path/to/local-password \
 - `docs/security/`：威胁模型、控制与剩余风险，见 [安全威胁模型](docs/security/threat-model.md)。
 - `scripts/smoke.sh`：真实服务端到端冒烟；领域夹具与断言位于 `scripts/smoke_domain.sql`。
 
-Worker 的 Loki 自动采集每个模板最多读取一页、20 条日志，固定使用调查服务与环境筛选和 `backward` 顺序，不跟随分页游标。查询取告警前五分钟至当前采集时刻，已恢复告警最多延伸到恢复后五分钟；超过两小时则只采集最近两小时并标记 `PARTIAL`。连接器响应上限为 4 MiB，内部最多处理 1000 条；保存前同时限制原始与脱敏 JSON 为 32 KiB，超限时缩短日志前缀并记录警告，保证 Evidence 的 64 KiB 边界。分页、警告、时间偏差或日志截断均保留部分采集语义；成功空结果按现有契约保存为 `MISSING`。查询失败保存稳定原因的缺口并重试，其他可用模板继续采集；Evidence 保存失败时保留任务重试状态。未装配 Loki 连接器的自定义 Worker 调用仍保存明确的未支持缺口。慢 SQL 演示已覆盖自动 Loki 采集、诊断候选和部署时间线；Issue #16 继续跟踪 GitHub Evidence 的真实 Compose 端到端验证，以及重复运行和已有卷验收。
+Worker 的 Loki 自动采集每个模板最多读取一页、20 条日志，固定使用调查服务与环境筛选和 `backward` 顺序，不跟随分页游标。查询取告警前五分钟至当前采集时刻，已恢复告警最多延伸到恢复后五分钟；超过两小时则只采集最近两小时并标记 `PARTIAL`。连接器响应上限为 4 MiB，内部最多处理 1000 条；保存前同时限制原始与脱敏 JSON 为 32 KiB，超限时缩短日志前缀并记录警告，保证 Evidence 的 64 KiB 边界。分页、警告、时间偏差或日志截断均保留部分采集语义；成功空结果按现有契约保存为 `MISSING`。查询失败保存稳定原因的缺口并重试，其他可用模板继续采集；Evidence 保存失败时保留任务重试状态。未装配 Loki 连接器的自定义 Worker 调用仍保存明确的未支持缺口。慢 SQL 演示已覆盖自动 Loki 采集、诊断候选和部署时间线；Issue #16 继续跟踪 GitHub Evidence 集成、重复运行和已有卷验收。Compose smoke 使用受控 GitHub API fixture，不依赖公网 GitHub。
 
 ## 配置与数据边界
 
@@ -298,4 +298,4 @@ Worker 的 Loki 自动采集每个模板最多读取一页、20 条日志，固�
 
 凭据轮换时先撤销旧值，再替换 Secret 文件或环境变量并重启使用它的进程；仅替换文件但保留旧凭据有效不构成完成处置。安全问题请按 [SECURITY.md](SECURITY.md) 的私密流程报告。
 
-诊断系统不自动回滚、重启或扩容。当前已实现单管理员 Token、部署与 Grafana Webhook 签名/重放防护、数据源 allowlist、DNS/IP 锁定、零重定向、固定路径连接测试、以及 Worker 对已映射 Prometheus、Loki 固定模板的真实只读查询和 Evidence 持久化；完整 Runtime 映射授权后 Worker 可执行有界只读 Runtime 采集并持久化 Evidence；GitHub Worker 可按关联 DeploymentEvent 采集代码证据，但 Compose E2E 仍待验证。尚未实现多租户 RBAC、Kubernetes 诊断、通知、模型调用和公网访问控制。生产数据库角色隔离、通用数据保留期和外部审计留存仍需后续设计。健康检查只反映进程与数据库连通性，不代表业务诊断已经可用。
+诊断系统不自动回滚、重启或扩容。当前已实现单管理员 Token、部署与 Grafana Webhook 签名/重放防护、数据源 allowlist、DNS/IP 锁定、零重定向、固定路径连接测试、以及 Worker 对已映射 Prometheus、Loki 固定模板的真实只读查询和 Evidence 持久化；完整 Runtime 映射授权后 Worker 可执行有界只读 Runtime 采集并持久化 Evidence；GitHub Worker 可按关联 DeploymentEvent 采集代码证据，Compose smoke 通过受控 API fixture 验证 Commit/PR/Diff/依赖 Evidence，不访问公网 GitHub。尚未实现多租户 RBAC、Kubernetes 诊断、通知、模型调用和公网访问控制。生产数据库角色隔离、通用数据保留期和外部审计留存仍需后续设计。健康检查只反映进程与数据库连通性，不代表业务诊断已经可用。
