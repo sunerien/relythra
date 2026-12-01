@@ -132,7 +132,7 @@ docker compose --file deploy/compose/compose.yaml down --volumes
 ./scripts/demo.sh up
 ```
 
-访问 orders `http://127.0.0.1:18090/orders` 与 Grafana `http://127.0.0.1:13001/d/relythra-demo`。包含 orders → inventory → 独立业务 PostgreSQL、Prometheus、Loki、Alloy、node_exporter 和 cAdvisor；观测查询使用独立只读 Token，Loki 固定查询支持网关白名单中的 POST `query_range`，请求体上限 16 KiB。`make demo-smoke` 在专用项目通过管理 API 创建 Inventory 的 Prometheus/Loki 固定模板映射，验证 Grafana 签名目标不可用告警及恢复通知、同一 Investigation 的 Grafana Evidence 与 Worker 自动采集的非空指标/请求日志 Evidence，并回读 Evidence 链接。同时验证慢 SQL 故障/恢复期间的真实请求指标与日志、权限、数据库故障隔离和重启恢复。完整慢 SQL 发布故障诊断链仍需补齐 DeploymentEvent、GitHub、Runtime 和规则候选验收。完整端口、卷、资源限制、cgroup 身份缺口及安全清理见 [docs/demo.md](docs/demo.md)。
+访问 orders `http://127.0.0.1:18090/orders` 与 Grafana `http://127.0.0.1:13001/d/relythra-demo`。包含 orders → inventory → 独立业务 PostgreSQL、Prometheus、Loki、Alloy、node_exporter 和 cAdvisor；观测查询使用独立只读 Token，Loki 固定查询支持网关白名单中的 POST `query_range`，请求体上限 16 KiB。`make demo-smoke` 在隔离项目验证告警与恢复通知、Worker 自动采集的指标/日志/Runtime Evidence、DeploymentEvent、受控 GitHub fixture、慢 SQL 固定规则候选及恢复与隔离行为。`make demo-smoke-repeat` 连续运行三次独立演示，任一次失败即停止并保留诊断产物。Issue #16 仍跟踪已有卷场景验收。完整端口、卷、资源限制、cgroup 身份缺口及安全清理见 [docs/demo.md](docs/demo.md)。
 
 ## 数据库迁移
 

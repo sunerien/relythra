@@ -62,7 +62,7 @@ jobs:
   compose-smoke:
     name: Compose smoke
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 45
     needs:
       - backend
       - frontend
@@ -77,7 +77,7 @@ jobs:
         id: demo-smoke
         env:
           RELYTHRA_DEMO_ARTIFACT_DIR: ${{ runner.temp }}/relythra-demo-smoke-artifacts
-        run: make demo-smoke
+        run: make demo-smoke-repeat
       - name: Preserve demo failure diagnostics
         if: failure() && steps.demo-smoke.outcome == 'failure'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
