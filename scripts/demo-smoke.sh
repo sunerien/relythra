@@ -23,7 +23,7 @@ export DEMO_GRAFANA_PASSWORD_FILE="$temp_dir/grafana_admin_password"
 export DEMO_GRAFANA_WEBHOOK_SECRET_FILE="$temp_dir/grafana_webhook_secret"
 export RELYTHRA_API_PORT=28080 RELYTHRA_WORKER_PORT=28081 RELYTHRA_WEB_PORT=23000 RELYTHRA_POSTGRES_PORT=25432
 export DEMO_ORDERS_PORT=28090 DEMO_PROMETHEUS_PORT=29090 DEMO_LOKI_PORT=23100 DEMO_GRAFANA_PORT=23001
-export DEMO_ENABLE_FAULTS=false DEMO_ORDERS_RELEASE=baseline DEMO_INVENTORY_RELEASE=baseline
+export DEMO_ENABLE_FAULTS=false DEMO_MEMORY_GROWTH_ENABLED=true DEMO_ORDERS_RELEASE=baseline DEMO_INVENTORY_RELEASE=baseline
 COMPOSE=(docker compose --env-file /dev/null --project-name "$project" --file deploy/compose/compose.yaml --file deploy/compose/demo.yaml)
 stage="compose configuration validation"
 cleanup() {
@@ -84,6 +84,18 @@ stage="create isolated Inventory Runtime mapping"
 python3 scripts/demo-assert.py configure-runtime-mapping "$project_id" "$service_id"
 stage="baseline telemetry assertions"
 python3 scripts/demo-assert.py healthy
+stage="capture Runtime raw cgroup memory baseline"
+python3 scripts/demo-assert.py runtime-memory-baseline "$temp_dir/runtime-memory-before.json"
+stage="inject bounded Inventory memory growth and verify the hard cap"
+for _ in $(seq 1 8); do
+  "${COMPOSE[@]}" exec -T inventory wget -q -O /dev/null --post-data='' http://127.0.0.1:8080/internal/test/memory-growth
+done
+if "${COMPOSE[@]}" exec -T inventory wget -q -O /dev/null --post-data='' http://127.0.0.1:8080/internal/test/memory-growth; then
+  printf 'Runtime memory injector accepted a request beyond its configured cap.\n' >&2
+  exit 1
+fi
+stage="verify bounded Inventory memory growth in Prometheus"
+python3 scripts/demo-assert.py runtime-memory-growth "$temp_dir/runtime-memory-before.json"
 stage="prime Inventory latency on the Worker range-query grid"
 python3 scripts/demo-assert.py prime-prometheus-latency
 stage="Grafana HMAC webhook delivery assertions"

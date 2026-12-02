@@ -2,6 +2,7 @@
 """Assertions for the disposable demo stack; uses fixed local endpoints."""
 import base64
 import json
+import math
 import os
 import subprocess
 import sys
@@ -26,6 +27,7 @@ from demo_assertions import (
     loki_mapping_payload,
     prometheus_mapping_payload,
     runtime_mapping_payload,
+    runtime_memory_growth_observed,
 )
 
 
@@ -57,6 +59,9 @@ def check_config(path):
     api_environment = config["services"]["api"].get("environment", {})
     assert "github-fixture" not in api_environment.get("RELYTHRA_DATASOURCE_ALLOWED_HOSTS", "").split(","), "GitHub fixture access must remain Worker-only"
     assert config["services"]["github-fixture"].get("ports") is None, "GitHub fixture must stay inside the Compose network"
+    if "inventory" in config["services"]:
+        assert config["services"]["inventory"].get("environment", {}).get("DEMO_MEMORY_GROWTH_ENABLED") == "true", "isolated smoke must explicitly enable the bounded memory injector"
+        assert not config["services"]["inventory"].get("ports"), "Inventory fault injector must stay inside the Compose network"
     assert config["services"]["github-fixture"]["healthcheck"].get("test") == [
         "CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8081/healthz",
     ], "GitHub fixture healthcheck must use the Go image's built-in wget"
@@ -93,6 +98,55 @@ def eventually(assertion, timeout=100, interval=2):
             last = error
             time.sleep(interval)
     raise AssertionError(f"Timed out waiting for observable condition: {last}")
+
+
+def runtime_memory_snapshot():
+    query = 'sum by (id) (container_memory_working_set_bytes{host_id="demo-host",mapping_status="raw_cgroup_only",id!="/"})'
+    status, raw = http(29090, "/api/v1/query?" + urllib.parse.urlencode({"query": query}), True)
+    assert status == 200, ("Runtime memory query", status)
+    payload = json.loads(raw)
+    assert payload.get("status") == "success", "Runtime memory query failed"
+    rows = payload.get("data", {}).get("result")
+    assert isinstance(rows, list), "Runtime memory query result is missing"
+    snapshot = {}
+    for row in rows:
+        labels = row.get("metric") if isinstance(row, dict) else None
+        sample = row.get("value") if isinstance(row, dict) else None
+        identity = labels.get("id") if isinstance(labels, dict) else None
+        if not isinstance(identity, str) or not identity or not isinstance(sample, list) or len(sample) != 2:
+            continue
+        try:
+            value = float(sample[1])
+        except (TypeError, ValueError):
+            continue
+        if not math.isfinite(value) or value < 0 or identity in snapshot:
+            continue
+        snapshot[identity] = value
+    assert snapshot, "Runtime memory query returned no finite raw cgroup samples"
+    return snapshot
+
+
+def runtime_memory_baseline(path):
+    with open(path, "w", encoding="utf-8") as target:
+        json.dump(runtime_memory_snapshot(), target, allow_nan=False)
+    os.chmod(path, 0o600)
+    print("Runtime memory baseline captured for raw cgroup samples")
+
+
+def assert_runtime_memory_growth(path):
+    with open(path, encoding="utf-8") as source:
+        before = json.load(source)
+
+    def increased():
+        after = runtime_memory_snapshot()
+        if runtime_memory_growth_observed(before, after, 16 * 1024 * 1024):
+            return
+        common = [identity for identity in before if identity in after]
+        best_delta = max((after[identity] - before[identity] for identity in common), default=0)
+        raise AssertionError(f"raw cgroup memory has not increased by 16 MiB (best delta {best_delta / (1024 * 1024):.1f} MiB)")
+
+    eventually(increased, timeout=90, interval=5)
+    print("Prometheus observed at least 16 MiB growth in the same raw cgroup")
 
 
 def recovered():
@@ -535,6 +589,10 @@ if __name__ == "__main__":
         check_config(sys.argv[2])
     elif mode == "healthy":
         healthy()
+    elif mode == "runtime-memory-baseline":
+        runtime_memory_baseline(sys.argv[2])
+    elif mode == "runtime-memory-growth":
+        assert_runtime_memory_growth(sys.argv[2])
     elif mode == "dependency-down":
         assert http(28090, "/health/ready")[0] == 503
         assert http(28090, "/orders")[0] == 503

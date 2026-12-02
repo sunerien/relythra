@@ -27,6 +27,27 @@ RUNTIME_EVIDENCE_TEMPLATES = (
 )
 
 
+def runtime_memory_growth_observed(before, after, minimum_increase_bytes):
+    if (not isinstance(before, dict) or not isinstance(after, dict)
+            or isinstance(minimum_increase_bytes, bool)
+            or not isinstance(minimum_increase_bytes, (int, float))
+            or not math.isfinite(minimum_increase_bytes)
+            or minimum_increase_bytes <= 0):
+        return False
+
+    for identity, baseline in before.items():
+        current = after.get(identity)
+        if (not isinstance(identity, str) or not identity
+                or isinstance(baseline, bool) or not isinstance(baseline, (int, float))
+                or isinstance(current, bool) or not isinstance(current, (int, float))
+                or not math.isfinite(baseline) or not math.isfinite(current)
+                or baseline < 0 or current < 0):
+            continue
+        if current - baseline >= minimum_increase_bytes:
+            return True
+    return False
+
+
 def assert_demo_alert_rules(rules):
     assert isinstance(rules, list), "Grafana alert rules response is not a list"
     by_uid = {rule.get("uid"): rule for rule in rules if isinstance(rule, dict)}
