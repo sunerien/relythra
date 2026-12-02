@@ -1,7 +1,12 @@
 import hashlib
 import unittest
 
-from demo_assertions import runtime_memory_growth_observed, runtime_memory_evidence_growth_observed
+from demo_assertions import (
+    runtime_memory_evidence_growth_observed,
+    runtime_memory_growth_observed,
+    runtime_memory_history_ready,
+    runtime_memory_range_growth_observed,
+)
 
 
 class RuntimeMemoryGrowthTests(unittest.TestCase):
@@ -28,6 +33,20 @@ class RuntimeMemoryGrowthTests(unittest.TestCase):
         after = {"/raw/cgroup/a": 128 * 1024 * 1024}
 
         self.assertFalse(runtime_memory_growth_observed(before, after, 16 * 1024 * 1024))
+
+    def test_runtime_history_must_cover_worker_query_grid(self):
+        history = {"/raw/cgroup/a": [(100.0, 64), (220.0, 64), (340.0, 64)]}
+        self.assertTrue(runtime_memory_history_ready(history, 240))
+        self.assertFalse(runtime_memory_history_ready(history, 300))
+        self.assertFalse(runtime_memory_history_ready({"/raw/cgroup/a": [(100.0, 64), (220.0, 64)]}, 240))
+
+    def test_runtime_range_requires_pre_growth_and_post_growth_samples_for_same_cgroup(self):
+        before = {"/raw/cgroup/a": 64}
+        after = {"/raw/cgroup/a": [(100.0, 64), (220.0, 64), (340.0, 80)]}
+        self.assertTrue(runtime_memory_range_growth_observed(before, after, 16))
+        self.assertFalse(runtime_memory_range_growth_observed(before, {"/raw/cgroup/b": after["/raw/cgroup/a"]}, 16))
+        self.assertFalse(runtime_memory_range_growth_observed(before, {"/raw/cgroup/a": [(100.0, 80), (220.0, 64)]}, 16))
+        self.assertFalse(runtime_memory_range_growth_observed(before, {"/raw/cgroup/a": [(100.0, 64), (220.0, 79)]}, 16))
 
     def test_persisted_evidence_matches_raw_cgroup_identity_and_growth(self):
         raw_id = "/raw/cgroup/inventory"

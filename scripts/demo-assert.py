@@ -29,6 +29,8 @@ from demo_assertions import (
     runtime_mapping_payload,
     runtime_memory_evidence_growth_observed,
     runtime_memory_growth_observed,
+    runtime_memory_history_ready,
+    runtime_memory_range_growth_observed,
 )
 
 
@@ -127,11 +129,55 @@ def runtime_memory_snapshot():
     return snapshot
 
 
+def runtime_memory_history_snapshot():
+    query = 'sum by (id) (container_memory_working_set_bytes{host_id="demo-host",mapping_status="raw_cgroup_only",id!="/"})'
+    end = time.time()
+    params = {"query": query, "start": end - 600, "end": end, "step": 120}
+    status, raw = http(29090, "/api/v1/query_range?" + urllib.parse.urlencode(params), True)
+    assert status == 200, ("Runtime memory range query", status, raw[:200])
+    payload = json.loads(raw)
+    assert payload.get("status") == "success", "Runtime memory range query failed"
+    rows = payload.get("data", {}).get("result")
+    assert isinstance(rows, list), "Runtime memory range result is missing"
+    history = {}
+    for row in rows:
+        labels = row.get("metric") if isinstance(row, dict) else None
+        identity = labels.get("id") if isinstance(labels, dict) else None
+        values = row.get("values") if isinstance(row, dict) else None
+        if not isinstance(identity, str) or not identity or not isinstance(values, list):
+            continue
+        samples = []
+        for sample in values:
+            if not isinstance(sample, list) or len(sample) != 2:
+                continue
+            try:
+                timestamp, value = float(sample[0]), float(sample[1])
+            except (TypeError, ValueError):
+                continue
+            if math.isfinite(timestamp) and math.isfinite(value) and value >= 0:
+                samples.append((timestamp, value))
+        if samples:
+            history[identity] = samples
+    return history
+
+
 def runtime_memory_baseline(path):
+    def history_ready():
+        history = runtime_memory_history_snapshot()
+        if runtime_memory_history_ready(history, 240):
+            return
+        longest_span = max((max(ts for ts, _ in samples) - min(ts for ts, _ in samples)
+                            for samples in history.values() if len(samples) > 1), default=0)
+        raise AssertionError(
+            f"raw cgroup memory history does not yet cover two Worker query steps "
+            f"(observed {longest_span:.0f}s; need 240s)"
+        )
+
+    eventually(history_ready, timeout=420, interval=6)
     with open(path, "w", encoding="utf-8") as target:
         json.dump(runtime_memory_snapshot(), target, allow_nan=False)
     os.chmod(path, 0o600)
-    print("Runtime memory baseline captured for raw cgroup samples")
+    print("Runtime memory baseline captured after at least two Worker query steps of raw cgroup history")
 
 
 def assert_runtime_memory_growth(path):
@@ -139,15 +185,23 @@ def assert_runtime_memory_growth(path):
         before = json.load(source)
 
     def increased():
-        after = runtime_memory_snapshot()
-        if runtime_memory_growth_observed(before, after, 16 * 1024 * 1024):
+        after = runtime_memory_history_snapshot()
+        if runtime_memory_range_growth_observed(before, after, 16 * 1024 * 1024):
             return
-        common = [identity for identity in before if identity in after]
-        best_delta = max((after[identity] - before[identity] for identity in common), default=0)
-        raise AssertionError(f"raw cgroup memory has not increased by 16 MiB (best delta {best_delta / (1024 * 1024):.1f} MiB)")
+        deltas = []
+        for identity, baseline in before.items():
+            samples = after.get(identity, [])
+            earlier = [value for _, value in samples if value <= baseline]
+            later = [value for _, value in samples if value - baseline >= 16 * 1024 * 1024]
+            deltas.append(max((value - baseline for value in later), default=0) if earlier else 0)
+        best_delta = max(deltas, default=0)
+        raise AssertionError(
+            f"Prometheus range history does not contain pre-injection and later 16 MiB growth samples "
+            f"for the same raw cgroup (best delta {best_delta / (1024 * 1024):.1f} MiB)"
+        )
 
-    eventually(increased, timeout=90, interval=5)
-    print("Prometheus observed at least 16 MiB growth in the same raw cgroup")
+    eventually(increased, timeout=120, interval=6)
+    print("Prometheus range history contains pre-injection and later growth samples for the same raw cgroup")
 
 
 def recovered():

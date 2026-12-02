@@ -84,7 +84,7 @@ stage="create isolated Inventory Runtime mapping"
 python3 scripts/demo-assert.py configure-runtime-mapping "$project_id" "$service_id"
 stage="baseline telemetry assertions"
 python3 scripts/demo-assert.py healthy
-stage="capture Runtime raw cgroup memory baseline"
+stage="warm Runtime memory history on the Worker query grid and capture the baseline"
 python3 scripts/demo-assert.py runtime-memory-baseline "$temp_dir/runtime-memory-before.json"
 stage="inject bounded Inventory memory growth and verify the hard cap"
 for _ in $(seq 1 8); do

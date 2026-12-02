@@ -28,6 +28,67 @@ RUNTIME_EVIDENCE_TEMPLATES = (
 )
 
 
+def runtime_memory_history_ready(history, minimum_span_seconds):
+    if (not isinstance(history, dict)
+            or isinstance(minimum_span_seconds, bool)
+            or not isinstance(minimum_span_seconds, (int, float))
+            or not math.isfinite(minimum_span_seconds)
+            or minimum_span_seconds <= 0):
+        return False
+
+    for identity, samples in history.items():
+        if not isinstance(identity, str) or not identity or not isinstance(samples, list):
+            continue
+        timestamps = []
+        for sample in samples:
+            if not isinstance(sample, (tuple, list)) or len(sample) != 2:
+                continue
+            timestamp, value = sample
+            if (isinstance(timestamp, bool) or not isinstance(timestamp, (int, float))
+                    or isinstance(value, bool) or not isinstance(value, (int, float))
+                    or not math.isfinite(timestamp) or not math.isfinite(value) or value < 0):
+                continue
+            timestamps.append(timestamp)
+        if len(timestamps) >= 2 and max(timestamps) - min(timestamps) >= minimum_span_seconds:
+            return True
+    return False
+
+
+def runtime_memory_range_growth_observed(before, after, minimum_increase_bytes):
+    if (not isinstance(before, dict) or not isinstance(after, dict)
+            or isinstance(minimum_increase_bytes, bool)
+            or not isinstance(minimum_increase_bytes, (int, float))
+            or not math.isfinite(minimum_increase_bytes)
+            or minimum_increase_bytes <= 0):
+        return False
+
+    for identity, baseline in before.items():
+        samples = after.get(identity)
+        if (not isinstance(identity, str) or not identity
+                or isinstance(baseline, bool) or not isinstance(baseline, (int, float))
+                or not math.isfinite(baseline) or baseline < 0
+                or not isinstance(samples, list)):
+            continue
+        valid = []
+        for sample in samples:
+            if not isinstance(sample, (tuple, list)) or len(sample) != 2:
+                continue
+            timestamp, value = sample
+            if (isinstance(timestamp, bool) or not isinstance(timestamp, (int, float))
+                    or isinstance(value, bool) or not isinstance(value, (int, float))
+                    or not math.isfinite(timestamp) or not math.isfinite(value) or value < 0):
+                continue
+            valid.append((timestamp, value))
+        valid.sort(key=lambda sample: sample[0])
+        if any(
+            earlier_value <= baseline and later_value - baseline >= minimum_increase_bytes
+            for earlier_index, (_, earlier_value) in enumerate(valid)
+            for _, later_value in valid[earlier_index + 1:]
+        ):
+            return True
+    return False
+
+
 def runtime_memory_evidence_growth_observed(before, measurements, host_id, minimum_increase_bytes):
     if (not isinstance(before, dict) or not isinstance(measurements, list)
             or not isinstance(host_id, str) or not host_id
