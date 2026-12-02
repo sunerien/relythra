@@ -146,6 +146,66 @@ func TestInventoryStockSlowSQLFaultIsGated(t *testing.T) {
 	}
 }
 
+func TestInventoryMemoryGrowthFaultIsDisabledUnlessExplicitlyEnabled(t *testing.T) {
+	cfg := demoConfig("inventory")
+	handler, err := NewHandler(cfg, stockFake{quantity: 42}, nil, slog.Default())
+	if err != nil {
+		t.Fatal(err)
+	}
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, httptest.NewRequest(http.MethodPost, "/internal/test/memory-growth", nil))
+	if response.Code != http.StatusNotFound {
+		t.Fatalf("disabled memory-growth endpoint status = %d, want 404", response.Code)
+	}
+
+	cfg.MemoryGrowthEnabled = true
+	handler, err = NewHandler(cfg, stockFake{quantity: 42}, nil, slog.Default())
+	if err != nil {
+		t.Fatal(err)
+	}
+	wrongMethod := httptest.NewRecorder()
+	handler.ServeHTTP(wrongMethod, httptest.NewRequest(http.MethodGet, "/internal/test/memory-growth", nil))
+	if wrongMethod.Code != http.StatusMethodNotAllowed {
+		t.Fatalf("GET memory-growth endpoint status = %d, want 405", wrongMethod.Code)
+	}
+	var retained uint64
+	for chunk := 1; chunk <= maxMemoryGrowthChunks; chunk++ {
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, httptest.NewRequest(http.MethodPost, "/internal/test/memory-growth", nil))
+		if response.Code != http.StatusAccepted {
+			t.Fatalf("chunk %d status = %d, body=%s", chunk, response.Code, response.Body.String())
+		}
+		var result struct {
+			RetainedBytes uint64 `json:"retained_bytes"`
+		}
+		if err := json.Unmarshal(response.Body.Bytes(), &result); err != nil {
+			t.Fatalf("decode chunk %d response: %v", chunk, err)
+		}
+		retained += memoryGrowthChunkBytes
+		if result.RetainedBytes != retained {
+			t.Fatalf("chunk %d retained_bytes = %d, want %d", chunk, result.RetainedBytes, retained)
+		}
+	}
+	response = httptest.NewRecorder()
+	handler.ServeHTTP(response, httptest.NewRequest(http.MethodPost, "/internal/test/memory-growth", nil))
+	if response.Code != http.StatusConflict {
+		t.Fatalf("over-limit status = %d, want 409", response.Code)
+	}
+
+	orders := demoConfig("orders")
+	orders.InventoryURL = "http://inventory"
+	orders.MemoryGrowthEnabled = true
+	ordersHandler, err := NewHandler(orders, nil, nil, slog.Default())
+	if err != nil {
+		t.Fatal(err)
+	}
+	response = httptest.NewRecorder()
+	ordersHandler.ServeHTTP(response, httptest.NewRequest(http.MethodPost, "/internal/test/memory-growth", nil))
+	if response.Code != http.StatusNotFound {
+		t.Fatalf("orders memory-growth endpoint status = %d, want 404", response.Code)
+	}
+}
+
 func TestInvalidConfiguration(t *testing.T) {
 	for _, cfg := range []Config{{}, demoConfig("other"), func() Config { c := demoConfig("orders"); c.InventoryURL = "http://user:secret@localhost"; return c }(), func() Config { c := demoConfig("inventory"); c.Host = ""; return c }()} {
 		if _, err := NewHandler(cfg, nil, nil, slog.Default()); err == nil {

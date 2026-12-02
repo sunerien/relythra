@@ -18,8 +18,14 @@ import (
 type Config struct {
 	Service, Project, Environment, Release, Host, Container string
 	InventoryURL                                            string
-	EnableFaults                                            bool
+	EnableFaults, MemoryGrowthEnabled                       bool
 }
+
+const (
+	memoryGrowthChunkBytes uint64 = 4 * 1024 * 1024
+	maxMemoryGrowthChunks         = 8
+)
+
 type StockStore interface {
 	Stock(context.Context) (int, error)
 	SlowQuery(context.Context) error
@@ -159,6 +165,24 @@ func NewHandler(cfg Config, store StockStore, client *http.Client, logger *slog.
 			}
 			logger.Info("test query completed", "query_id", "demo-fixed-delay", "duration_ms", float64(time.Since(start).Microseconds())/1000)
 			respond(w, 200, map[string]string{"status": "ok"})
+		})
+	}
+	if cfg.MemoryGrowthEnabled && cfg.Service == "inventory" {
+		var memoryMu sync.Mutex
+		chunks := make([][]byte, 0, maxMemoryGrowthChunks)
+		mux.HandleFunc("POST /internal/test/memory-growth", func(w http.ResponseWriter, _ *http.Request) {
+			memoryMu.Lock()
+			defer memoryMu.Unlock()
+			if len(chunks) == maxMemoryGrowthChunks {
+				respond(w, http.StatusConflict, map[string]string{"error": "memory growth limit reached"})
+				return
+			}
+			chunk := make([]byte, memoryGrowthChunkBytes)
+			for offset := 0; offset < len(chunk); offset += 4096 {
+				chunk[offset] = 1
+			}
+			chunks = append(chunks, chunk)
+			respond(w, http.StatusAccepted, map[string]uint64{"retained_bytes": uint64(len(chunks)) * memoryGrowthChunkBytes})
 		})
 	}
 	mux.HandleFunc("GET /metrics", metrics.serve)
