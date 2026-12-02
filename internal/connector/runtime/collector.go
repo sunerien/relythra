@@ -347,6 +347,23 @@ var runtimeMetricTemplates = []metricTemplate{
 	{id: "prometheus.runtime.host.load.v1", gap: "host_load_metrics_unavailable"},
 }
 
+// BoundedQueryLimits maximizes the number of retained series for a requested
+// window while keeping every fixed Runtime metric query within the shared point budget.
+func BoundedQueryLimits(window, step time.Duration) (maxSeries, maxPoints int, err error) {
+	if window <= 0 || window > MaxQueryWindow || step <= 0 {
+		return 0, 0, errors.New("runtime query window or step is invalid")
+	}
+	maxPoints = int(window/step) + 1
+	if maxPoints < 2 || maxPoints > MaxPoints {
+		return 0, 0, errors.New("runtime query point count is out of range")
+	}
+	maxSeries = min(MaxSeries, datasource.MaxQueryTotalPoints/(len(runtimeMetricTemplates)*maxPoints))
+	if maxSeries < 1 {
+		return 0, 0, errors.New("runtime query series budget is out of range")
+	}
+	return maxSeries, maxPoints, nil
+}
+
 func normalizeRequest(request Request) (Request, error) {
 	if !hostIDPattern.MatchString(request.HostID) {
 		return Request{}, errors.New("host ID is invalid")

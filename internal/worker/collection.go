@@ -284,12 +284,16 @@ func (processor *CollectionProcessor) collectRuntime(
 	if windowClipped {
 		runtimeStart = end.Add(-runtimeconnector.MaxQueryWindow)
 	}
+	maxSeries, maxPoints, err := runtimeconnector.BoundedQueryLimits(end.Sub(runtimeStart), collectionQueryStep)
+	if err != nil {
+		return processor.persistRuntimeGaps(ctx, job, investigation, mapping, start, end, evidence.CollectionFailureRequestRejected)
+	}
 	request := runtimeconnector.Request{
 		Runtime: mapping.RuntimeType, Action: "query", Service: investigation.Service.Slug, Environment: *investigation.Environment,
 		HostID: mapping.PublicSettings.RuntimeLabels["host_id"], MappingVersion: mapping.Version,
 		ContainerMappings: append([]datasource.RuntimeContainerMapping(nil), mapping.PublicSettings.ContainerMappings...),
-		Start:             runtimeStart, End: end, Step: collectionQueryStep, MaxSeries: runtimeconnector.DefaultMaxSeries,
-		MaxPoints: runtimeconnector.DefaultMaxPoints, MaxLogLines: collectionRuntimeLines,
+		Start:             runtimeStart, End: end, Step: collectionQueryStep, MaxSeries: maxSeries,
+		MaxPoints: maxPoints, MaxLogLines: collectionRuntimeLines,
 	}
 	result, err := processor.runtimeConnector.Query(ctx, runtimeconnector.Target{
 		Prometheus: prometheusconnector.Target{Endpoint: prometheusMapping.PublicSettings.Endpoint, SecretReference: prometheusSecretReference, ResolvedSecret: prometheusSecret},

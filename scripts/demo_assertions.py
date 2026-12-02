@@ -28,6 +28,14 @@ RUNTIME_EVIDENCE_TEMPLATES = (
 )
 
 
+def runtime_series_count_within_limit(series_count, max_series):
+    return (
+        isinstance(series_count, int) and not isinstance(series_count, bool) and series_count >= 0
+        and isinstance(max_series, int) and not isinstance(max_series, bool) and max_series > 0
+        and series_count <= max_series
+    )
+
+
 def runtime_memory_history_ready(history, minimum_span_seconds):
     if (not isinstance(history, dict)
             or isinstance(minimum_span_seconds, bool)

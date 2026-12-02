@@ -31,6 +31,7 @@ from demo_assertions import (
     runtime_memory_growth_observed,
     runtime_memory_history_ready,
     runtime_memory_range_growth_observed,
+    runtime_series_count_within_limit,
 )
 
 
@@ -104,7 +105,7 @@ def eventually(assertion, timeout=100, interval=2):
 
 
 def runtime_memory_snapshot():
-    query = 'sum by (id) (container_memory_working_set_bytes{host_id="demo-host",mapping_status="raw_cgroup_only",id!="/"})'
+    query = 'sum by (id) (container_memory_working_set_bytes{service="runtime",env="demo",host_id="demo-host",mapping_status="raw_cgroup_only",id!="/"})'
     status, raw = http(29090, "/api/v1/query?" + urllib.parse.urlencode({"query": query}), True)
     assert status == 200, ("Runtime memory query", status)
     payload = json.loads(raw)
@@ -129,8 +130,28 @@ def runtime_memory_snapshot():
     return snapshot
 
 
+def runtime_memory_worker_series_count():
+    query = 'count(sum by (id, host_id, mapping_status, container_label_com_docker_compose_service) (container_memory_working_set_bytes{service="runtime",env="demo"}))'
+    status, raw = http(29090, "/api/v1/query?" + urllib.parse.urlencode({"query": query}), True)
+    assert status == 200, ("Runtime memory series count", status, raw[:200])
+    payload = json.loads(raw)
+    assert payload.get("status") == "success", "Runtime memory series count query failed"
+    rows = payload.get("data", {}).get("result")
+    assert isinstance(rows, list) and len(rows) == 1, "Runtime memory series count result is missing"
+    sample = rows[0].get("value") if isinstance(rows[0], dict) else None
+    try:
+        count = float(sample[1]) if isinstance(sample, list) and len(sample) == 2 else float("nan")
+    except (TypeError, ValueError):
+        count = float("nan")
+    assert math.isfinite(count) and count.is_integer(), "Runtime memory series count is not a finite integer"
+    assert runtime_series_count_within_limit(int(count), 100), (
+        f"cAdvisor exposes {int(count)} Runtime memory series, exceeding the Worker short-window limit of 100"
+    )
+    return int(count)
+
+
 def runtime_memory_history_snapshot():
-    query = 'sum by (id) (container_memory_working_set_bytes{host_id="demo-host",mapping_status="raw_cgroup_only",id!="/"})'
+    query = 'sum by (id) (container_memory_working_set_bytes{service="runtime",env="demo",host_id="demo-host",mapping_status="raw_cgroup_only",id!="/"})'
     end = time.time()
     params = {"query": query, "start": end - 600, "end": end, "step": 120}
     status, raw = http(29090, "/api/v1/query_range?" + urllib.parse.urlencode(params), True)
@@ -162,6 +183,8 @@ def runtime_memory_history_snapshot():
 
 
 def runtime_memory_baseline(path):
+    series_count = runtime_memory_worker_series_count()
+
     def history_ready():
         history = runtime_memory_history_snapshot()
         if runtime_memory_history_ready(history, 240):
@@ -177,7 +200,7 @@ def runtime_memory_baseline(path):
     with open(path, "w", encoding="utf-8") as target:
         json.dump(runtime_memory_snapshot(), target, allow_nan=False)
     os.chmod(path, 0o600)
-    print("Runtime memory baseline captured after at least two Worker query steps of raw cgroup history")
+    print(f"Runtime memory baseline captured after {series_count} cAdvisor series fit the Worker cap and history covered two query steps")
 
 
 def assert_runtime_memory_growth(path):

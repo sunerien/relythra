@@ -16,6 +16,30 @@ import (
 	"github.com/Weiki886/relythra/internal/security/redact"
 )
 
+func TestBoundedQueryLimitsExpandSeriesWithinPointBudget(t *testing.T) {
+	shortSeries, shortPoints, err := BoundedQueryLimits(10*time.Minute, 2*time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if shortSeries != MaxSeries || shortPoints != 6 {
+		t.Fatalf("short window limits = %d series x %d points; want %d x 6", shortSeries, shortPoints, MaxSeries)
+	}
+	if len(runtimeMetricTemplates)*shortSeries*shortPoints > datasource.MaxQueryTotalPoints {
+		t.Fatalf("short window exceeds total point budget: %d x %d x %d", len(runtimeMetricTemplates), shortSeries, shortPoints)
+	}
+
+	longSeries, longPoints, err := BoundedQueryLimits(MaxQueryWindow, 2*time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if longSeries != datasource.MaxQueryTotalPoints/(len(runtimeMetricTemplates)*61) || longPoints != 61 {
+		t.Fatalf("long window limits = %d series x %d points", longSeries, longPoints)
+	}
+	if _, _, err := BoundedQueryLimits(MaxQueryWindow+time.Minute, time.Minute); err == nil {
+		t.Fatal("query window above the runtime maximum was accepted")
+	}
+}
+
 func TestQueryRejectsKubernetesAndMutationBeforeSourceCalls(t *testing.T) {
 	metrics := &fakeMetrics{}
 	logs := &fakeLogs{}

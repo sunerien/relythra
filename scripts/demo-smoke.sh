@@ -84,6 +84,8 @@ stage="create isolated Inventory Runtime mapping"
 python3 scripts/demo-assert.py configure-runtime-mapping "$project_id" "$service_id"
 stage="baseline telemetry assertions"
 python3 scripts/demo-assert.py healthy
+stage="prime Inventory latency on the Worker range-query grid before memory injection"
+python3 scripts/demo-assert.py prime-prometheus-latency
 stage="warm Runtime memory history on the Worker query grid and capture the baseline"
 python3 scripts/demo-assert.py runtime-memory-baseline "$temp_dir/runtime-memory-before.json"
 stage="inject bounded Inventory memory growth and verify the hard cap"
@@ -96,11 +98,9 @@ if "${COMPOSE[@]}" exec -T inventory wget -q -O /dev/null --post-data='' http://
 fi
 stage="verify bounded Inventory memory growth in Prometheus"
 python3 scripts/demo-assert.py runtime-memory-growth "$temp_dir/runtime-memory-before.json"
-# Give the alert-relative Worker grid two full steps after injection. The final evaluation before alert.StartsAt is alert.StartsAt-60s.
-stage="age Runtime growth across the Worker query grid before triggering the alert"
-sleep 240
-stage="prime Inventory latency on the Worker range-query grid"
-python3 scripts/demo-assert.py prime-prometheus-latency
+# Keep the baseline inside the five-minute lookback while ensuring the alert-relative point at StartsAt-60s follows injection.
+stage="age Runtime growth within the Worker collection lookback before triggering the alert"
+sleep 90
 stage="Grafana HMAC webhook delivery assertions"
 webhook_started_at="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 "${COMPOSE[@]}" stop inventory

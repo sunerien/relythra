@@ -6,6 +6,7 @@ from demo_assertions import (
     runtime_memory_growth_observed,
     runtime_memory_history_ready,
     runtime_memory_range_growth_observed,
+    runtime_series_count_within_limit,
 )
 
 
@@ -33,6 +34,12 @@ class RuntimeMemoryGrowthTests(unittest.TestCase):
         after = {"/raw/cgroup/a": 128 * 1024 * 1024}
 
         self.assertFalse(runtime_memory_growth_observed(before, after, 16 * 1024 * 1024))
+
+    def test_runtime_series_cardinality_must_fit_worker_limit(self):
+        self.assertTrue(runtime_series_count_within_limit(100, 100))
+        self.assertTrue(runtime_series_count_within_limit(0, 100))
+        self.assertFalse(runtime_series_count_within_limit(101, 100))
+        self.assertFalse(runtime_series_count_within_limit(True, 100))
 
     def test_runtime_history_must_cover_worker_query_grid(self):
         history = {"/raw/cgroup/a": [(100.0, 64), (220.0, 64), (340.0, 64)]}
