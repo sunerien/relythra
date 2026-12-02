@@ -114,7 +114,7 @@ python3 scripts/demo-assert.py prometheus-evidence "$investigation_id"
 stage="Worker Loki Evidence timeline assertion"
 python3 scripts/demo-assert.py loki-evidence "$investigation_id" "$service_id"
 stage="Worker Runtime Evidence timeline assertion"
-python3 scripts/demo-assert.py runtime-evidence "$investigation_id" demo-host
+python3 scripts/demo-assert.py runtime-evidence "$investigation_id" demo-host "$temp_dir/runtime-memory-before.json"
 "${COMPOSE[@]}" start --wait inventory
 stage="Grafana resolved webhook and evidence assertions"
 python3 scripts/demo-assert.py grafana-delivery "$investigation_id" RESOLVED

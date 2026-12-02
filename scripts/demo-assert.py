@@ -27,6 +27,7 @@ from demo_assertions import (
     loki_mapping_payload,
     prometheus_mapping_payload,
     runtime_mapping_payload,
+    runtime_memory_evidence_growth_observed,
     runtime_memory_growth_observed,
 )
 
@@ -349,7 +350,11 @@ def loki_evidence(investigation_id, service_id):
     print(f"Worker Loki request log Evidence verified for Investigation {investigation_id}")
 
 
-def runtime_evidence(investigation_id, host_id):
+def runtime_evidence(investigation_id, host_id, baseline_path=None):
+    memory_baseline = None
+    if baseline_path:
+        with open(baseline_path, encoding="utf-8") as source:
+            memory_baseline = json.load(source)
     path = f"/api/v1/investigations/{investigation_id}/timeline?" + urllib.parse.urlencode({
         "source_type": "RUNTIME",
         "limit": 100,
@@ -361,6 +366,12 @@ def runtime_evidence(investigation_id, host_id):
         timeline = json.loads(raw).get("data")
         assert isinstance(timeline, dict), "Runtime timeline response has no data"
         items = assert_runtime_evidence_timeline(timeline, investigation_id, host_id)
+        if memory_baseline is not None:
+            memory_item = items["prometheus.runtime.container.memory.v1"]
+            measurements = memory_item["value_summary"]["measurements"]
+            assert runtime_memory_evidence_growth_observed(
+                memory_baseline, measurements, host_id, 16 * 1024 * 1024,
+            ), "Persisted Runtime Evidence does not contain baseline-to-growth samples for the same raw cgroup"
         for template, item in items.items():
             status, raw = http(28080, f"/api/v1/evidence/{item['id']}")
             evidence = json.loads(raw).get("data") if status == 200 else None
@@ -373,7 +384,7 @@ def runtime_evidence(investigation_id, host_id):
             assert evidence.get("raw_reference", "") == item.get("raw_reference", ""), f"Runtime {template} deep link source reference"
 
     eventually(collected, timeout=180)
-    print(f"Worker Runtime Evidence (8 fixed templates) verified for Investigation {investigation_id}")
+    print(f"Worker Runtime Evidence (8 templates, persisted raw cgroup memory growth) verified for Investigation {investigation_id}")
 
 
 def github_evidence(investigation_id, service_id, deployment_path):
@@ -614,7 +625,7 @@ if __name__ == "__main__":
     elif mode == "prometheus-evidence":
         prometheus_evidence(sys.argv[2])
     elif mode == "runtime-evidence":
-        runtime_evidence(sys.argv[2], sys.argv[3])
+        runtime_evidence(sys.argv[2], sys.argv[3], sys.argv[4] if len(sys.argv) > 4 else None)
     elif mode == "github-evidence":
         github_evidence(sys.argv[2], sys.argv[3], sys.argv[4])
     elif mode == "prime-prometheus-latency":

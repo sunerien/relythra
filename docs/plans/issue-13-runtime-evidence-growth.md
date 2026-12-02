@@ -1,0 +1,23 @@
+# Issue #13 持久化 Runtime 增长证据 Smoke 计划
+
+**目标**：在隔离 Compose 故障演练中，不只确认 Prometheus 看到了注入后的 raw cgroup 增长，还要确认同一 Investigation 的 Worker Runtime Evidence 保留该增长序列。
+
+**需求依据**：Issue #13 要求资源证据可回到原始来源核验，并按容器实例保留；当前演示没有服务级 cgroup 映射，因此本切片只确认稳定 opaque CONTAINER ID 与 raw cgroup 摘要对应且增长样本被持久化，不推断服务身份。
+
+## 实施范围
+
+- `scripts/demo-smoke.sh`：将基线快照路径传给首次 Webhook 的 Runtime Evidence 断言。
+- `scripts/demo-assert.py`：Runtime timeline 检查收集到的所有 Runtime Evidence 时，同时验证 container memory Evidence 中存在与基线 raw cgroup 对应的 opaque container identity，以及满足阈值的历史与增长样本。
+- `scripts/demo_assertions.py`、`scripts/demo_runtime_test.py`：增加纯函数及回归测试；验证 hash 身份关联、时间线样本增长、错误身份、映射状态、服务字段、非法/不足样本。
+- 更新 demo 文档，明确覆盖 Worker 持久化路径后的能力边界。
+
+## 验收与验证
+
+- Runtime Evidence 必须属于同一 Investigation，模板必须是 `prometheus.runtime.container.memory.v1`，来源为允许的 Prometheus query_range。
+- 只接受 `entity_type=CONTAINER`、`host_id=demo-host`、`mapping_status=raw_cgroup_only`、无 `service` 字段且与 raw cgroup SHA-256 前 8 字节摘要一致的实体。
+- 同一 measurement 至少包含基线附近及其后样本，最大值比基线增加至少 16 MiB；所有样本 finite、非负且时间戳有效。
+- 执行演示断言单测、脚本语法、Compose 配置渲染、后端检查和秘密扫描；远程 Compose smoke 是最终运行证据。
+
+## 风险与回滚
+
+风险为 `standard`：仅强化独立演示验收和文档，不改变生产行为、查询、迁移或权限。Revert 本 PR 即可回滚。

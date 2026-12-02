@@ -1,6 +1,7 @@
 """Pure assertions shared by the disposable demo smoke and its unit tests."""
 
 import datetime
+import hashlib
 import json
 import math
 import urllib.parse
@@ -25,6 +26,69 @@ RUNTIME_EVIDENCE_TEMPLATES = (
     "prometheus.runtime.container.start_time.v1",
     "loki.container.restarts.v1",
 )
+
+
+def runtime_memory_evidence_growth_observed(before, measurements, host_id, minimum_increase_bytes):
+    if (not isinstance(before, dict) or not isinstance(measurements, list)
+            or not isinstance(host_id, str) or not host_id
+            or isinstance(minimum_increase_bytes, bool)
+            or not isinstance(minimum_increase_bytes, (int, float))
+            or not math.isfinite(minimum_increase_bytes)
+            or minimum_increase_bytes <= 0):
+        return False
+
+    for raw_id, baseline in before.items():
+        if (not isinstance(raw_id, str) or not raw_id
+                or isinstance(baseline, bool) or not isinstance(baseline, (int, float))
+                or not math.isfinite(baseline) or baseline < 0):
+            continue
+        identity = hashlib.sha256(f"{host_id}\x00{raw_id}".encode("utf-8")).digest()[:8].hex()
+        for observation in measurements:
+            if (not isinstance(observation, dict)
+                    or observation.get("entity_type") != "CONTAINER"
+                    or observation.get("entity_id") != identity
+                    or observation.get("host_id") != host_id
+                    or observation.get("mapping_status") != "raw_cgroup_only"
+                    or "service" in observation):
+                continue
+            measurement = observation.get("measurement")
+            samples = measurement.get("samples") if isinstance(measurement, dict) else None
+            if not isinstance(samples, list) or len(samples) < 2:
+                continue
+            parsed = []
+            valid = True
+            for sample in samples:
+                if not isinstance(sample, dict):
+                    valid = False
+                    break
+                timestamp = sample.get("timestamp")
+                value = sample.get("value")
+                if (not isinstance(timestamp, str) or not timestamp
+                        or isinstance(value, bool) or not isinstance(value, (int, float))
+                        or not math.isfinite(value) or value < 0):
+                    valid = False
+                    break
+                try:
+                    observed_at = datetime.datetime.fromisoformat(timestamp.replace("Z", "+00:00"))
+                except ValueError:
+                    valid = False
+                    break
+                if observed_at.tzinfo is None:
+                    valid = False
+                    break
+                parsed.append((observed_at, value))
+            if not valid or len(parsed) < 2:
+                continue
+            parsed.sort(key=lambda sample: sample[0])
+            # The persisted range must show a pre-growth sample followed by
+            # later growth relative to the same raw cgroup's pre-injection snapshot.
+            if any(
+                earlier_value <= baseline and later_value - baseline >= minimum_increase_bytes
+                for earlier_index, (_, earlier_value) in enumerate(parsed)
+                for _, later_value in parsed[earlier_index + 1:]
+            ):
+                return True
+    return False
 
 
 def runtime_memory_growth_observed(before, after, minimum_increase_bytes):
