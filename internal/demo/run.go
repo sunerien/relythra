@@ -34,7 +34,7 @@ func Run(service string) error {
 	if err != nil {
 		return errors.New("read container identity failed")
 	}
-	cfg := Config{Service: service, Project: "relythra-demo", Environment: "demo", Release: os.Getenv("DEMO_RELEASE"), Host: os.Getenv("DEMO_HOST_ID"), Container: container, InventoryURL: os.Getenv("DEMO_INVENTORY_URL"), EnableFaults: os.Getenv("DEMO_ENABLE_FAULTS") == "true"}
+	cfg := Config{Service: service, Project: "relythra-demo", Environment: "demo", Release: os.Getenv("DEMO_RELEASE"), Host: os.Getenv("DEMO_HOST_ID"), Container: container, InventoryURL: os.Getenv("DEMO_INVENTORY_URL"), EnableFaults: os.Getenv("DEMO_ENABLE_FAULTS") == "true", MemoryGrowthEnabled: os.Getenv("DEMO_MEMORY_GROWTH_ENABLED") == "true"}
 	logfile, err := NewRotatingLog("/var/log/demo/"+service+".log", 4*1024*1024)
 	if err != nil {
 		return errors.New("open demo log failed")

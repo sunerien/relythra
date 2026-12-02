@@ -28,6 +28,8 @@ done
 
 旧 `.env` 需从 `.env.example` 补充 `DEMO_*_FILE`。Secret 路径相对于 `deploy/compose/`；不要提交 `.env`、`secrets/` 或含 Token 的截图/命令历史。只读 Token 限制为至少 32 个字母、数字、下划线或连字符。
 
+Inventory 的可控内存增长注入器默认关闭。仅在专用演示环境将 `DEMO_MEMORY_GROWTH_ENABLED=true` 后，Inventory 才注册 `POST /internal/test/memory-growth`；每次保留 4 MiB，最多 8 次（32 MiB），到达上限后返回 `409`。该接口只在内部 Compose 网络可达，不发布宿主机端口。该入口供后续 Runtime 采集演练使用，不会由诊断系统自动调用；演练结束需重建 Inventory 容器释放内存。
+
 | 入口 | 默认地址 | 权限/用途 |
 | --- | --- | --- |
 | Relythra Web | http://127.0.0.1:3000 | 当前健康工作台 |
