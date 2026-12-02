@@ -36,7 +36,7 @@ case-check:
 	go run ./cmd/relythra-casecheck test/evaluation/cases
 
 demo-artifact-check:
-	PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s scripts -p 'demo_artifacts_test.py'
+	PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s scripts -p 'demo_*_test.py'
 	bash -n scripts/demo-smoke.sh scripts/demo-repeat-smoke.sh
 
 compose-config:
