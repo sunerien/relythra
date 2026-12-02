@@ -96,6 +96,9 @@ if "${COMPOSE[@]}" exec -T inventory wget -q -O /dev/null --post-data='' http://
 fi
 stage="verify bounded Inventory memory growth in Prometheus"
 python3 scripts/demo-assert.py runtime-memory-growth "$temp_dir/runtime-memory-before.json"
+# Give the alert-relative Worker grid two full steps after injection. The final evaluation before alert.StartsAt is alert.StartsAt-60s.
+stage="age Runtime growth across the Worker query grid before triggering the alert"
+sleep 240
 stage="prime Inventory latency on the Worker range-query grid"
 python3 scripts/demo-assert.py prime-prometheus-latency
 stage="Grafana HMAC webhook delivery assertions"

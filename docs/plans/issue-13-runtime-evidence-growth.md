@@ -6,7 +6,7 @@
 
 ## 实施范围
 
-- `scripts/demo-smoke.sh`：触发告警前等待 raw cgroup 历史覆盖至少两个 Worker 两分钟查询步长；注入后通过 Prometheus range query 确认同一 cgroup 有注入前与后续增长样本，再将基线快照传给首次 Webhook 的 Runtime Evidence 断言。
+- `scripts/demo-smoke.sh`：触发告警前等待 raw cgroup 历史覆盖至少两个 Worker 两分钟查询步长；注入后通过 Prometheus range query 确认同一 cgroup 有注入前与后续增长样本，并等待两个 Worker 查询步长，使 alert-relative 网格在告警前包含增长后的求值，再将基线快照传给首次 Webhook 的 Runtime Evidence 断言。
 - `scripts/demo-assert.py`：Runtime timeline 检查收集到的所有 Runtime Evidence 时，同时验证 container memory Evidence 中存在与基线 raw cgroup 对应的 opaque container identity，以及满足阈值的历史与增长样本。
 - `scripts/demo_assertions.py`、`scripts/demo_runtime_test.py`：增加纯函数及回归测试；验证 hash 身份关联、时间线样本增长、错误身份、映射状态、服务字段、非法/不足样本。
 - 更新 demo 文档，明确覆盖 Worker 持久化路径后的能力边界。
@@ -15,7 +15,8 @@
 
 - Runtime Evidence 必须属于同一 Investigation，模板必须是 `prometheus.runtime.container.memory.v1`，来源为允许的 Prometheus query_range。
 - 只接受 `entity_type=CONTAINER`、`host_id=demo-host`、`mapping_status=raw_cgroup_only`、无 `service` 字段且与 raw cgroup SHA-256 前 8 字节摘要一致的实体。
-- 注入前 Prometheus range query 覆盖至少两个 Worker 采样步长；注入后、触发告警前，同一 raw cgroup 必须同时存在基线值附近样本与之后增加至少 16 MiB 的样本。
+- 注入前 Prometheus range query 覆盖至少两个 Worker 采样步长；注入后确认增长并等待两个 Worker 采样步长，再触发告警，确保 alert-relative 网格中告警前至少有一个注入后的求值点。
+- 触发告警前，同一 raw cgroup 必须同时存在基线值附近样本与之后增加至少 16 MiB 的 Prometheus range query 样本。
 - 同一持久化 measurement 至少包含基线附近及其后样本，最大值比基线增加至少 16 MiB；所有样本 finite、非负且时间戳有效。
 - 执行演示断言单测、脚本语法、Compose 配置渲染、后端检查和秘密扫描；远程 Compose smoke 是最终运行证据。
 
