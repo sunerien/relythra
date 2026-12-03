@@ -345,6 +345,10 @@ func boundRuntimeValueSummary(summary *runtimeValueSummary) (bool, error) {
 			measurement.Partial = true
 			reduced = true
 		}
+		if windows, changed := thinRuntimeOOMWindows(summary.OOMWindowObservations); changed {
+			summary.OOMWindowObservations = windows
+			reduced = true
+		}
 		if !reduced {
 			return false, ErrInvalidInput
 		}
@@ -354,6 +358,46 @@ func boundRuntimeValueSummary(summary *runtimeValueSummary) (bool, error) {
 		}
 	}
 	return truncated, nil
+}
+
+func thinRuntimeOOMWindows(windows []runtimeconnector.OOMWindowObservation) ([]runtimeconnector.OOMWindowObservation, bool) {
+	byContainer := make(map[string][]int, len(windows))
+	for index, observation := range windows {
+		byContainer[observation.ContainerID] = append(byContainer[observation.ContainerID], index)
+	}
+	keep := make([]bool, len(windows))
+	changed := false
+	for _, indexes := range byContainer {
+		if len(indexes) == 0 {
+			continue
+		}
+		if len(indexes) == 1 {
+			keep[indexes[0]] = true
+			continue
+		}
+		changed = true
+		count := max(1, (len(indexes)+1)/2)
+		if count == 1 {
+			// If even the first/last pair will not fit, keep the most recent
+			// estimate for each entity and mark the summary partial.
+			keep[indexes[len(indexes)-1]] = true
+			continue
+		}
+		for sampleIndex := 0; sampleIndex < count; sampleIndex++ {
+			position := sampleIndex * (len(indexes) - 1) / (count - 1)
+			keep[indexes[position]] = true
+		}
+	}
+	if !changed {
+		return windows, false
+	}
+	bounded := make([]runtimeconnector.OOMWindowObservation, 0, len(windows))
+	for index, observation := range windows {
+		if keep[index] {
+			bounded = append(bounded, observation)
+		}
+	}
+	return bounded, true
 }
 
 func runtimeMeasurementsHaveData(measurements []runtimeMeasurementObservation) bool {
