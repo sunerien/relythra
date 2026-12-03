@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"math"
+	"os"
 	"reflect"
 	"strings"
 	"testing"
@@ -94,6 +96,388 @@ func TestFromRuntimeResultAcceptsMixedObservedAndMissingMappedContainers(t *test
 var expectedRuntimeTemplates = []string{
 	"prometheus.runtime.host.cpu.v1", "prometheus.runtime.host.memory_available.v1", "prometheus.runtime.host.load.v1",
 	"prometheus.runtime.container.cpu.v1", "prometheus.runtime.container.memory.v1", "prometheus.runtime.container.oom_events.v1", "prometheus.runtime.container.start_time.v1", "loki.container.restarts.v1",
+}
+
+func TestFromRuntimeBoundsMappedPeerMetadataAtCollectorEntityLimit(t *testing.T) {
+	result, metadata := runtimeObservation()
+	result.Events = nil
+	result.Gaps = nil
+	result.Partial = false
+	result.MappingVersion = 1
+	result.Containers = make([]runtimeconnector.Container, runtimeconnector.MaxMappedPeerEntities)
+	peerIDs := make([]string, len(result.Containers))
+	for index := range peerIDs {
+		peerIDs[index] = fmt.Sprintf("%064x", index+1)
+	}
+	for index := range result.Containers {
+		samples := make([]prometheus.Sample, 61)
+		for sampleIndex := range samples {
+			samples[sampleIndex] = prometheus.Sample{
+				Timestamp: result.Start.Add(time.Duration(sampleIndex) * 5 * time.Second),
+				Value:     float64(64*1024*1024 + sampleIndex*1024*1024),
+			}
+		}
+		peers := make([]string, 0, len(peerIDs)-1)
+		for peerIndex, peerID := range peerIDs {
+			if peerIndex != index {
+				peers = append(peers, peerID)
+			}
+		}
+		result.Containers[index] = runtimeconnector.Container{
+			ID: peerIDs[index], InstanceID: fmt.Sprintf("instance-%02d", index), HostID: result.HostID,
+			Service: result.Service, MappingStatus: "explicit_mapping", MappingVersion: result.MappingVersion,
+			State: "observed", CPU: runtimeconnector.Measurement{Empty: true},
+			Memory:    runtimeconnector.Measurement{Samples: samples, SourceReference: "https://prometheus.example.test/api/v1/query_range"},
+			OOMEvents: runtimeconnector.Measurement{Empty: true}, StartEvidence: runtimeconnector.Measurement{Empty: true},
+			PeerContainerIDs: peers,
+		}
+	}
+	filter, _ := redact.NewFilter()
+	records, err := FromRuntimeResult(context.Background(), result, metadata, filter)
+	if err != nil {
+		t.Fatalf("FromRuntimeResult: %v", err)
+	}
+	for _, record := range records {
+		if err := Validate(record); err != nil {
+			t.Fatalf("Validate %s: %v", record.IndependenceGroup, err)
+		}
+		if len(record.ValueSummary) > maxJSONBytes {
+			t.Fatalf("Evidence payload is %d bytes, exceeds %d", len(record.ValueSummary), maxJSONBytes)
+		}
+		if !strings.Contains(record.IndependenceGroup, "prometheus.runtime.container.memory.v1") {
+			continue
+		}
+		var summary runtimeValueSummary
+		if err := json.Unmarshal(record.ValueSummary, &summary); err != nil {
+			t.Fatal(err)
+		}
+		if len(summary.Measurements) != runtimeconnector.MaxMappedPeerEntities {
+			t.Fatalf("mapped measurements = %d, want %d", len(summary.Measurements), runtimeconnector.MaxMappedPeerEntities)
+		}
+		for _, observation := range summary.Measurements {
+			if len(observation.PeerContainerIDs) != runtimeconnector.MaxMappedPeerEntities-1 {
+				t.Fatalf("container %s has %d peers, want %d", observation.EntityID, len(observation.PeerContainerIDs), runtimeconnector.MaxMappedPeerEntities-1)
+			}
+		}
+		return
+	}
+	t.Fatal("mapped container memory Evidence is missing")
+}
+
+func TestFromRuntimeBoundsExpandedContainerSamplesToEvidenceBudget(t *testing.T) {
+	result, metadata := runtimeObservation()
+	result.Events = nil
+	result.Gaps = nil
+	result.Partial = false
+	result.Containers = make([]runtimeconnector.Container, 46)
+	for index := range result.Containers {
+		samples := make([]prometheus.Sample, 61)
+		for sampleIndex := range samples {
+			samples[sampleIndex] = prometheus.Sample{
+				Timestamp: result.Start.Add(time.Duration(sampleIndex) * 5 * time.Second),
+				Value:     float64(64*1024*1024 + sampleIndex*1024*1024),
+			}
+		}
+		result.Containers[index] = runtimeconnector.Container{
+			ID: fmt.Sprintf("raw-cgroup-%02d", index), InstanceID: fmt.Sprintf("opaque-instance-%02d", index),
+			HostID: result.HostID, MappingStatus: "raw_cgroup_only", State: "observed",
+			CPU:       runtimeconnector.Measurement{Empty: true},
+			Memory:    runtimeconnector.Measurement{Samples: samples, SourceReference: "https://prometheus.example.test/api/v1/query_range"},
+			OOMEvents: runtimeconnector.Measurement{Empty: true}, StartEvidence: runtimeconnector.Measurement{Empty: true},
+			PeerContainerIDs: []string{},
+		}
+	}
+	filter, _ := redact.NewFilter()
+	records, err := FromRuntimeResult(context.Background(), result, metadata, filter)
+	if err != nil {
+		t.Fatalf("FromRuntimeResult: %v", err)
+	}
+	for _, record := range records {
+		if err := Validate(record); err != nil {
+			t.Fatalf("Validate %s: %v", record.IndependenceGroup, err)
+		}
+		if len(record.ValueSummary) > maxJSONBytes {
+			t.Fatalf("Evidence payload is %d bytes, exceeds %d", len(record.ValueSummary), maxJSONBytes)
+		}
+		if !strings.Contains(string(record.ValueSummary), "runtime_evidence_payload_truncated") {
+			continue
+		}
+		if record.Completeness != CompletenessPartial {
+			t.Fatalf("truncated Evidence completeness = %s, want PARTIAL", record.Completeness)
+		}
+		var summary runtimeValueSummary
+		if err := json.Unmarshal(record.ValueSummary, &summary); err != nil {
+			t.Fatal(err)
+		}
+		if !summary.Partial || len(summary.Gaps) == 0 {
+			t.Fatalf("truncated summary lacks partial marker: %+v", summary)
+		}
+		if len(summary.Measurements) != 46 || len(summary.Measurements[0].Measurement.Samples) < 2 {
+			t.Fatalf("truncation lost entities or endpoints: %d measurements, first samples=%d", len(summary.Measurements), len(summary.Measurements[0].Measurement.Samples))
+		}
+		samples := summary.Measurements[0].Measurement.Samples
+		if samples[0].Value != 64*1024*1024 || samples[len(samples)-1].Value != 124*1024*1024 {
+			t.Fatalf("truncation did not preserve first and last samples: first=%v last=%v", samples[0].Value, samples[len(samples)-1].Value)
+		}
+		return
+	}
+	t.Fatal("expanded container memory evidence was not marked as truncated")
+}
+
+func runtimeSourceReferenceFixture(t *testing.T, template string) string {
+	t.Helper()
+	data, err := os.ReadFile("../../test/fixtures/runtime-source-references.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var fixtures []struct {
+		TemplateID      string `json:"template_id"`
+		SourceReference string `json:"source_reference"`
+	}
+	if err := json.Unmarshal(data, &fixtures); err != nil {
+		t.Fatal(err)
+	}
+	for _, fixture := range fixtures {
+		if fixture.TemplateID == template && fixture.SourceReference != "" {
+			return fixture.SourceReference
+		}
+	}
+	t.Fatalf("source URL fixture missing for %s", template)
+	return ""
+}
+
+func rawCgroupBudgetObservation(t *testing.T) (runtimeconnector.Result, RuntimeEvidenceContext) {
+	t.Helper()
+	result, metadata := runtimeObservation()
+	result.Events = nil
+	result.Gaps = nil
+	result.Partial = false
+	result.Containers = make([]runtimeconnector.Container, runtimeconnector.MaxSeries)
+	reference := runtimeSourceReferenceFixture(t, "prometheus.runtime.container.memory.v1")
+	for index := range result.Containers {
+		id := fmt.Sprintf("%064x", index+1)
+		result.Containers[index] = runtimeconnector.Container{
+			ID: id, InstanceID: fmt.Sprintf("%064x", index+1), HostID: result.HostID, LastObservedAt: &result.End,
+			MappingStatus: "raw_cgroup_only", State: "observed",
+			CPU: runtimeconnector.Measurement{Empty: true},
+			Memory: runtimeconnector.Measurement{SourceReference: reference, Samples: []prometheus.Sample{
+				{Timestamp: result.Start, Value: 64 * 1024 * 1024},
+				{Timestamp: result.End, Value: 80 * 1024 * 1024},
+			}},
+			OOMEvents: runtimeconnector.Measurement{Empty: true}, StartEvidence: runtimeconnector.Measurement{Empty: true},
+			PeerContainerIDs: []string{},
+		}
+	}
+
+	return result, metadata
+}
+
+// The smoke uses this same limit before injection. Exercise the real serializer
+// with conservative demo metadata so every candidate remains available for the
+// persisted growth assertion, regardless of canonical entity order.
+func TestDemoMemoryCapacityRetainsEveryRawCgroup(t *testing.T) {
+	data, err := os.ReadFile("../../test/fixtures/runtime-demo-memory-capacity.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var capacity struct {
+		MaxRawCgroups           int `json:"max_raw_cgroups"`
+		MaxSourceReferenceBytes int `json:"max_source_reference_bytes"`
+	}
+	if err := json.Unmarshal(data, &capacity); err != nil {
+		t.Fatal(err)
+	}
+	result, metadata := rawCgroupBudgetObservation(t)
+	if capacity.MaxRawCgroups < 1 || capacity.MaxRawCgroups > len(result.Containers) {
+		t.Fatal("demo capacity must fit the Worker query limit")
+	}
+	result.Containers = result.Containers[:capacity.MaxRawCgroups]
+	result.HostID = "demo-host"
+	result.End = result.End.Add(999999999 * time.Nanosecond)
+	result.Gaps = []string{"container_service_mapping_unavailable", "healthy_peer_evidence_unavailable", "exporter_scrape_freshness_unavailable", "container_lifecycle_events_unverified", "runtime_evidence_payload_truncated"}
+	result.Partial = true
+	reference := result.Containers[0].Memory.SourceReference + "&padding="
+	if len(reference) > capacity.MaxSourceReferenceBytes {
+		t.Fatal("generated demo source reference exceeds the capacity envelope")
+	}
+	reference += strings.Repeat("x", capacity.MaxSourceReferenceBytes-len(reference))
+	for index := range result.Containers {
+		container := &result.Containers[index]
+		container.HostID = result.HostID
+		container.Memory.SourceReference = reference
+		container.Memory.Partial = true
+		container.LastObservedAt = &result.End
+		container.Memory.Samples = []prometheus.Sample{
+			{Timestamp: result.Start.Add(time.Nanosecond), Value: math.MaxFloat64},
+			{Timestamp: result.End, Value: math.SmallestNonzeroFloat64},
+		}
+	}
+	result.Hosts = nil
+	filter, _ := redact.NewFilter()
+	records, err := FromRuntimeResult(context.Background(), result, metadata, filter)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, record := range records {
+		if !strings.Contains(record.IndependenceGroup, "prometheus.runtime.container.memory.v1") {
+			continue
+		}
+		var summary runtimeValueSummary
+		if err := json.Unmarshal(record.ValueSummary, &summary); err != nil {
+			t.Fatal(err)
+		}
+		if summary.OmittedRawCgroups != 0 || len(summary.Measurements) != capacity.MaxRawCgroups {
+			t.Fatalf("demo capacity omitted %d of %d candidate cgroups", summary.OmittedRawCgroups, capacity.MaxRawCgroups)
+		}
+		if err := Validate(record); err != nil || len(record.ValueSummary) > maxJSONBytes {
+			t.Fatalf("invalid demo memory capacity: bytes=%d error=%v", len(record.ValueSummary), err)
+		}
+		return
+	}
+	t.Fatal("container memory Evidence is missing")
+}
+
+func TestFromRuntimeBoundsRawCgroupsWithGeneratedSourceReferences(t *testing.T) {
+	result, metadata := rawCgroupBudgetObservation(t)
+	reference := result.Containers[0].Memory.SourceReference
+
+	before, _ := json.Marshal(result)
+	filter, _ := redact.NewFilter()
+	records, err := FromRuntimeResult(context.Background(), result, metadata, filter)
+	if err != nil {
+		t.Fatalf("FromRuntimeResult: %v", err)
+	}
+	after, _ := json.Marshal(result)
+	if string(before) != string(after) {
+		t.Fatal("budget reduction mutated the connector result")
+	}
+	for _, record := range records {
+		if !strings.Contains(record.IndependenceGroup, "prometheus.runtime.container.memory.v1") {
+			continue
+		}
+		if err := Validate(record); err != nil {
+			t.Fatalf("Validate runtime memory Evidence: %v", err)
+		}
+		if record.RawReference != reference {
+			t.Fatalf("RawReference = %q, want the complete generated query URL", record.RawReference)
+		}
+		if len(record.ValueSummary) > maxJSONBytes {
+			t.Fatalf("Evidence payload is %d bytes, exceeds %d", len(record.ValueSummary), maxJSONBytes)
+		}
+		var summary runtimeValueSummary
+		if err := json.Unmarshal(record.ValueSummary, &summary); err != nil {
+			t.Fatal(err)
+		}
+		if !summary.SourceReferenceAvailable || len(summary.Measurements) == 0 ||
+			len(summary.Measurements)+summary.OmittedRawCgroups != len(result.Containers) {
+			t.Fatalf("summary lost reference availability or omitted count: available=%t measurements=%d omitted=%d", summary.SourceReferenceAvailable, len(summary.Measurements), summary.OmittedRawCgroups)
+		}
+		if record.Completeness != CompletenessPartial || !summary.Partial || summary.OmittedRawCgroups == 0 ||
+			!strings.Contains(strings.Join(summary.Gaps, ","), runtimeRawCgroupsTruncatedGap) {
+			t.Fatalf("raw cgroup truncation lacks partial markers: %+v", summary)
+		}
+		for _, observation := range summary.Measurements {
+			if observation.Measurement.SourceReference != reference || len(observation.Measurement.Samples) != 2 ||
+				observation.Measurement.Samples[0].Value != 64*1024*1024 || observation.Measurement.Samples[1].Value != 80*1024*1024 {
+				t.Fatal("retained measurement lost its query reference or endpoint samples")
+			}
+		}
+		return
+	}
+	t.Fatal("container memory Evidence is missing")
+}
+
+func TestFromRuntimeRawCgroupBudgetPreservesMappedPeersAndOOM(t *testing.T) {
+	result, metadata := rawCgroupBudgetObservation(t)
+	reference := runtimeSourceReferenceFixture(t, "prometheus.runtime.container.oom_events.v1")
+	result.MappingVersion = 1
+	mappedIDs := []string{strings.Repeat("e", 16), strings.Repeat("f", 16)}
+	for index, id := range mappedIDs {
+		result.Containers = append(result.Containers, runtimeconnector.Container{
+			ID: id, HostID: result.HostID, MappingStatus: "explicit_mapping", Service: result.Service,
+			MappingVersion: 1, State: "observed", PeerContainerIDs: []string{mappedIDs[1-index]},
+		})
+	}
+	for index := range result.Containers {
+		container := &result.Containers[index]
+		container.CPU = runtimeconnector.Measurement{Empty: true}
+		container.Memory = runtimeconnector.Measurement{Empty: true}
+		container.StartEvidence = runtimeconnector.Measurement{Empty: true}
+		container.OOMEvents = runtimeconnector.Measurement{SourceReference: reference, Samples: []prometheus.Sample{
+			{Timestamp: result.Start, Value: 1}, {Timestamp: result.End, Value: 2},
+		}}
+		for _, sample := range container.OOMEvents.Samples {
+			container.OOMWindowObservations = append(container.OOMWindowObservations, runtimeconnector.OOMWindowObservation{
+				ContainerID: container.ID, WindowStart: sample.Timestamp.Add(-5 * time.Minute),
+				EvaluationTime: sample.Timestamp, EstimatedOOMCount: sample.Value, SourceReference: reference,
+			})
+		}
+	}
+	before, _ := json.Marshal(result)
+	filter, _ := redact.NewFilter()
+	records, err := FromRuntimeResult(context.Background(), result, metadata, filter)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(records) != 8 {
+		t.Fatalf("record count = %d, want the same eight source templates", len(records))
+	}
+	after, _ := json.Marshal(result)
+	if string(before) != string(after) {
+		t.Fatal("raw cgroup budget mutated the connector result")
+	}
+	record := oomEvidenceRecord(t, records)
+	if err := Validate(record); err != nil {
+		t.Fatal(err)
+	}
+	var summary runtimeValueSummary
+	if err := json.Unmarshal(record.ValueSummary, &summary); err != nil {
+		t.Fatal(err)
+	}
+	if record.Completeness != CompletenessPartial || !summary.Partial || summary.OmittedRawCgroups == 0 ||
+		len(summary.Measurements)+summary.OmittedRawCgroups != len(result.Containers) {
+		t.Fatalf("missing OOM truncation accounting: kept=%d omitted=%d completeness=%s", len(summary.Measurements), summary.OmittedRawCgroups, record.Completeness)
+	}
+	retained := make(map[string]bool)
+	mappedCount := 0
+	for _, observation := range summary.Measurements {
+		retained[observation.EntityID] = true
+		if observation.MappingStatus == "explicit_mapping" {
+			mappedCount++
+			if len(observation.PeerContainerIDs) != 1 ||
+				(observation.EntityID == mappedIDs[0] && observation.PeerContainerIDs[0] != mappedIDs[1]) ||
+				(observation.EntityID == mappedIDs[1] && observation.PeerContainerIDs[0] != mappedIDs[0]) {
+				t.Fatal("raw budget changed mapped peer relationships")
+			}
+		}
+	}
+	if mappedCount != len(mappedIDs) {
+		t.Fatalf("retained mapped peers = %d, want %d", mappedCount, len(mappedIDs))
+	}
+	latest := make(map[string]time.Time)
+	for _, window := range summary.OOMWindowObservations {
+		if !retained[window.ContainerID] || window.SourceReference != reference {
+			t.Fatal("OOM window lost its reference or outlived its omitted container")
+		}
+		if window.EvaluationTime.After(latest[window.ContainerID]) {
+			latest[window.ContainerID] = window.EvaluationTime
+		}
+	}
+	for id := range retained {
+		if !latest[id].Equal(result.End) {
+			t.Fatalf("container %s lost its latest OOM estimate", id)
+		}
+	}
+	for left, right := 0, len(result.Containers)-1; left < right; left, right = left+1, right-1 {
+		result.Containers[left], result.Containers[right] = result.Containers[right], result.Containers[left]
+	}
+	replayed, err := FromRuntimeResult(context.Background(), result, metadata, filter)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if oomEvidenceRecord(t, replayed).ContentHash != record.ContentHash {
+		t.Fatal("input order changed the budgeted Evidence replay identity")
+	}
 }
 
 func TestFromRuntimePreservesPrimaryObservations(t *testing.T) {

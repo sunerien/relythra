@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"reflect"
 	"slices"
 	"strings"
@@ -15,6 +16,33 @@ import (
 	"github.com/Weiki886/relythra/internal/datasource"
 	"github.com/Weiki886/relythra/internal/security/redact"
 )
+
+func TestBoundedQueryLimitsExpandSeriesWithinPointBudget(t *testing.T) {
+	shortSeries, shortPoints, err := BoundedQueryLimits(10*time.Minute, 2*time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if shortSeries != MaxSeries || shortPoints != 6 {
+		t.Fatalf("short window limits = %d series x %d points; want %d x 6", shortSeries, shortPoints, MaxSeries)
+	}
+	if len(runtimeMetricTemplates)*shortSeries*shortPoints > datasource.MaxQueryTotalPoints {
+		t.Fatalf("short window exceeds total point budget: %d x %d x %d", len(runtimeMetricTemplates), shortSeries, shortPoints)
+	}
+
+	longSeries, longPoints, err := BoundedQueryLimits(MaxQueryWindow, 2*time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if longSeries != min(MaxSeries, datasource.MaxQueryTotalPoints/(len(runtimeMetricTemplates)*61)) || longPoints != 61 {
+		t.Fatalf("long window limits = %d series x %d points", longSeries, longPoints)
+	}
+	if longSeries > MaxSeries {
+		t.Fatalf("long window admits %d entities, exceeding query series cap %d", longSeries, MaxSeries)
+	}
+	if _, _, err := BoundedQueryLimits(MaxQueryWindow+time.Minute, time.Minute); err == nil {
+		t.Fatal("query window above the runtime maximum was accepted")
+	}
+}
 
 func TestQueryRejectsKubernetesAndMutationBeforeSourceCalls(t *testing.T) {
 	metrics := &fakeMetrics{}
@@ -223,6 +251,45 @@ func TestQueryLinksOnlyExplicitlyMappedContainersAsPeers(t *testing.T) {
 		if container.MappingVersion != request.MappingVersion || container.State != "observed" ||
 			!slices.Equal(container.PeerContainerIDs, wantPeers) {
 			t.Fatalf("container %s peers/state = %v/%s, want %v/observed at mapping version %d", container.ID, container.PeerContainerIDs, container.State, wantPeers, request.MappingVersion)
+		}
+	}
+}
+
+func TestQueryBoundsLargeMappedPeerGroupsBeforeEvidencePersistence(t *testing.T) {
+	collector, err := NewCollector(&fakeMetrics{}, &fakeLogs{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	request := validRequest(nil)
+	request.MappingVersion = 7
+	request.MaxSeries = datasource.MaxQueryTotalPoints / (len(runtimeMetricTemplates) * 61)
+	request.MaxPoints = 61
+	request.ContainerMappings = make([]datasource.RuntimeContainerMapping, 100)
+	for index := range request.ContainerMappings {
+		request.ContainerMappings[index] = datasource.RuntimeContainerMapping{
+			HostID: request.HostID, CgroupID: fmt.Sprintf("mapped-cgroup-%03d", index),
+		}
+	}
+	result, err := collector.Query(context.Background(), Target{}, request)
+	if err != nil {
+		t.Fatalf("Query: %v", err)
+	}
+	if len(result.Containers) != MaxMappedPeerEntities || !result.Partial ||
+		!containsGap(result.Gaps, "runtime_entities_truncated") || !containsGap(result.Gaps, "runtime_peer_links_truncated") {
+		t.Fatalf("large mapping set was not bounded and marked partial: containers=%d gaps=%v", len(result.Containers), result.Gaps)
+	}
+	returned := make(map[string]struct{}, len(result.Containers))
+	for _, container := range result.Containers {
+		returned[container.ID] = struct{}{}
+	}
+	for _, container := range result.Containers {
+		if len(container.PeerContainerIDs) != MaxMappedPeerEntities-1 {
+			t.Fatalf("container %s has %d peers, want %d", container.ID, len(container.PeerContainerIDs), MaxMappedPeerEntities-1)
+		}
+		for _, peerID := range container.PeerContainerIDs {
+			if _, exists := returned[peerID]; !exists || peerID == container.ID {
+				t.Fatalf("container %s has invalid peer %s", container.ID, peerID)
+			}
 		}
 	}
 }

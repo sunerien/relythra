@@ -1,0 +1,22 @@
+[
+  {
+    "template_id": "prometheus.runtime.container.memory.v1",
+    "endpoint": "http://observability-gateway:9090",
+    "service": "runtime",
+    "environment": "demo",
+    "start": "2026-11-10T01:00:00Z",
+    "end": "2026-11-10T01:05:00Z",
+    "step": "2m",
+    "source_reference": "http://observability-gateway:9090/api/v1/query_range?end=1794272700.000&query=sum+by+%28id%2C+host_id%2C+mapping_status%2C+container_label_com_docker_compose_service%29+%28container_memory_working_set_bytes%7Bservice%3D%22runtime%22%2Cenv%3D%22demo%22%7D%29&start=1794272400.000&step=2m0s"
+  },
+  {
+    "template_id": "prometheus.runtime.container.oom_events.v1",
+    "endpoint": "http://observability-gateway:9090",
+    "service": "runtime",
+    "environment": "demo",
+    "start": "2026-11-10T01:00:00Z",
+    "end": "2026-11-10T01:05:00Z",
+    "step": "2m",
+    "source_reference": "http://observability-gateway:9090/api/v1/query_range?end=1794272700.000&query=sum+by+%28id%2C+host_id%2C+mapping_status%2C+container_label_com_docker_compose_service%29+%28increase%28container_oom_events_total%7Bservice%3D%22runtime%22%2Cenv%3D%22demo%22%7D%5B5m%5D%29%29&start=1794272400.000&step=2m0s"
+  }
+]

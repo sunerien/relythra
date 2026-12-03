@@ -1,5 +1,6 @@
 import base64
 import copy
+import hashlib
 import importlib.util
 import json
 import os
@@ -27,6 +28,27 @@ from demo_assertions import (
 )
 
 ROOT = Path(__file__).resolve().parent.parent
+
+
+class RuntimeMemoryCapacityTests(unittest.TestCase):
+    def test_preflight_rejects_series_that_fit_query_but_exceed_evidence_capacity(self):
+        spec = importlib.util.spec_from_file_location("demo_capacity_assert", ROOT / "scripts/demo-assert.py")
+        smoke = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(smoke)
+        payload = {"status": "success", "data": {"result": [{"value": [1, "100"]}]}}
+        with patch.object(smoke, "http", return_value=(200, json.dumps(payload).encode())):
+            with self.assertRaisesRegex(AssertionError, "serialized Evidence capacity"):
+                smoke.runtime_memory_worker_series_count()
+
+    def test_preflight_accepts_shared_serializer_verified_capacity(self):
+        spec = importlib.util.spec_from_file_location("demo_capacity_assert", ROOT / "scripts/demo-assert.py")
+        smoke = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(smoke)
+        with open(ROOT / "test/fixtures/runtime-demo-memory-capacity.json", encoding="utf-8") as source:
+            capacity = json.load(source)["max_raw_cgroups"]
+        payload = {"status": "success", "data": {"result": [{"value": [1, str(capacity)]}]}}
+        with patch.object(smoke, "http", return_value=(200, json.dumps(payload).encode())):
+            self.assertEqual(smoke.runtime_memory_worker_series_count(), capacity)
 
 
 class FakeResponse:
@@ -803,6 +825,15 @@ class DemoRuntimeEvidenceTests(unittest.TestCase):
     def test_runtime_mode_reads_all_eight_records_and_verifies_each_evidence_link(self):
         smoke = self.load_smoke()
         timeline = runtime_timeline()
+        raw_id = "/raw/cgroup/inventory"
+        memory_item = next(item for item in timeline["items"]
+                           if item["query_parameters"]["template_id"] == "prometheus.runtime.container.memory.v1")
+        measurement = memory_item["value_summary"]["measurements"][0]
+        measurement["entity_id"] = hashlib.sha256(b"demo-host\x00/raw/cgroup/inventory").digest()[:8].hex()
+        measurement["measurement"]["samples"] = [
+            {"timestamp": "2026-11-27T05:00:00Z", "value": 64 * 1024 * 1024},
+            {"timestamp": "2026-11-27T05:00:30Z", "value": 80 * 1024 * 1024},
+        ]
         responses = {"/api/v1/investigations/demo-investigation/timeline?source_type=RUNTIME&limit=100":
                      (200, json.dumps({"data": timeline}).encode())}
         for item in timeline["items"]:
@@ -810,9 +841,12 @@ class DemoRuntimeEvidenceTests(unittest.TestCase):
             evidence["investigation_id"] = "demo-investigation"
             responses[f"/api/v1/evidence/{item['id']}"] = (200, json.dumps({"data": evidence}).encode())
 
-        with patch.object(smoke, "http", side_effect=lambda port, path: responses[path]) as request, \
-             patch("builtins.print"):
-            smoke.runtime_evidence("demo-investigation", "demo-host")
+        with tempfile.TemporaryDirectory() as directory:
+            baseline_path = Path(directory) / "runtime-memory-before.json"
+            baseline_path.write_text(json.dumps({raw_id: 64 * 1024 * 1024}))
+            with patch.object(smoke, "http", side_effect=lambda port, path: responses[path]) as request, \
+                 patch("builtins.print"):
+                smoke.runtime_evidence("demo-investigation", "demo-host", str(baseline_path))
 
         self.assertEqual(request.call_count, 9)
         self.assertEqual(request.call_args_list[0].args, (28080, "/api/v1/investigations/demo-investigation/timeline?source_type=RUNTIME&limit=100"))

@@ -27,7 +27,11 @@ from demo_assertions import (
     loki_mapping_payload,
     prometheus_mapping_payload,
     runtime_mapping_payload,
+    runtime_memory_evidence_growth_observed,
     runtime_memory_growth_observed,
+    runtime_memory_history_ready,
+    runtime_memory_range_growth_observed,
+    runtime_series_count_within_limit,
 )
 
 
@@ -101,7 +105,7 @@ def eventually(assertion, timeout=100, interval=2):
 
 
 def runtime_memory_snapshot():
-    query = 'sum by (id) (container_memory_working_set_bytes{host_id="demo-host",mapping_status="raw_cgroup_only",id!="/"})'
+    query = 'sum by (id) (container_memory_working_set_bytes{service="runtime",env="demo",host_id="demo-host",mapping_status="raw_cgroup_only",id!="/"})'
     status, raw = http(29090, "/api/v1/query?" + urllib.parse.urlencode({"query": query}), True)
     assert status == 200, ("Runtime memory query", status)
     payload = json.loads(raw)
@@ -126,11 +130,95 @@ def runtime_memory_snapshot():
     return snapshot
 
 
+def runtime_memory_worker_series_count():
+    query = 'count(sum by (id, host_id, mapping_status, container_label_com_docker_compose_service) (container_memory_working_set_bytes{service="runtime",env="demo"}))'
+    status, raw = http(29090, "/api/v1/query?" + urllib.parse.urlencode({"query": query}), True)
+    assert status == 200, ("Runtime memory series count", status, raw[:200])
+    payload = json.loads(raw)
+    assert payload.get("status") == "success", "Runtime memory series count query failed"
+    rows = payload.get("data", {}).get("result")
+    assert isinstance(rows, list) and len(rows) == 1, "Runtime memory series count result is missing"
+    sample = rows[0].get("value") if isinstance(rows[0], dict) else None
+    try:
+        count = float(sample[1]) if isinstance(sample, list) and len(sample) == 2 else float("nan")
+    except (TypeError, ValueError):
+        count = float("nan")
+    assert math.isfinite(count) and count.is_integer(), "Runtime memory series count is not a finite integer"
+    assert runtime_series_count_within_limit(int(count), 100), (
+        f"cAdvisor exposes {int(count)} Runtime memory series, exceeding the Worker short-window query limit of 100"
+    )
+    # This disposable demo requires every raw memory candidate to survive
+    # serialization. The Go Evidence regression proves this shared conservative
+    # envelope, including full source URLs, rather than assuming query capacity.
+    fixture_dir = os.path.join(os.path.dirname(__file__), "..", "test", "fixtures")
+    with open(os.path.join(fixture_dir, "runtime-demo-memory-capacity.json"), encoding="utf-8") as source:
+        capacity = json.load(source)
+    with open(os.path.join(fixture_dir, "runtime-source-references.json"), encoding="utf-8") as source:
+        references = json.load(source)
+    memory_reference = next(item["source_reference"] for item in references
+                            if item["template_id"] == "prometheus.runtime.container.memory.v1")
+    assert len(memory_reference.encode("utf-8")) <= capacity["max_source_reference_bytes"], (
+        "Runtime memory source reference exceeds the serializer-verified demo envelope"
+    )
+    assert runtime_series_count_within_limit(int(count), capacity["max_raw_cgroups"]), (
+        f"cAdvisor exposes {int(count)} Runtime memory series, exceeding the serialized Evidence capacity "
+        f"of {capacity['max_raw_cgroups']} raw cgroups for the demo growth assertion"
+    )
+    return int(count)
+
+
+def runtime_memory_history_snapshot():
+    query = 'sum by (id) (container_memory_working_set_bytes{service="runtime",env="demo",host_id="demo-host",mapping_status="raw_cgroup_only",id!="/"})'
+    end = time.time()
+    params = {"query": query, "start": end - 600, "end": end, "step": 120}
+    status, raw = http(29090, "/api/v1/query_range?" + urllib.parse.urlencode(params), True)
+    assert status == 200, ("Runtime memory range query", status, raw[:200])
+    payload = json.loads(raw)
+    assert payload.get("status") == "success", "Runtime memory range query failed"
+    rows = payload.get("data", {}).get("result")
+    assert isinstance(rows, list), "Runtime memory range result is missing"
+    history = {}
+    for row in rows:
+        labels = row.get("metric") if isinstance(row, dict) else None
+        identity = labels.get("id") if isinstance(labels, dict) else None
+        values = row.get("values") if isinstance(row, dict) else None
+        if not isinstance(identity, str) or not identity or not isinstance(values, list):
+            continue
+        samples = []
+        for sample in values:
+            if not isinstance(sample, list) or len(sample) != 2:
+                continue
+            try:
+                timestamp, value = float(sample[0]), float(sample[1])
+            except (TypeError, ValueError):
+                continue
+            if math.isfinite(timestamp) and math.isfinite(value) and value >= 0:
+                samples.append((timestamp, value))
+        if samples:
+            history[identity] = samples
+    return history
+
+
 def runtime_memory_baseline(path):
+    series_count = runtime_memory_worker_series_count()
+
+    def history_ready():
+        history = runtime_memory_history_snapshot()
+        if runtime_memory_history_ready(history, 240):
+            return
+        longest_span = max((max(ts for ts, _ in samples) - min(ts for ts, _ in samples)
+                            for samples in history.values() if len(samples) > 1), default=0)
+        raise AssertionError(
+            f"raw cgroup memory history does not yet cover two Worker query steps "
+            f"(observed {longest_span:.0f}s; need 240s)"
+        )
+
+    eventually(history_ready, timeout=420, interval=6)
+    series_count = runtime_memory_worker_series_count()
     with open(path, "w", encoding="utf-8") as target:
         json.dump(runtime_memory_snapshot(), target, allow_nan=False)
     os.chmod(path, 0o600)
-    print("Runtime memory baseline captured for raw cgroup samples")
+    print(f"Runtime memory baseline captured after {series_count} cAdvisor series fit the serialized Evidence capacity and history covered two query steps")
 
 
 def assert_runtime_memory_growth(path):
@@ -138,15 +226,23 @@ def assert_runtime_memory_growth(path):
         before = json.load(source)
 
     def increased():
-        after = runtime_memory_snapshot()
-        if runtime_memory_growth_observed(before, after, 16 * 1024 * 1024):
+        after = runtime_memory_history_snapshot()
+        if runtime_memory_range_growth_observed(before, after, 16 * 1024 * 1024):
             return
-        common = [identity for identity in before if identity in after]
-        best_delta = max((after[identity] - before[identity] for identity in common), default=0)
-        raise AssertionError(f"raw cgroup memory has not increased by 16 MiB (best delta {best_delta / (1024 * 1024):.1f} MiB)")
+        deltas = []
+        for identity, baseline in before.items():
+            samples = after.get(identity, [])
+            earlier = [value for _, value in samples if value <= baseline]
+            later = [value for _, value in samples if value - baseline >= 16 * 1024 * 1024]
+            deltas.append(max((value - baseline for value in later), default=0) if earlier else 0)
+        best_delta = max(deltas, default=0)
+        raise AssertionError(
+            f"Prometheus range history does not contain pre-injection and later 16 MiB growth samples "
+            f"for the same raw cgroup (best delta {best_delta / (1024 * 1024):.1f} MiB)"
+        )
 
-    eventually(increased, timeout=90, interval=5)
-    print("Prometheus observed at least 16 MiB growth in the same raw cgroup")
+    eventually(increased, timeout=120, interval=6)
+    print("Prometheus range history contains pre-injection and later growth samples for the same raw cgroup")
 
 
 def recovered():
@@ -349,7 +445,11 @@ def loki_evidence(investigation_id, service_id):
     print(f"Worker Loki request log Evidence verified for Investigation {investigation_id}")
 
 
-def runtime_evidence(investigation_id, host_id):
+def runtime_evidence(investigation_id, host_id, baseline_path=None):
+    memory_baseline = None
+    if baseline_path:
+        with open(baseline_path, encoding="utf-8") as source:
+            memory_baseline = json.load(source)
     path = f"/api/v1/investigations/{investigation_id}/timeline?" + urllib.parse.urlencode({
         "source_type": "RUNTIME",
         "limit": 100,
@@ -361,6 +461,12 @@ def runtime_evidence(investigation_id, host_id):
         timeline = json.loads(raw).get("data")
         assert isinstance(timeline, dict), "Runtime timeline response has no data"
         items = assert_runtime_evidence_timeline(timeline, investigation_id, host_id)
+        if memory_baseline is not None:
+            memory_item = items["prometheus.runtime.container.memory.v1"]
+            measurements = memory_item["value_summary"]["measurements"]
+            assert runtime_memory_evidence_growth_observed(
+                memory_baseline, measurements, host_id, 16 * 1024 * 1024,
+            ), "Persisted Runtime Evidence does not contain baseline-to-growth samples for the same raw cgroup"
         for template, item in items.items():
             status, raw = http(28080, f"/api/v1/evidence/{item['id']}")
             evidence = json.loads(raw).get("data") if status == 200 else None
@@ -373,7 +479,7 @@ def runtime_evidence(investigation_id, host_id):
             assert evidence.get("raw_reference", "") == item.get("raw_reference", ""), f"Runtime {template} deep link source reference"
 
     eventually(collected, timeout=180)
-    print(f"Worker Runtime Evidence (8 fixed templates) verified for Investigation {investigation_id}")
+    print(f"Worker Runtime Evidence (8 templates, persisted raw cgroup memory growth) verified for Investigation {investigation_id}")
 
 
 def github_evidence(investigation_id, service_id, deployment_path):
@@ -591,6 +697,8 @@ if __name__ == "__main__":
         healthy()
     elif mode == "runtime-memory-baseline":
         runtime_memory_baseline(sys.argv[2])
+    elif mode == "runtime-memory-capacity":
+        runtime_memory_worker_series_count()
     elif mode == "runtime-memory-growth":
         assert_runtime_memory_growth(sys.argv[2])
     elif mode == "dependency-down":
@@ -614,7 +722,7 @@ if __name__ == "__main__":
     elif mode == "prometheus-evidence":
         prometheus_evidence(sys.argv[2])
     elif mode == "runtime-evidence":
-        runtime_evidence(sys.argv[2], sys.argv[3])
+        runtime_evidence(sys.argv[2], sys.argv[3], sys.argv[4] if len(sys.argv) > 4 else None)
     elif mode == "github-evidence":
         github_evidence(sys.argv[2], sys.argv[3], sys.argv[4])
     elif mode == "prime-prometheus-latency":

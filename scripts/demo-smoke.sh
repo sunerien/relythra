@@ -84,7 +84,9 @@ stage="create isolated Inventory Runtime mapping"
 python3 scripts/demo-assert.py configure-runtime-mapping "$project_id" "$service_id"
 stage="baseline telemetry assertions"
 python3 scripts/demo-assert.py healthy
-stage="capture Runtime raw cgroup memory baseline"
+stage="prime Inventory latency on the Worker range-query grid before memory injection"
+python3 scripts/demo-assert.py prime-prometheus-latency
+stage="warm Runtime memory history on the Worker query grid and capture the baseline"
 python3 scripts/demo-assert.py runtime-memory-baseline "$temp_dir/runtime-memory-before.json"
 stage="inject bounded Inventory memory growth and verify the hard cap"
 for _ in $(seq 1 8); do
@@ -96,8 +98,13 @@ if "${COMPOSE[@]}" exec -T inventory wget -q -O /dev/null --post-data='' http://
 fi
 stage="verify bounded Inventory memory growth in Prometheus"
 python3 scripts/demo-assert.py runtime-memory-growth "$temp_dir/runtime-memory-before.json"
-stage="prime Inventory latency on the Worker range-query grid"
-python3 scripts/demo-assert.py prime-prometheus-latency
+# Keep the baseline inside the five-minute lookback while ensuring the alert-relative point at StartsAt-60s follows injection.
+stage="age Runtime growth within the Worker collection lookback before triggering the alert"
+sleep 90
+stage="refresh Inventory stock request logs after Runtime waits"
+python3 scripts/demo-assert.py healthy
+stage="recheck Runtime memory serialized capacity before triggering the alert"
+python3 scripts/demo-assert.py runtime-memory-capacity
 stage="Grafana HMAC webhook delivery assertions"
 webhook_started_at="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 "${COMPOSE[@]}" stop inventory
@@ -114,7 +121,7 @@ python3 scripts/demo-assert.py prometheus-evidence "$investigation_id"
 stage="Worker Loki Evidence timeline assertion"
 python3 scripts/demo-assert.py loki-evidence "$investigation_id" "$service_id"
 stage="Worker Runtime Evidence timeline assertion"
-python3 scripts/demo-assert.py runtime-evidence "$investigation_id" demo-host
+python3 scripts/demo-assert.py runtime-evidence "$investigation_id" demo-host "$temp_dir/runtime-memory-before.json"
 "${COMPOSE[@]}" start --wait inventory
 stage="Grafana resolved webhook and evidence assertions"
 python3 scripts/demo-assert.py grafana-delivery "$investigation_id" RESOLVED

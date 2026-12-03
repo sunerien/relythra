@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"math"
 	"reflect"
 	"strings"
@@ -44,6 +45,87 @@ func oomEvidenceRecord(t *testing.T, records []Record) Record {
 	}
 	t.Fatal("OOM evidence missing")
 	return Record{}
+}
+
+func TestFromRuntimeBoundsOOMWindowsAcrossMappedEntities(t *testing.T) {
+	result, meta := runtimeObservation()
+	result.Events = nil
+	result.Gaps = nil
+	result.Partial = false
+	result.MappingVersion = 1
+	result.End = result.Start.Add(20 * time.Minute)
+	meta.CollectedAt = result.End.Add(time.Minute)
+	result.Containers = make([]runtimeconnector.Container, runtimeconnector.MaxMappedPeerEntities)
+	containerIDs := make([]string, len(result.Containers))
+	for index := range containerIDs {
+		containerIDs[index] = fmt.Sprintf("%064x", index+1)
+	}
+	reference := "https://prometheus.example.test/api/v1/query_range?query=container_oom_events&host_id=demo-host&mapping_status=raw_cgroup_only&template=runtime"
+	for index := range result.Containers {
+		peers := make([]string, 0, len(containerIDs)-1)
+		for peerIndex, peerID := range containerIDs {
+			if peerIndex != index {
+				peers = append(peers, peerID)
+			}
+		}
+		measurement := runtimeconnector.Measurement{Empty: true}
+		oom := runtimeconnector.Measurement{SourceReference: reference}
+		windows := make([]runtimeconnector.OOMWindowObservation, 0, 11)
+		for sampleIndex := 0; sampleIndex < 11; sampleIndex++ {
+			evaluation := result.Start.Add(time.Duration(sampleIndex) * 2 * time.Minute)
+			sample := prometheus.Sample{Timestamp: evaluation, Value: float64(sampleIndex + 1)}
+			oom.Samples = append(oom.Samples, sample)
+			windows = append(windows, runtimeconnector.OOMWindowObservation{
+				ContainerID: containerIDs[index], WindowStart: evaluation.Add(-5 * time.Minute),
+				EvaluationTime: evaluation, EstimatedOOMCount: sample.Value, SourceReference: reference,
+			})
+		}
+		result.Containers[index] = runtimeconnector.Container{
+			ID: containerIDs[index], InstanceID: fmt.Sprintf("instance-%02d", index), HostID: result.HostID,
+			Service: result.Service, MappingStatus: "explicit_mapping", MappingVersion: result.MappingVersion,
+			State: "observed", CPU: measurement, Memory: measurement, OOMEvents: oom,
+			StartEvidence: measurement, OOMWindowObservations: windows, PeerContainerIDs: peers,
+		}
+	}
+	filter, _ := redact.NewFilter()
+	records, err := FromRuntimeResult(context.Background(), result, meta, filter)
+	if err != nil {
+		t.Fatalf("FromRuntimeResult: %v", err)
+	}
+	record := oomEvidenceRecord(t, records)
+	if err := Validate(record); err != nil {
+		t.Fatalf("Validate: %v", err)
+	}
+	if len(record.ValueSummary) > maxJSONBytes || record.Completeness != CompletenessPartial {
+		t.Fatalf("OOM evidence size/completeness = %d/%s", len(record.ValueSummary), record.Completeness)
+	}
+	var summary runtimeValueSummary
+	if err := json.Unmarshal(record.ValueSummary, &summary); err != nil {
+		t.Fatal(err)
+	}
+	if !summary.Partial || !strings.Contains(strings.Join(summary.Gaps, ","), runtimeEvidencePayloadTruncatedGap) {
+		t.Fatalf("OOM window reduction is not marked partial: %+v", summary)
+	}
+	counts := make(map[string]int, len(containerIDs))
+	if len(summary.OOMWindowObservations) >= len(containerIDs)*11 {
+		t.Fatal("large OOM window history was not bounded")
+	}
+	first := make(map[string]time.Time, len(containerIDs))
+	last := make(map[string]time.Time, len(containerIDs))
+	for _, window := range summary.OOMWindowObservations {
+		counts[window.ContainerID]++
+		if first[window.ContainerID].IsZero() || window.EvaluationTime.Before(first[window.ContainerID]) {
+			first[window.ContainerID] = window.EvaluationTime
+		}
+		if window.EvaluationTime.After(last[window.ContainerID]) {
+			last[window.ContainerID] = window.EvaluationTime
+		}
+	}
+	for _, containerID := range containerIDs {
+		if counts[containerID] < 1 || !last[containerID].Equal(result.End) {
+			t.Fatalf("OOM windows for %s = %d, latest evaluation %s; want retained latest evaluation %s", containerID, counts[containerID], last[containerID], result.End)
+		}
+	}
 }
 
 func TestFromRuntimePreservesOOMWindowsWithoutIndependentEvents(t *testing.T) {

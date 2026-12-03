@@ -429,9 +429,13 @@ func TestCollectionWorkerPersistsConfiguredRuntimeEvidenceBeforeCompletingLease(
 		call.target.Loki.SecretReference == nil || call.target.Loki.SecretReference.String() != lokiMapping.SecretRef {
 		t.Fatalf("runtime targets = %+v", call.target)
 	}
+	wantSeries, wantPoints, err := runtimeconnector.BoundedQueryLimits(call.request.End.Sub(call.request.Start), call.request.Step)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if call.request.Runtime != datasource.RuntimeDockerCompose || call.request.Service != "orders-api" || call.request.Environment != "prod" ||
 		call.request.HostID != "demo-host" || call.request.MappingVersion != runtimeMapping.Version || call.request.Step != 2*time.Minute ||
-		call.request.MaxSeries != runtimeconnector.DefaultMaxSeries || call.request.MaxPoints != runtimeconnector.DefaultMaxPoints || call.request.MaxLogLines != 20 {
+		call.request.MaxSeries != wantSeries || call.request.MaxPoints != wantPoints || call.request.MaxLogLines != 20 {
 		t.Fatalf("runtime request = %+v", call.request)
 	}
 	for _, record := range repository.persistedRuntime {
