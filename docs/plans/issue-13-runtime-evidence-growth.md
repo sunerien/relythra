@@ -37,3 +37,13 @@
 - 验证使用专项 Go 回归、`make check`、Gitleaks、`git diff --check` 和最终 HEAD 的三项远程必需 CI。单独 revert 本次评审修正提交可恢复先前容量处理。
 
 实现选择以保留现有逐测量来源契约为依据，在超限记录中明确呈现实体省略。省略仅影响对应模板的容量受限结果，完整查询仍可通过 `RawReference` 核验。
+
+
+## PR #126 演示容量评审修正
+
+实体省略保护了证据持久化，但演示增长目标也可能被省略。演示必须在注入前确认全部候选能保留，才能要求后续持久化增长。
+
+- `test/fixtures/runtime-demo-memory-capacity.json` 给出演示固定来源的保守容量包络，限制 64 个 raw cgroup 和 400 字节来源引用。该限制只服务演示前置条件。
+- `internal/evidence/runtime_test.go` 使用同一夹具与真实 Evidence 规范化器，验证最长来源包络、纳秒时间、数值边界、实例元数据与缺口下，所有 64 个候选均保留。把容量改为 100 时该回归实际失败，省略 29 个实体。
+- `scripts/demo-assert.py` 在 Worker 查询上限之外核验序列化容量。预热完成后、注入前以及触发告警前重新检查，超限即明确拒绝运行增长验收。`scripts/demo_artifacts_test.py` 通过正常入口验证 100 条会被拒绝、共享安全容量会被接受。
+- `scripts/demo-smoke.sh` 接入触发告警前复核，`docs/demo.md` 同步两个预算。验证执行 Go 回归、全部演示 Python 测试、`make check` 与最终 HEAD 三项 CI。回滚本提交可撤销演示容量门槛及其回归。

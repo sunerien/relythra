@@ -255,9 +255,9 @@ func rawCgroupBudgetObservation(t *testing.T) (runtimeconnector.Result, RuntimeE
 	result.Containers = make([]runtimeconnector.Container, runtimeconnector.MaxSeries)
 	reference := runtimeSourceReferenceFixture(t, "prometheus.runtime.container.memory.v1")
 	for index := range result.Containers {
-		id := fmt.Sprintf("%016x", index+1)
+		id := fmt.Sprintf("%064x", index+1)
 		result.Containers[index] = runtimeconnector.Container{
-			ID: id, InstanceID: fmt.Sprintf("%016x", index+1), HostID: result.HostID, LastObservedAt: &result.End,
+			ID: id, InstanceID: fmt.Sprintf("%064x", index+1), HostID: result.HostID, LastObservedAt: &result.End,
 			MappingStatus: "raw_cgroup_only", State: "observed",
 			CPU: runtimeconnector.Measurement{Empty: true},
 			Memory: runtimeconnector.Measurement{SourceReference: reference, Samples: []prometheus.Sample{
@@ -270,6 +270,71 @@ func rawCgroupBudgetObservation(t *testing.T) (runtimeconnector.Result, RuntimeE
 	}
 
 	return result, metadata
+}
+
+// The smoke uses this same limit before injection. Exercise the real serializer
+// with conservative demo metadata so every candidate remains available for the
+// persisted growth assertion, regardless of canonical entity order.
+func TestDemoMemoryCapacityRetainsEveryRawCgroup(t *testing.T) {
+	data, err := os.ReadFile("../../test/fixtures/runtime-demo-memory-capacity.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var capacity struct {
+		MaxRawCgroups           int `json:"max_raw_cgroups"`
+		MaxSourceReferenceBytes int `json:"max_source_reference_bytes"`
+	}
+	if err := json.Unmarshal(data, &capacity); err != nil {
+		t.Fatal(err)
+	}
+	result, metadata := rawCgroupBudgetObservation(t)
+	if capacity.MaxRawCgroups < 1 || capacity.MaxRawCgroups > len(result.Containers) {
+		t.Fatal("demo capacity must fit the Worker query limit")
+	}
+	result.Containers = result.Containers[:capacity.MaxRawCgroups]
+	result.HostID = "demo-host"
+	result.End = result.End.Add(999999999 * time.Nanosecond)
+	result.Gaps = []string{"container_service_mapping_unavailable", "healthy_peer_evidence_unavailable", "exporter_scrape_freshness_unavailable", "container_lifecycle_events_unverified", "runtime_evidence_payload_truncated"}
+	result.Partial = true
+	reference := result.Containers[0].Memory.SourceReference + "&padding="
+	if len(reference) > capacity.MaxSourceReferenceBytes {
+		t.Fatal("generated demo source reference exceeds the capacity envelope")
+	}
+	reference += strings.Repeat("x", capacity.MaxSourceReferenceBytes-len(reference))
+	for index := range result.Containers {
+		container := &result.Containers[index]
+		container.HostID = result.HostID
+		container.Memory.SourceReference = reference
+		container.Memory.Partial = true
+		container.LastObservedAt = &result.End
+		container.Memory.Samples = []prometheus.Sample{
+			{Timestamp: result.Start.Add(time.Nanosecond), Value: math.MaxFloat64},
+			{Timestamp: result.End, Value: math.SmallestNonzeroFloat64},
+		}
+	}
+	result.Hosts = nil
+	filter, _ := redact.NewFilter()
+	records, err := FromRuntimeResult(context.Background(), result, metadata, filter)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, record := range records {
+		if !strings.Contains(record.IndependenceGroup, "prometheus.runtime.container.memory.v1") {
+			continue
+		}
+		var summary runtimeValueSummary
+		if err := json.Unmarshal(record.ValueSummary, &summary); err != nil {
+			t.Fatal(err)
+		}
+		if summary.OmittedRawCgroups != 0 || len(summary.Measurements) != capacity.MaxRawCgroups {
+			t.Fatalf("demo capacity omitted %d of %d candidate cgroups", summary.OmittedRawCgroups, capacity.MaxRawCgroups)
+		}
+		if err := Validate(record); err != nil || len(record.ValueSummary) > maxJSONBytes {
+			t.Fatalf("invalid demo memory capacity: bytes=%d error=%v", len(record.ValueSummary), err)
+		}
+		return
+	}
+	t.Fatal("container memory Evidence is missing")
 }
 
 func TestFromRuntimeBoundsRawCgroupsWithGeneratedSourceReferences(t *testing.T) {

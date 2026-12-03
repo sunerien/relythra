@@ -147,6 +147,23 @@ def runtime_memory_worker_series_count():
     assert runtime_series_count_within_limit(int(count), 100), (
         f"cAdvisor exposes {int(count)} Runtime memory series, exceeding the Worker short-window query limit of 100"
     )
+    # This disposable demo requires every raw memory candidate to survive
+    # serialization. The Go Evidence regression proves this shared conservative
+    # envelope, including full source URLs, rather than assuming query capacity.
+    fixture_dir = os.path.join(os.path.dirname(__file__), "..", "test", "fixtures")
+    with open(os.path.join(fixture_dir, "runtime-demo-memory-capacity.json"), encoding="utf-8") as source:
+        capacity = json.load(source)
+    with open(os.path.join(fixture_dir, "runtime-source-references.json"), encoding="utf-8") as source:
+        references = json.load(source)
+    memory_reference = next(item["source_reference"] for item in references
+                            if item["template_id"] == "prometheus.runtime.container.memory.v1")
+    assert len(memory_reference.encode("utf-8")) <= capacity["max_source_reference_bytes"], (
+        "Runtime memory source reference exceeds the serializer-verified demo envelope"
+    )
+    assert runtime_series_count_within_limit(int(count), capacity["max_raw_cgroups"]), (
+        f"cAdvisor exposes {int(count)} Runtime memory series, exceeding the serialized Evidence capacity "
+        f"of {capacity['max_raw_cgroups']} raw cgroups for the demo growth assertion"
+    )
     return int(count)
 
 
@@ -197,10 +214,11 @@ def runtime_memory_baseline(path):
         )
 
     eventually(history_ready, timeout=420, interval=6)
+    series_count = runtime_memory_worker_series_count()
     with open(path, "w", encoding="utf-8") as target:
         json.dump(runtime_memory_snapshot(), target, allow_nan=False)
     os.chmod(path, 0o600)
-    print(f"Runtime memory baseline captured after {series_count} cAdvisor series fit the Worker cap and history covered two query steps")
+    print(f"Runtime memory baseline captured after {series_count} cAdvisor series fit the serialized Evidence capacity and history covered two query steps")
 
 
 def assert_runtime_memory_growth(path):
@@ -679,6 +697,8 @@ if __name__ == "__main__":
         healthy()
     elif mode == "runtime-memory-baseline":
         runtime_memory_baseline(sys.argv[2])
+    elif mode == "runtime-memory-capacity":
+        runtime_memory_worker_series_count()
     elif mode == "runtime-memory-growth":
         assert_runtime_memory_growth(sys.argv[2])
     elif mode == "dependency-down":

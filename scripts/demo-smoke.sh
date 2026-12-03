@@ -103,6 +103,8 @@ stage="age Runtime growth within the Worker collection lookback before triggerin
 sleep 90
 stage="refresh Inventory stock request logs after Runtime waits"
 python3 scripts/demo-assert.py healthy
+stage="recheck Runtime memory serialized capacity before triggering the alert"
+python3 scripts/demo-assert.py runtime-memory-capacity
 stage="Grafana HMAC webhook delivery assertions"
 webhook_started_at="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 "${COMPOSE[@]}" stop inventory

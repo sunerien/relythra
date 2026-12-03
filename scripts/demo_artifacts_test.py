@@ -30,6 +30,27 @@ from demo_assertions import (
 ROOT = Path(__file__).resolve().parent.parent
 
 
+class RuntimeMemoryCapacityTests(unittest.TestCase):
+    def test_preflight_rejects_series_that_fit_query_but_exceed_evidence_capacity(self):
+        spec = importlib.util.spec_from_file_location("demo_capacity_assert", ROOT / "scripts/demo-assert.py")
+        smoke = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(smoke)
+        payload = {"status": "success", "data": {"result": [{"value": [1, "100"]}]}}
+        with patch.object(smoke, "http", return_value=(200, json.dumps(payload).encode())):
+            with self.assertRaisesRegex(AssertionError, "serialized Evidence capacity"):
+                smoke.runtime_memory_worker_series_count()
+
+    def test_preflight_accepts_shared_serializer_verified_capacity(self):
+        spec = importlib.util.spec_from_file_location("demo_capacity_assert", ROOT / "scripts/demo-assert.py")
+        smoke = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(smoke)
+        with open(ROOT / "test/fixtures/runtime-demo-memory-capacity.json", encoding="utf-8") as source:
+            capacity = json.load(source)["max_raw_cgroups"]
+        payload = {"status": "success", "data": {"result": [{"value": [1, str(capacity)]}]}}
+        with patch.object(smoke, "http", return_value=(200, json.dumps(payload).encode())):
+            self.assertEqual(smoke.runtime_memory_worker_series_count(), capacity)
+
+
 class FakeResponse:
     status = 200
 

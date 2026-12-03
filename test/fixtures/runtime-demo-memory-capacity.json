@@ -1,0 +1,4 @@
+{
+  "max_raw_cgroups": 64,
+  "max_source_reference_bytes": 400
+}
