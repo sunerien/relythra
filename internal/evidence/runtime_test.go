@@ -97,6 +97,72 @@ var expectedRuntimeTemplates = []string{
 	"prometheus.runtime.container.cpu.v1", "prometheus.runtime.container.memory.v1", "prometheus.runtime.container.oom_events.v1", "prometheus.runtime.container.start_time.v1", "loki.container.restarts.v1",
 }
 
+func TestFromRuntimeBoundsMappedPeerMetadataAtCollectorEntityLimit(t *testing.T) {
+	result, metadata := runtimeObservation()
+	result.Events = nil
+	result.Gaps = nil
+	result.Partial = false
+	result.MappingVersion = 1
+	result.Containers = make([]runtimeconnector.Container, runtimeconnector.MaxSeries)
+	peerIDs := make([]string, len(result.Containers))
+	for index := range peerIDs {
+		peerIDs[index] = fmt.Sprintf("%064x", index+1)
+	}
+	for index := range result.Containers {
+		samples := make([]prometheus.Sample, 61)
+		for sampleIndex := range samples {
+			samples[sampleIndex] = prometheus.Sample{
+				Timestamp: result.Start.Add(time.Duration(sampleIndex) * 5 * time.Second),
+				Value:     float64(64*1024*1024 + sampleIndex*1024*1024),
+			}
+		}
+		peers := make([]string, 0, len(peerIDs)-1)
+		for peerIndex, peerID := range peerIDs {
+			if peerIndex != index {
+				peers = append(peers, peerID)
+			}
+		}
+		result.Containers[index] = runtimeconnector.Container{
+			ID: peerIDs[index], InstanceID: fmt.Sprintf("instance-%02d", index), HostID: result.HostID,
+			Service: result.Service, MappingStatus: "explicit_mapping", MappingVersion: result.MappingVersion,
+			State: "observed", CPU: runtimeconnector.Measurement{Empty: true},
+			Memory:    runtimeconnector.Measurement{Samples: samples, SourceReference: "https://prometheus.example.test/api/v1/query_range"},
+			OOMEvents: runtimeconnector.Measurement{Empty: true}, StartEvidence: runtimeconnector.Measurement{Empty: true},
+			PeerContainerIDs: peers,
+		}
+	}
+	filter, _ := redact.NewFilter()
+	records, err := FromRuntimeResult(context.Background(), result, metadata, filter)
+	if err != nil {
+		t.Fatalf("FromRuntimeResult: %v", err)
+	}
+	for _, record := range records {
+		if err := Validate(record); err != nil {
+			t.Fatalf("Validate %s: %v", record.IndependenceGroup, err)
+		}
+		if len(record.ValueSummary) > maxJSONBytes {
+			t.Fatalf("Evidence payload is %d bytes, exceeds %d", len(record.ValueSummary), maxJSONBytes)
+		}
+		if !strings.Contains(record.IndependenceGroup, "prometheus.runtime.container.memory.v1") {
+			continue
+		}
+		var summary runtimeValueSummary
+		if err := json.Unmarshal(record.ValueSummary, &summary); err != nil {
+			t.Fatal(err)
+		}
+		if len(summary.Measurements) != runtimeconnector.MaxSeries {
+			t.Fatalf("mapped measurements = %d, want %d", len(summary.Measurements), runtimeconnector.MaxSeries)
+		}
+		for _, observation := range summary.Measurements {
+			if len(observation.PeerContainerIDs) != runtimeconnector.MaxSeries-1 {
+				t.Fatalf("container %s has %d peers, want %d", observation.EntityID, len(observation.PeerContainerIDs), runtimeconnector.MaxSeries-1)
+			}
+		}
+		return
+	}
+	t.Fatal("mapped container memory Evidence is missing")
+}
+
 func TestFromRuntimeBoundsExpandedContainerSamplesToEvidenceBudget(t *testing.T) {
 	result, metadata := runtimeObservation()
 	result.Events = nil

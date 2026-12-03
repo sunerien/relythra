@@ -23,7 +23,10 @@ import (
 const (
 	DefaultMaxSeries = 10
 	DefaultMaxPoints = 240
-	MaxSeries        = 100
+	// Peer links are serialized per entity in Runtime Evidence. Keep the
+	// collector cap low enough that a fully connected mapped peer group fits
+	// the Evidence JSON budget even when sample histories need compaction.
+	MaxSeries        = 24
 	MaxPoints        = 1000
 	MaxQueryWindow   = 2 * time.Hour
 	maxIdentityBytes = 4096

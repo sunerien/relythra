@@ -144,8 +144,8 @@ def runtime_memory_worker_series_count():
     except (TypeError, ValueError):
         count = float("nan")
     assert math.isfinite(count) and count.is_integer(), "Runtime memory series count is not a finite integer"
-    assert runtime_series_count_within_limit(int(count), 100), (
-        f"cAdvisor exposes {int(count)} Runtime memory series, exceeding the Worker short-window limit of 100"
+    assert runtime_series_count_within_limit(int(count), 24), (
+        f"cAdvisor exposes {int(count)} Runtime memory series, exceeding the Worker Evidence-safe entity limit of 24"
     )
     return int(count)
 
