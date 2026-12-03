@@ -24,3 +24,16 @@
 ## 风险与回滚
 
 风险为 `standard`：Worker 的 Runtime 查询预算分配调整为按时间窗使用统一固定总点数上限；查询仍为固定、只读模板，最长窗口不增大 20,000 点预算。单个 PR revert 可恢复旧的每模板预算。演示断言和文档随之回滚。
+
+
+## PR #126 序列化容量评审修正
+
+评审指出，100 个 raw cgroup 即使每个只有两个样本，重复携带真实 Prometheus query-range URL 后仍可能超过单条 Evidence 的 64 KiB 预算，使整批持久化返回 `evidence_persist_failed`。
+
+- 在 `internal/evidence/runtime_test.go` 复现 100 个 raw cgroup、完整来源 URL、两个端点样本导致的规范化失败，并验证 OOM 窗口与显式 mapped peer 混合时的行为。
+- `test/fixtures/runtime-source-references.json` 固定演示网关的 memory/OOM 来源 URL。`internal/connector/prometheus/client_test.go` 通过真实 Connector 和受控 HTTP transport 核验夹具与实际生成的 URL 一致。
+- 在 `internal/evidence/runtime.go` 沿用样本与 OOM 窗口压缩。压缩到下限后仍超预算时，按规范排序从末尾省略 raw cgroup 测量及其派生 OOM 窗口，每次按 JSON 实际大小重新核算。保留显式映射 peer 关系，并记录 `omitted_raw_cgroups`、`runtime_raw_cgroups_truncated`、`runtime_evidence_payload_truncated` 和 `PARTIAL`。
+- 来源可用标记在预算计算前赋值，各模板使用独立缺口列表。回归断言保留测量的完整来源和首末样本、OOM 最新窗口、原始结果无修改及输入乱序后的哈希稳定性。
+- 验证使用专项 Go 回归、`make check`、Gitleaks、`git diff --check` 和最终 HEAD 的三项远程必需 CI。单独 revert 本次评审修正提交可恢复先前容量处理。
+
+实现选择以保留现有逐测量来源契约为依据，在超限记录中明确呈现实体省略。省略仅影响对应模板的容量受限结果，完整查询仍可通过 `RawReference` 核验。

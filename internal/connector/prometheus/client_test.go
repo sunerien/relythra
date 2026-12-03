@@ -2,11 +2,13 @@ package prometheus
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -433,5 +435,54 @@ func TestQueryUsesAlreadyResolvedSecretWithoutResolvingReferenceAgain(t *testing
 		Endpoint: server.URL, SecretReference: &reference, ResolvedSecret: &secret,
 	}, validQuery("prometheus.service.latency.v1")); err != nil {
 		t.Fatalf("Query: %v", err)
+	}
+}
+
+// These URLs are also used by the Evidence size regressions. Build them through
+// the real Connector so a shortened or stale fixture cannot hide payload growth.
+func TestRuntimeSourceReferencesMatchEvidenceBudgetFixtures(t *testing.T) {
+	data, err := os.ReadFile("../../../test/fixtures/runtime-source-references.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var fixtures []struct {
+		TemplateID      string    `json:"template_id"`
+		Endpoint        string    `json:"endpoint"`
+		Service         string    `json:"service"`
+		Environment     string    `json:"environment"`
+		Start           time.Time `json:"start"`
+		End             time.Time `json:"end"`
+		Step            string    `json:"step"`
+		SourceReference string    `json:"source_reference"`
+	}
+	if err := json.Unmarshal(data, &fixtures); err != nil {
+		t.Fatal(err)
+	}
+	if len(fixtures) != 2 {
+		t.Fatalf("source URL fixtures = %d, want memory and OOM", len(fixtures))
+	}
+	for _, fixture := range fixtures {
+		t.Run(fixture.TemplateID, func(t *testing.T) {
+			connector := &Connector{
+				policy: allowTestTargetPolicy{}, resolver: resolverFunc(nil),
+				client: &http.Client{Transport: roundTripFunc(func(request *http.Request) (*http.Response, error) {
+					if request.URL.String() != fixture.SourceReference {
+						t.Errorf("generated URL = %q, want fixture %q", request.URL.String(), fixture.SourceReference)
+					}
+					return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(prometheusResponse)), Header: make(http.Header)}, nil
+				})},
+			}
+			query := validQuery(fixture.TemplateID)
+			query.Service, query.Environment = fixture.Service, fixture.Environment
+			query.Start, query.End = fixture.Start, fixture.End
+			query.Step, err = time.ParseDuration(fixture.Step)
+			if err != nil {
+				t.Fatal(err)
+			}
+			result, err := connector.Query(context.Background(), Target{Endpoint: fixture.Endpoint}, query)
+			if err != nil || result.SourceReference != fixture.SourceReference {
+				t.Fatalf("Query reference = %q, error %v", result.SourceReference, err)
+			}
+		})
 	}
 }

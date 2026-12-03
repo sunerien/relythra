@@ -53,7 +53,10 @@ type runtimeMeasurementObservation struct {
 	Measurement      runtimeconnector.Measurement `json:"measurement"`
 }
 
-const runtimeEvidencePayloadTruncatedGap = "runtime_evidence_payload_truncated"
+const (
+	runtimeEvidencePayloadTruncatedGap = "runtime_evidence_payload_truncated"
+	runtimeRawCgroupsTruncatedGap      = "runtime_raw_cgroups_truncated"
+)
 
 type runtimeValueSummary struct {
 	OOMWindowObservations    []runtimeconnector.OOMWindowObservation `json:"oom_window_observations,omitempty"`
@@ -62,6 +65,7 @@ type runtimeValueSummary struct {
 	Gaps                     []string                                `json:"gaps"`
 	Partial                  bool                                    `json:"partial"`
 	SourceReferenceAvailable bool                                    `json:"source_reference_available"`
+	OmittedRawCgroups        int                                     `json:"omitted_raw_cgroups,omitempty"`
 }
 
 // FromRuntimeResult emits one record for each of the collector's seven metric
@@ -221,7 +225,7 @@ func FromRuntimeResult(ctx context.Context, result runtimeconnector.Result, meta
 			records = append(records, record)
 			continue
 		}
-		summary := runtimeValueSummary{Measurements: buckets[i], Events: []runtimeconnector.Event{}, Gaps: gaps, Partial: result.Partial}
+		summary := runtimeValueSummary{Measurements: buckets[i], Events: []runtimeconnector.Event{}, Gaps: append([]string{}, gaps...), Partial: result.Partial}
 		if template == "prometheus.runtime.container.oom_events.v1" {
 			summary.OOMWindowObservations = oomWindows
 		}
@@ -273,6 +277,7 @@ func FromRuntimeResult(ctx context.Context, result runtimeconnector.Result, meta
 		if err := sortRuntimeObservations(summary.Events); err != nil {
 			return nil, err
 		}
+		summary.SourceReferenceAvailable = reference != ""
 		truncated, err := boundRuntimeValueSummary(&summary)
 		if err != nil {
 			return nil, err
@@ -285,7 +290,6 @@ func FromRuntimeResult(ctx context.Context, result runtimeconnector.Result, meta
 		case !hasData:
 			completeness = CompletenessMissing
 		}
-		summary.SourceReferenceAvailable = reference != ""
 		parameters, err := json.Marshal(runtimeQueryParameters{Runtime: result.Runtime, Service: result.Service, Environment: result.Environment,
 			HostID: result.HostID, MappingVersion: result.MappingVersion, TemplateID: template, TemplateVersion: 1, UnderlyingSource: origin, TimeBasis: basis})
 		if err != nil {
@@ -350,6 +354,9 @@ func boundRuntimeValueSummary(summary *runtimeValueSummary) (bool, error) {
 			reduced = true
 		}
 		if !reduced {
+			reduced = omitRuntimeRawCgroup(summary)
+		}
+		if !reduced {
 			return false, ErrInvalidInput
 		}
 		encoded, err = json.Marshal(summary)
@@ -358,6 +365,33 @@ func boundRuntimeValueSummary(summary *runtimeValueSummary) (bool, error) {
 		}
 	}
 	return truncated, nil
+}
+
+// Only raw cgroups may be omitted here. Explicitly mapped peers retain their
+// validated complete relationships. Observations are already in canonical order,
+// so omitting the last raw cgroup gives deterministic replay and content hashes.
+func omitRuntimeRawCgroup(summary *runtimeValueSummary) bool {
+	for index := len(summary.Measurements) - 1; index >= 0; index-- {
+		observation := summary.Measurements[index]
+		if observation.EntityType != "CONTAINER" || observation.MappingStatus != "raw_cgroup_only" {
+			continue
+		}
+		summary.Measurements = append(summary.Measurements[:index], summary.Measurements[index+1:]...)
+		windows := summary.OOMWindowObservations[:0]
+		for _, window := range summary.OOMWindowObservations {
+			if window.ContainerID != observation.EntityID {
+				windows = append(windows, window)
+			}
+		}
+		summary.OOMWindowObservations = windows
+		if summary.OmittedRawCgroups == 0 {
+			summary.Gaps = append(summary.Gaps, runtimeRawCgroupsTruncatedGap)
+			sort.Strings(summary.Gaps)
+		}
+		summary.OmittedRawCgroups++
+		return true
+	}
+	return false
 }
 
 func thinRuntimeOOMWindows(windows []runtimeconnector.OOMWindowObservation) ([]runtimeconnector.OOMWindowObservation, bool) {
