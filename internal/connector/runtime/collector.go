@@ -23,13 +23,12 @@ import (
 const (
 	DefaultMaxSeries = 10
 	DefaultMaxPoints = 240
-	// Peer links are serialized per entity in Runtime Evidence. Keep the
-	// collector cap low enough that a fully connected mapped peer group fits
-	// the Evidence JSON budget even when sample histories need compaction.
-	MaxSeries        = 24
-	MaxPoints        = 1000
-	MaxQueryWindow   = 2 * time.Hour
-	maxIdentityBytes = 4096
+	MaxSeries        = 100
+	// MaxMappedPeerEntities bounds the complete graph serialized for mapped peers.
+	MaxMappedPeerEntities = 16
+	MaxPoints             = 1000
+	MaxQueryWindow        = 2 * time.Hour
+	maxIdentityBytes      = 4096
 )
 
 var (
@@ -650,6 +649,14 @@ func collectContainers(request Request, results map[string]prometheus.Result, re
 		ordered = append(ordered, *container)
 	}
 	sort.Slice(ordered, func(left, right int) bool { return ordered[left].ID < ordered[right].ID })
+	ordered, mappedEntitiesDropped := boundMappedPeerGroups(ordered, MaxMappedPeerEntities)
+	if mappedEntitiesDropped {
+		result.Gaps = append(result.Gaps, "runtime_entities_truncated")
+		result.Partial = true
+		if prunePeerContainerIDs(ordered) {
+			result.Gaps = append(result.Gaps, "runtime_peer_links_truncated")
+		}
+	}
 	return ordered
 }
 
@@ -659,6 +666,43 @@ func mappedMissingMeasurement(results map[string]prometheus.Result, templateID s
 		return makeMeasurement(nil, result.SourceReference, result.Partial, request)
 	}
 	return emptyMeasurement()
+}
+
+func boundMappedPeerGroups(containers []Container, maxEntities int) ([]Container, bool) {
+	type groupKey struct {
+		hostID         string
+		service        string
+		mappingVersion int
+	}
+	groups := make(map[groupKey][]int)
+	for index, container := range containers {
+		if container.MappingStatus != "explicit_mapping" || container.Service == "" || container.MappingVersion < 1 {
+			continue
+		}
+		key := groupKey{hostID: container.HostID, service: container.Service, mappingVersion: container.MappingVersion}
+		groups[key] = append(groups[key], index)
+	}
+	drop := make([]bool, len(containers))
+	dropped := false
+	for _, indexes := range groups {
+		if len(indexes) <= maxEntities {
+			continue
+		}
+		for _, index := range indexes[maxEntities:] {
+			drop[index] = true
+			dropped = true
+		}
+	}
+	if !dropped {
+		return containers, false
+	}
+	bounded := make([]Container, 0, len(containers))
+	for index, container := range containers {
+		if !drop[index] {
+			bounded = append(bounded, container)
+		}
+	}
+	return bounded, true
 }
 
 func linkMappedContainerPeers(containers map[string]*Container) {

@@ -37,7 +37,7 @@ func TestBoundedQueryLimitsExpandSeriesWithinPointBudget(t *testing.T) {
 		t.Fatalf("long window limits = %d series x %d points", longSeries, longPoints)
 	}
 	if longSeries > MaxSeries {
-		t.Fatalf("long window admits %d entities, exceeding peer metadata cap %d", longSeries, MaxSeries)
+		t.Fatalf("long window admits %d entities, exceeding query series cap %d", longSeries, MaxSeries)
 	}
 	if _, _, err := BoundedQueryLimits(MaxQueryWindow+time.Minute, time.Minute); err == nil {
 		t.Fatal("query window above the runtime maximum was accepted")
@@ -262,8 +262,8 @@ func TestQueryBoundsLargeMappedPeerGroupsBeforeEvidencePersistence(t *testing.T)
 	}
 	request := validRequest(nil)
 	request.MappingVersion = 7
-	request.MaxSeries = MaxSeries
-	request.MaxPoints = 100
+	request.MaxSeries = datasource.MaxQueryTotalPoints / (len(runtimeMetricTemplates) * 61)
+	request.MaxPoints = 61
 	request.ContainerMappings = make([]datasource.RuntimeContainerMapping, 100)
 	for index := range request.ContainerMappings {
 		request.ContainerMappings[index] = datasource.RuntimeContainerMapping{
@@ -274,7 +274,7 @@ func TestQueryBoundsLargeMappedPeerGroupsBeforeEvidencePersistence(t *testing.T)
 	if err != nil {
 		t.Fatalf("Query: %v", err)
 	}
-	if len(result.Containers) != MaxSeries || !result.Partial ||
+	if len(result.Containers) != MaxMappedPeerEntities || !result.Partial ||
 		!containsGap(result.Gaps, "runtime_entities_truncated") || !containsGap(result.Gaps, "runtime_peer_links_truncated") {
 		t.Fatalf("large mapping set was not bounded and marked partial: containers=%d gaps=%v", len(result.Containers), result.Gaps)
 	}
@@ -283,8 +283,8 @@ func TestQueryBoundsLargeMappedPeerGroupsBeforeEvidencePersistence(t *testing.T)
 		returned[container.ID] = struct{}{}
 	}
 	for _, container := range result.Containers {
-		if len(container.PeerContainerIDs) != MaxSeries-1 {
-			t.Fatalf("container %s has %d peers, want %d", container.ID, len(container.PeerContainerIDs), MaxSeries-1)
+		if len(container.PeerContainerIDs) != MaxMappedPeerEntities-1 {
+			t.Fatalf("container %s has %d peers, want %d", container.ID, len(container.PeerContainerIDs), MaxMappedPeerEntities-1)
 		}
 		for _, peerID := range container.PeerContainerIDs {
 			if _, exists := returned[peerID]; !exists || peerID == container.ID {

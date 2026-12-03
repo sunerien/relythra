@@ -103,7 +103,7 @@ func TestFromRuntimeBoundsMappedPeerMetadataAtCollectorEntityLimit(t *testing.T)
 	result.Gaps = nil
 	result.Partial = false
 	result.MappingVersion = 1
-	result.Containers = make([]runtimeconnector.Container, runtimeconnector.MaxSeries)
+	result.Containers = make([]runtimeconnector.Container, runtimeconnector.MaxMappedPeerEntities)
 	peerIDs := make([]string, len(result.Containers))
 	for index := range peerIDs {
 		peerIDs[index] = fmt.Sprintf("%064x", index+1)
@@ -150,12 +150,12 @@ func TestFromRuntimeBoundsMappedPeerMetadataAtCollectorEntityLimit(t *testing.T)
 		if err := json.Unmarshal(record.ValueSummary, &summary); err != nil {
 			t.Fatal(err)
 		}
-		if len(summary.Measurements) != runtimeconnector.MaxSeries {
-			t.Fatalf("mapped measurements = %d, want %d", len(summary.Measurements), runtimeconnector.MaxSeries)
+		if len(summary.Measurements) != runtimeconnector.MaxMappedPeerEntities {
+			t.Fatalf("mapped measurements = %d, want %d", len(summary.Measurements), runtimeconnector.MaxMappedPeerEntities)
 		}
 		for _, observation := range summary.Measurements {
-			if len(observation.PeerContainerIDs) != runtimeconnector.MaxSeries-1 {
-				t.Fatalf("container %s has %d peers, want %d", observation.EntityID, len(observation.PeerContainerIDs), runtimeconnector.MaxSeries-1)
+			if len(observation.PeerContainerIDs) != runtimeconnector.MaxMappedPeerEntities-1 {
+				t.Fatalf("container %s has %d peers, want %d", observation.EntityID, len(observation.PeerContainerIDs), runtimeconnector.MaxMappedPeerEntities-1)
 			}
 		}
 		return

@@ -55,7 +55,7 @@ func TestFromRuntimeBoundsOOMWindowsAcrossMappedEntities(t *testing.T) {
 	result.MappingVersion = 1
 	result.End = result.Start.Add(20 * time.Minute)
 	meta.CollectedAt = result.End.Add(time.Minute)
-	result.Containers = make([]runtimeconnector.Container, runtimeconnector.MaxSeries)
+	result.Containers = make([]runtimeconnector.Container, runtimeconnector.MaxMappedPeerEntities)
 	containerIDs := make([]string, len(result.Containers))
 	for index := range containerIDs {
 		containerIDs[index] = fmt.Sprintf("%064x", index+1)
