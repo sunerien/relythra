@@ -53,6 +53,8 @@ type runtimeMeasurementObservation struct {
 	Measurement      runtimeconnector.Measurement `json:"measurement"`
 }
 
+const runtimeEvidencePayloadTruncatedGap = "runtime_evidence_payload_truncated"
+
 type runtimeValueSummary struct {
 	OOMWindowObservations    []runtimeconnector.OOMWindowObservation `json:"oom_window_observations,omitempty"`
 	Measurements             []runtimeMeasurementObservation         `json:"measurements"`
@@ -271,6 +273,11 @@ func FromRuntimeResult(ctx context.Context, result runtimeconnector.Result, meta
 		if err := sortRuntimeObservations(summary.Events); err != nil {
 			return nil, err
 		}
+		truncated, err := boundRuntimeValueSummary(&summary)
+		if err != nil {
+			return nil, err
+		}
+		partial = partial || truncated
 		completeness := CompletenessComplete
 		switch {
 		case partial || (hasData && hasEmpty):
@@ -303,6 +310,50 @@ func FromRuntimeResult(ctx context.Context, result runtimeconnector.Result, meta
 		records = append(records, record)
 	}
 	return records, nil
+}
+
+func boundRuntimeValueSummary(summary *runtimeValueSummary) (bool, error) {
+	encoded, err := json.Marshal(summary)
+	if err != nil {
+		return false, ErrInvalidInput
+	}
+	if len(encoded) <= maxJSONBytes {
+		return false, nil
+	}
+
+	truncated := false
+	for len(encoded) > maxJSONBytes {
+		if !truncated {
+			truncated = true
+			summary.Partial = true
+			summary.Gaps = append(summary.Gaps, runtimeEvidencePayloadTruncatedGap)
+			sort.Strings(summary.Gaps)
+		}
+		reduced := false
+		for index := range summary.Measurements {
+			measurement := &summary.Measurements[index].Measurement
+			if len(measurement.Samples) <= 2 {
+				continue
+			}
+			samples := measurement.Samples
+			bounded := make([]prometheus.Sample, max(2, (len(samples)+1)/2))
+			for sampleIndex := range bounded {
+				sourceIndex := sampleIndex * (len(samples) - 1) / (len(bounded) - 1)
+				bounded[sampleIndex] = samples[sourceIndex]
+			}
+			measurement.Samples = bounded
+			measurement.Partial = true
+			reduced = true
+		}
+		if !reduced {
+			return false, ErrInvalidInput
+		}
+		encoded, err = json.Marshal(summary)
+		if err != nil {
+			return false, ErrInvalidInput
+		}
+	}
+	return truncated, nil
 }
 
 func runtimeMeasurementsHaveData(measurements []runtimeMeasurementObservation) bool {

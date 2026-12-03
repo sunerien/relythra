@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"math"
 	"reflect"
 	"strings"
@@ -94,6 +95,66 @@ func TestFromRuntimeResultAcceptsMixedObservedAndMissingMappedContainers(t *test
 var expectedRuntimeTemplates = []string{
 	"prometheus.runtime.host.cpu.v1", "prometheus.runtime.host.memory_available.v1", "prometheus.runtime.host.load.v1",
 	"prometheus.runtime.container.cpu.v1", "prometheus.runtime.container.memory.v1", "prometheus.runtime.container.oom_events.v1", "prometheus.runtime.container.start_time.v1", "loki.container.restarts.v1",
+}
+
+func TestFromRuntimeBoundsExpandedContainerSamplesToEvidenceBudget(t *testing.T) {
+	result, metadata := runtimeObservation()
+	result.Events = nil
+	result.Gaps = nil
+	result.Partial = false
+	result.Containers = make([]runtimeconnector.Container, 46)
+	for index := range result.Containers {
+		samples := make([]prometheus.Sample, 61)
+		for sampleIndex := range samples {
+			samples[sampleIndex] = prometheus.Sample{
+				Timestamp: result.Start.Add(time.Duration(sampleIndex) * 5 * time.Second),
+				Value:     float64(64*1024*1024 + sampleIndex*1024*1024),
+			}
+		}
+		result.Containers[index] = runtimeconnector.Container{
+			ID: fmt.Sprintf("raw-cgroup-%02d", index), InstanceID: fmt.Sprintf("opaque-instance-%02d", index),
+			HostID: result.HostID, MappingStatus: "raw_cgroup_only", State: "observed",
+			CPU:       runtimeconnector.Measurement{Empty: true},
+			Memory:    runtimeconnector.Measurement{Samples: samples, SourceReference: "https://prometheus.example.test/api/v1/query_range"},
+			OOMEvents: runtimeconnector.Measurement{Empty: true}, StartEvidence: runtimeconnector.Measurement{Empty: true},
+			PeerContainerIDs: []string{},
+		}
+	}
+	filter, _ := redact.NewFilter()
+	records, err := FromRuntimeResult(context.Background(), result, metadata, filter)
+	if err != nil {
+		t.Fatalf("FromRuntimeResult: %v", err)
+	}
+	for _, record := range records {
+		if err := Validate(record); err != nil {
+			t.Fatalf("Validate %s: %v", record.IndependenceGroup, err)
+		}
+		if len(record.ValueSummary) > maxJSONBytes {
+			t.Fatalf("Evidence payload is %d bytes, exceeds %d", len(record.ValueSummary), maxJSONBytes)
+		}
+		if !strings.Contains(string(record.ValueSummary), "runtime_evidence_payload_truncated") {
+			continue
+		}
+		if record.Completeness != CompletenessPartial {
+			t.Fatalf("truncated Evidence completeness = %s, want PARTIAL", record.Completeness)
+		}
+		var summary runtimeValueSummary
+		if err := json.Unmarshal(record.ValueSummary, &summary); err != nil {
+			t.Fatal(err)
+		}
+		if !summary.Partial || len(summary.Gaps) == 0 {
+			t.Fatalf("truncated summary lacks partial marker: %+v", summary)
+		}
+		if len(summary.Measurements) != 46 || len(summary.Measurements[0].Measurement.Samples) < 2 {
+			t.Fatalf("truncation lost entities or endpoints: %d measurements, first samples=%d", len(summary.Measurements), len(summary.Measurements[0].Measurement.Samples))
+		}
+		samples := summary.Measurements[0].Measurement.Samples
+		if samples[0].Value != 64*1024*1024 || samples[len(samples)-1].Value != 124*1024*1024 {
+			t.Fatalf("truncation did not preserve first and last samples: first=%v last=%v", samples[0].Value, samples[len(samples)-1].Value)
+		}
+		return
+	}
+	t.Fatal("expanded container memory evidence was not marked as truncated")
 }
 
 func TestFromRuntimePreservesPrimaryObservations(t *testing.T) {
