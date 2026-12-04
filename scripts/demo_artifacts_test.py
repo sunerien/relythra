@@ -50,6 +50,39 @@ class RuntimeMemoryCapacityTests(unittest.TestCase):
         with patch.object(smoke, "http", return_value=(200, json.dumps(payload).encode())):
             self.assertEqual(smoke.runtime_memory_worker_series_count(), capacity)
 
+    def test_baseline_waits_for_retained_series_to_fit_capacity(self):
+        spec = importlib.util.spec_from_file_location("demo_capacity_assert", ROOT / "scripts/demo-assert.py")
+        smoke = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(smoke)
+        def count_response(count):
+            payload = {"status": "success", "data": {"result": [{"value": [1, str(count)]}]}}
+            return 200, json.dumps(payload).encode()
+        history = {"/raw/cgroup/current": [(100.0, 64), (220.0, 64), (340.0, 64)]}
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "baseline.json"
+            with patch.object(smoke, "http", side_effect=[count_response(78), count_response(61), count_response(61)]), \
+                 patch.object(smoke, "runtime_memory_history_snapshot", return_value=history), \
+                 patch.object(smoke, "runtime_memory_snapshot", return_value={"/raw/cgroup/current": 64}), \
+                 patch.object(smoke.time, "monotonic", side_effect=[0, 0, 6]), \
+                 patch.object(smoke.time, "sleep") as sleep:
+                smoke.runtime_memory_baseline(str(path))
+            self.assertEqual(json.loads(path.read_text()), {"/raw/cgroup/current": 64})
+            sleep.assert_called_once_with(6)
+
+    def test_baseline_fails_if_series_never_fit_capacity(self):
+        spec = importlib.util.spec_from_file_location("demo_capacity_assert", ROOT / "scripts/demo-assert.py")
+        smoke = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(smoke)
+        payload = {"status": "success", "data": {"result": [{"value": [1, "78"]}]}}
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "baseline.json"
+            with patch.object(smoke, "http", return_value=(200, json.dumps(payload).encode())), \
+                 patch.object(smoke.time, "monotonic", side_effect=[0, 0, 421]), \
+                 patch.object(smoke.time, "sleep"):
+                with self.assertRaisesRegex(AssertionError, "Timed out.*serialized Evidence capacity"):
+                    smoke.runtime_memory_baseline(str(path))
+            self.assertFalse(path.exists())
+
 
 class FakeResponse:
     status = 200

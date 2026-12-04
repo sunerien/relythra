@@ -201,9 +201,10 @@ def runtime_memory_history_snapshot():
 
 
 def runtime_memory_baseline(path):
-    series_count = runtime_memory_worker_series_count()
-
     def history_ready():
+        # Recreated cgroups can overlap retained samples after a volume restart.
+        # Capacity and history must both settle before capturing the baseline.
+        runtime_memory_worker_series_count()
         history = runtime_memory_history_snapshot()
         if runtime_memory_history_ready(history, 240):
             return
