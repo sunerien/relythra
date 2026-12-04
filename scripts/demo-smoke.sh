@@ -111,7 +111,7 @@ SELECT id, 'orders', 'Orders demo service' FROM projects WHERE slug = 'relythra-
 ON CONFLICT (project_id, slug) DO NOTHING;
 SQL
 if [ "${RELYTHRA_DEMO_SMOKE_EXPECT_PERSISTED:-false}" = true ]; then
-  stage="verify prior Investigation and five source types survived volume restart"
+  stage="verify prior completed collection and five source types survived volume restart"
   persisted_investigation_id="$("${COMPOSE[@]}" exec -T postgres psql -U relythra -d relythra -At -v ON_ERROR_STOP=1 <<'SQL'
 SELECT i.id
 FROM investigations i
@@ -120,21 +120,23 @@ JOIN alerts a ON a.id = n.alert_id
 JOIN projects p ON p.id = a.project_id
 JOIN services s ON s.id = a.service_id
 JOIN evidence e ON e.investigation_id = i.id
+JOIN investigation_collection_jobs j ON j.investigation_id = i.id
 WHERE p.slug = 'relythra-demo'
   AND s.slug = 'inventory'
-  AND i.status IN ('COMPLETED', 'INSUFFICIENT_EVIDENCE')
-GROUP BY i.id
+  AND j.status = 'COMPLETED'
+  AND a.status = 'RESOLVED'
+GROUP BY i.id, j.updated_at
 HAVING COUNT(DISTINCT e.source_type) FILTER (WHERE e.source_type IN ('DEPLOYMENT', 'GITHUB', 'PROMETHEUS', 'LOKI', 'RUNTIME')) = 5
    AND COUNT(*) FILTER (WHERE e.source_type = 'RUNTIME') >= 8
-ORDER BY i.completed_at DESC
+ORDER BY j.updated_at DESC, i.id
 LIMIT 1;
 SQL
 )"
   if [ -z "$persisted_investigation_id" ]; then
-    printf 'Persisted-state check failed: no completed Inventory Investigation with deployment, GitHub, Prometheus, Loki, and at least eight Runtime Evidence records.\n' >&2
+    printf 'Persisted-state check failed: no Inventory Investigation with completed collection, resolved alert, deployment, GitHub, Prometheus, Loki, and at least eight Runtime Evidence records.\n' >&2
     exit 1
   fi
-  printf 'Persisted Investigation %s retains all five sources and at least eight Runtime Evidence records.\n' "$persisted_investigation_id"
+  printf 'Persisted Investigation %s retains completed collection, a resolved alert, all five sources and at least eight Runtime Evidence records.\n' "$persisted_investigation_id"
 fi
 stage="create isolated Inventory Prometheus mapping"
 project_id="$("${COMPOSE[@]}" exec -T postgres psql -U relythra -d relythra -Atc "SELECT id FROM projects WHERE slug='relythra-demo'")"
