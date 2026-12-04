@@ -123,3 +123,19 @@ smoke 失败时，脚本会在系统临时目录（`$TMPDIR`，未设置时为 `
 检查项包括真实 Grafana 告警经 HMAC Webhook 写入控制面、真实业务请求、慢 SQL 故障与恢复期间的 Prometheus/Loki 信号、6 个 targets、业务/宿主机/非根 cgroup/Worker 样本、两种服务日志与标签、Viewer 面板、只读拒写、数据库权限、演示数据库中断/恢复、重启保留数据。Webhook 检查覆盖 FIRING/RESOLVED delivery、同一 Investigation 的 Grafana Evidence 与公开读取链接。同一调查还必须包含 Worker 自动采集的 Prometheus latency、Loki 业务日志和 8 类 Runtime HOST Evidence；每条 Runtime Evidence 都检查固定模板、HOST 归属、PARTIAL/MISSING 状态、数据缺口、原始引用以及 Evidence 深链。Runtime 的 PARTIAL/MISSING 结果是该受限演示环境的预期：smoke 不会伪造服务级 cgroup 映射或 Docker 生命周期事实。慢 SQL 容器发布健康后，脚本初始化 Release 配置，再通过带管理 Token 的固定 API 登记 `SUCCEEDED` DeploymentEvent，使用实际发布开始/完成时间和构建源 Commit。Grafana 延迟告警必须自动将该事件纳入同一 Investigation；验收核对部署 Evidence 的事件 ID、服务归属、Release、Commit、版本、状态、起止时间及 Evidence 深链。当前慢 SQL 版本由同一构建通过环境配置启用；本地构建缺少 registry manifest digest 和外部部署记录链接，部署证据必须保留 `UNVERIFIED`/`PARTIAL`。Release 是目录配置夹具，部署事件、候选关联和 Evidence 均经系统正常入口生成。同一慢 SQL Investigation 还必须包含固定 `prometheus.database.query_latency.v1` 的 `SELECT` 延迟样本与 `loki.service.slow_queries.v1` 的真实慢查询日志，并验证它们位于发布后的重叠观测窗。`/diagnosis` 必须返回该服务的 `slow-query-latency-correlation.v1` 候选，引用这两条 Evidence；脚本回读每条引用核对归属、内容与原始查询链接。来源有部分采集时要求 `LOW` 并保留完整度缺口，两条来源都完整时要求 `MEDIUM`。这项验证证明数据库性能候选及其证据关联，以及模拟 GitHub 来源中与部署 Commit 绑定的 Commit、关联 PR、Diff 和依赖文件 Evidence；它不证明代码变更与故障之间存在因果关系，也不代表公网 GitHub 当前可用。`make demo-smoke-repeat` 覆盖三次完整运行及已有卷上的 Investigation/Evidence 持久性验收。已有卷检查要求同一 Inventory Investigation 的采集任务为 `COMPLETED`、关联告警为 `RESOLVED`，并保留 Deployment、GitHub、Prometheus、Loki、Runtime 五类证据及至少八条 Runtime Evidence。当前 Worker 完成采集任务，Investigation 的终态转换尚未接入该演示流程。复跑时容器重建会与保留的 cgroup 历史样本短暂重叠，内存基线在原有 420 秒期限内共同等待序列容量及查询历史就绪；仍超出 64 条序列容量时会失败，并保留超限原因。任何组件没就绪都会失败并报告具体服务/缺失样本。首次下载镜像超时可在网络恢复后重新执行；不把重跑当作解决 flaky。
 
 `demo.sh up` 失败后不会清空数据；用 `status` 定位不健康组件，再用相同项目名和两个 compose 文件执行 `logs <service>`。不要输出 Secret、网关渲染文件或完整环境变量。Grafana 初始密码仅在空卷生效，修改 Secret 文件后应通过受控账号管理更新已有密码。
+
+
+## 成功验收报告
+
+`make demo-smoke` 在全部故障、证据、候选、恢复、权限、隔离和重启断言通过后，保存一份验收报告。默认目录为 `${TMPDIR:-/tmp}/relythra-demo-smoke-artifacts/`，可通过 `RELYTHRA_DEMO_ARTIFACT_DIR` 指定根目录。每次运行使用新的 UTC 时间戳目录，报告包含以下文件。
+
+- `report.json` 与 `report.md` 记录源 Commit、UTC 开始时间与数据采集结束时间、Compose 项目、卷模式、调查 ID、Evidence 来源数量、实际调查状态和规则诊断状态。
+- `runtime-context.json`、`runtime-timeline.json`、`runtime-diagnosis.json` 保存内存增长与目标不可用场景的只读 API 快照。
+- `slow-sql-context.json`、`slow-sql-timeline.json`、`slow-sql-diagnosis.json` 保存慢 SQL 场景的快照，包括可核验的 Evidence 引用和原始来源链接。
+- `images.txt` 保存本次 `docker compose images` 输出。镜像 ID 与源 Commit 用于复查本次演示构建。
+
+三轮 `make demo-smoke-repeat` 生成三份报告，卷模式依次为 `clean`、`persistent-first`、`existing-volume`。第一轮初始化独立空卷，第二轮初始化持久项目并保留卷，第三轮复用第二轮的项目、卷和凭据，报告附上复跑前已核验的历史 Investigation ID。历史证据和指标保留、容器重建导致的 cgroup 短暂重叠属于已有卷场景的预期差异；每轮继续执行相同的故障、恢复和证据断言。
+
+快照通过固定 API 路径限时读取，每个文件最多 1 MiB，复用现有脱敏器，目录权限为 `0700`，文件为 `0600`。API 不可用、非成功响应、JSON 不完整、调查归属不符或时间线被截断时，报告阶段返回失败并触发现有故障诊断采集。上下文、时间线和诊断分别读取，时间线分页快照与诊断证据上限继续生效。报告记录各请求读取时的真实状态，`smoke_assertions_passed` 表示报告生成前的脚本断言通过。当前 Worker 仅完成采集任务，Investigation 终态、Agent、截图和 Issue #16 整体验收继续追踪。
+
+GitHub 仍使用隔离的 API 兼容 fixture。CI 在演示步骤成功或失败后上传 `demo-smoke-artifacts-<run_id>-<attempt>`，保留三天。报告生成失败时目录内可能仅有用于排查的部分快照，只有存在 `report.json` 才表示该轮成功报告已写出。日志及报告按公开数据处理，下载与分享前核对内容。

@@ -4,6 +4,7 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT_DIR"
 build_commit="$(git rev-parse HEAD)"
+smoke_started_at="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 if [ -n "$(git status --porcelain --untracked-files=all -- cmd internal migrations go.mod go.sum deploy/docker)" ]; then
   printf 'Commit Go build inputs before registering their deployment source revision.\n' >&2
   exit 1
@@ -181,6 +182,7 @@ for attempt in $(seq 1 60); do
 done
 test -n "$investigation_id" || { printf 'Grafana alert did not reach Relythra via signed webhook.\n' >&2; exit 1; }
 python3 scripts/demo-assert.py grafana-delivery "$investigation_id" FIRING
+runtime_investigation_id="$investigation_id"
 stage="Worker Prometheus Evidence timeline assertion"
 python3 scripts/demo-assert.py prometheus-evidence "$investigation_id"
 stage="Worker Loki Evidence timeline assertion"
@@ -275,4 +277,12 @@ stage="service restart and final health assertions"
 python3 scripts/demo-assert.py healthy
 # Exact image IDs for local evidence; not claims of provenance/SBOM or deployment.
 "${COMPOSE[@]}" images
+stage="save acceptance report"
+volume_mode=clean
+if [ "$reuse_mode" = true ]; then volume_mode=persistent-first; fi
+if [ "${RELYTHRA_DEMO_SMOKE_EXPECT_PERSISTED:-false}" = true ]; then volume_mode=existing-volume; fi
+artifact_root="${RELYTHRA_DEMO_ARTIFACT_DIR:-${TMPDIR:-/tmp}/relythra-demo-smoke-artifacts}"
+report_dir="$artifact_root/$(date -u +%Y%m%dT%H%M%SZ)-$$-$RANDOM-$volume_mode"
+(umask 077; python3 scripts/demo_report.py "$project" "$report_dir" "$temp_dir" "$build_commit" \
+  "$smoke_started_at" "$volume_mode" "$runtime_investigation_id" "$investigation_id" "${persisted_investigation_id:-}")
 printf 'Demo smoke passed: real call chain, telemetry, read-only access, isolation, restart and recovery.\n'

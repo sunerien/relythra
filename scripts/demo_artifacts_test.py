@@ -1,6 +1,7 @@
 import base64
 import copy
 import hashlib
+import io
 import importlib.util
 import json
 import os
@@ -478,7 +479,7 @@ class DemoDeploymentEvidenceTests(unittest.TestCase):
             with patch.dict(os.environ, {"RELYTHRA_MANAGEMENT_TOKEN_FILE": str(secret)}), \
                  patch.object(self.smoke.urllib.request, "build_opener") as opener:
                 opener.return_value.open.side_effect = self.smoke.urllib.error.HTTPError(
-                    "http://127.0.0.1:28080", 401, "unauthorized", {}, None,
+                    "http://127.0.0.1:28080", 401, "unauthorized", {}, io.BytesIO(),
                 )
                 with self.assertRaisesRegex(AssertionError, "HTTP 401"):
                     self.register()
