@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Assertions for the disposable demo stack; uses fixed local endpoints."""
 import base64
+import hashlib
 import json
 import math
 import os
@@ -327,29 +328,58 @@ def loki_post_query_probe():
 def configure_mapping(mapping, source_name):
     with open(os.environ["RELYTHRA_MANAGEMENT_TOKEN_FILE"], encoding="utf-8") as secret:
         token = secret.read().strip()
-    payload = json.dumps(mapping).encode("utf-8")
-    request = urllib.request.Request(
-        "http://127.0.0.1:28080/api/v1/data-source-mappings",
-        data=payload,
-        headers={"Authorization": "Bearer " + token, "Content-Type": "application/json"},
-        method="POST",
-    )
+    headers = {"Authorization": "Bearer " + token, "Content-Type": "application/json"}
+    collection_url = "http://127.0.0.1:28080/api/v1/data-source-mappings"
+    query = urllib.parse.urlencode({
+        "project_id": mapping["project_id"], "service_id": mapping["service_id"],
+        "environment": mapping["environment"],
+    })
+    list_request = urllib.request.Request(collection_url + "?" + query, headers=headers, method="GET")
+    try:
+        with urllib.request.urlopen(list_request, timeout=12) as response:
+            list_status, list_raw = response.status, response.read(64 * 1024)
+    except urllib.error.HTTPError as error:
+        raise AssertionError(f"{source_name} mapping list API returned HTTP {error.code}") from None
+    assert list_status == 200, (f"{source_name} mapping list", list_status)
+    assert token.encode() not in list_raw, "mapping list response exposed the management token"
+    listed = json.loads(list_raw).get("data", {}).get("items")
+    assert isinstance(listed, list), f"{source_name} mapping list is malformed"
+    existing = [item for item in listed if item.get("source_type") == mapping["source_type"]]
+    assert len(existing) <= 1, f"multiple active {source_name} mappings exist for the isolated service"
+    if existing:
+        current = existing[0]
+        mapping_id, version = current.get("id"), current.get("version")
+        assert isinstance(mapping_id, str) and mapping_id and isinstance(version, int) and version > 0, (
+            f"existing {source_name} mapping lacks an ID or version"
+        )
+        method = "PUT"
+        url = collection_url + "/" + urllib.parse.quote(mapping_id, safe="")
+        body = dict(mapping, expected_version=version)
+        expected_status = 200
+        action = "updated"
+    else:
+        method = "POST"
+        url = collection_url
+        body = mapping
+        expected_status = 201
+        action = "created"
+    request = urllib.request.Request(url, data=json.dumps(body).encode("utf-8"), headers=headers, method=method)
     try:
         with urllib.request.urlopen(request, timeout=12) as response:
             status, raw = response.status, response.read(64 * 1024)
     except urllib.error.HTTPError as error:
-        raise AssertionError(f"{source_name} mapping API returned HTTP {error.code}") from None
-    assert status == 201, (f"{source_name} mapping create", status)
+        raise AssertionError(f"{source_name} mapping {action} API returned HTTP {error.code}") from None
+    assert status == expected_status, (f"{source_name} mapping {action}", status)
     assert token.encode() not in raw, "mapping response exposed the management token"
     response = json.loads(raw)
     expected_secret_status = "configured" if mapping.get("secret_ref") else "not_configured"
     assert response.get("data", {}).get("secret_status") == expected_secret_status, f"{source_name} SecretRef status"
-    print(f"Isolated Inventory {source_name} mapping created through the authenticated management API")
+    print(f"Isolated Inventory {source_name} mapping {action} through the authenticated management API")
 
 
 def register_deployment(project_id, service_id, release_id, commit_sha, started_at, finished_at):
     payload = {
-        "external_deployment_id": "demo-slow-sql-" + release_id,
+        "external_deployment_id": "demo-slow-sql-" + release_id + "-" + hashlib.sha256(started_at.encode("utf-8")).hexdigest()[:12],
         "project_id": project_id, "service_id": service_id, "release_id": release_id,
         "environment": "demo", "status": "SUCCEEDED", "version": "slow-sql-fault",
         "commit_sha": commit_sha, "instance_count": 1,
