@@ -8,12 +8,46 @@ if [ -n "$(git status --porcelain --untracked-files=all -- cmd internal migratio
   printf 'Commit Go build inputs before registering their deployment source revision.\n' >&2
   exit 1
 fi
-temp_dir="$(mktemp -d "${TMPDIR:-/tmp}/relythra-demo-smoke.XXXXXX")"
-chmod 700 "$temp_dir"
-project="relythra-demo-smoke-$$"
-for name in postgres_password management_token demo_owner_password demo_reader_password observability_token grafana_admin_password grafana_webhook_secret; do
-  (umask 077; od -An -N32 -tx1 /dev/urandom | tr -d ' \n' > "$temp_dir/$name")
-done
+reuse_mode="${RELYTHRA_DEMO_SMOKE_REUSE:-false}"
+if [ "$reuse_mode" != true ] && [ "$reuse_mode" != false ]; then
+  printf 'RELYTHRA_DEMO_SMOKE_REUSE must be true or false.\n' >&2
+  exit 2
+fi
+if [ "$reuse_mode" = true ]; then
+  project="${RELYTHRA_DEMO_SMOKE_PROJECT_NAME:-}"
+  temp_dir="${RELYTHRA_DEMO_SMOKE_SECRET_DIR:-}"
+  case "$project" in
+    relythra-demo-smoke-reuse-[a-z0-9-]*) ;;
+    *) printf 'Invalid internal demo reuse project name.\n' >&2; exit 2 ;;
+  esac
+  case "$temp_dir" in
+    "${TMPDIR:-/tmp}"/relythra-demo-repeat.*) ;;
+    *) printf 'Invalid internal demo reuse secret directory.\n' >&2; exit 2 ;;
+  esac
+  if [ ! -d "$temp_dir" ] || [ -L "$temp_dir" ]; then
+    printf 'Internal demo reuse secret directory is missing or unsafe.\n' >&2
+    exit 2
+  fi
+  for name in postgres_password management_token demo_owner_password demo_reader_password observability_token grafana_admin_password grafana_webhook_secret; do
+    if [ ! -s "$temp_dir/$name" ] || [ -L "$temp_dir/$name" ]; then
+      printf 'Internal demo reuse secret %s is missing or unsafe.\n' "$name" >&2
+      exit 2
+    fi
+  done
+  preserve_volume=true
+else
+  if [ -n "${RELYTHRA_DEMO_SMOKE_PROJECT_NAME:-}${RELYTHRA_DEMO_SMOKE_SECRET_DIR:-}" ]; then
+    printf 'Internal demo reuse inputs require RELYTHRA_DEMO_SMOKE_REUSE=true.\n' >&2
+    exit 2
+  fi
+  temp_dir="$(mktemp -d "${TMPDIR:-/tmp}/relythra-demo-smoke.XXXXXX")"
+  chmod 700 "$temp_dir"
+  project="relythra-demo-smoke-$$"
+  for name in postgres_password management_token demo_owner_password demo_reader_password observability_token grafana_admin_password grafana_webhook_secret; do
+    (umask 077; od -An -N32 -tx1 /dev/urandom | tr -d ' \n' > "$temp_dir/$name")
+  done
+  preserve_volume=false
+fi
 export RELYTHRA_POSTGRES_PASSWORD_FILE="$temp_dir/postgres_password"
 export RELYTHRA_MANAGEMENT_TOKEN_FILE="$temp_dir/management_token"
 export DEMO_OWNER_PASSWORD_FILE="$temp_dir/demo_owner_password"
@@ -36,7 +70,10 @@ cleanup() {
       printf 'Could not save demo smoke diagnostics under %s\n' "$artifact_root" >&2
     fi
   fi
-  if ! "${COMPOSE[@]}" down --volumes --remove-orphans; then
+  local teardown_args=(down)
+  if [ "$preserve_volume" != true ]; then teardown_args+=(--volumes); fi
+  teardown_args+=(--remove-orphans)
+  if ! "${COMPOSE[@]}" "${teardown_args[@]}"; then
     if [ "$status" -eq 0 ]; then
       status=1
       local artifact_root="${RELYTHRA_DEMO_ARTIFACT_DIR:-${TMPDIR:-/tmp}/relythra-demo-smoke-artifacts}"
@@ -46,7 +83,7 @@ cleanup() {
       fi
     fi
   fi
-  rm -rf "$temp_dir"
+  if [ "$preserve_volume" != true ]; then rm -rf "$temp_dir"; fi
   exit "$status"
 }
 trap cleanup EXIT
@@ -73,6 +110,34 @@ INSERT INTO services (project_id, slug, name)
 SELECT id, 'orders', 'Orders demo service' FROM projects WHERE slug = 'relythra-demo'
 ON CONFLICT (project_id, slug) DO NOTHING;
 SQL
+if [ "${RELYTHRA_DEMO_SMOKE_EXPECT_PERSISTED:-false}" = true ]; then
+  stage="verify prior completed collection and five source types survived volume restart"
+  persisted_investigation_id="$("${COMPOSE[@]}" exec -T postgres psql -U relythra -d relythra -At -v ON_ERROR_STOP=1 <<'SQL'
+SELECT i.id
+FROM investigations i
+JOIN incidents n ON n.id = i.incident_id
+JOIN alerts a ON a.id = n.alert_id
+JOIN projects p ON p.id = a.project_id
+JOIN services s ON s.id = a.service_id
+JOIN evidence e ON e.investigation_id = i.id
+JOIN investigation_collection_jobs j ON j.investigation_id = i.id
+WHERE p.slug = 'relythra-demo'
+  AND s.slug = 'inventory'
+  AND j.status = 'COMPLETED'
+  AND a.status = 'RESOLVED'
+GROUP BY i.id, j.updated_at
+HAVING COUNT(DISTINCT e.source_type) FILTER (WHERE e.source_type IN ('DEPLOYMENT', 'GITHUB', 'PROMETHEUS', 'LOKI', 'RUNTIME')) = 5
+   AND COUNT(*) FILTER (WHERE e.source_type = 'RUNTIME') >= 8
+ORDER BY j.updated_at DESC, i.id
+LIMIT 1;
+SQL
+)"
+  if [ -z "$persisted_investigation_id" ]; then
+    printf 'Persisted-state check failed: no Inventory Investigation with completed collection, resolved alert, deployment, GitHub, Prometheus, Loki, and at least eight Runtime Evidence records.\n' >&2
+    exit 1
+  fi
+  printf 'Persisted Investigation %s retains completed collection, a resolved alert, all five sources and at least eight Runtime Evidence records.\n' "$persisted_investigation_id"
+fi
 stage="create isolated Inventory Prometheus mapping"
 project_id="$("${COMPOSE[@]}" exec -T postgres psql -U relythra -d relythra -Atc "SELECT id FROM projects WHERE slug='relythra-demo'")"
 service_id="$("${COMPOSE[@]}" exec -T postgres psql -U relythra -d relythra -Atc "SELECT s.id FROM services s JOIN projects p ON p.id=s.project_id WHERE p.slug='relythra-demo' AND s.slug='inventory'")"
@@ -139,6 +204,9 @@ release_id="$("${COMPOSE[@]}" exec -T postgres psql -U relythra -d relythra -qAt
   -v project_id="$project_id" -v service_id="$service_id" -v commit_sha="$build_commit" <<'SQL'
 INSERT INTO releases (project_id, service_id, version, commit_sha)
 VALUES (:'project_id', :'service_id', 'slow-sql-fault', :'commit_sha')
+ON CONFLICT (service_id, version) DO UPDATE SET
+  commit_sha = EXCLUDED.commit_sha,
+  updated_at = now()
 RETURNING id;
 SQL
 )"

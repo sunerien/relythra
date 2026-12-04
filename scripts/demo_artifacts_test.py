@@ -50,6 +50,39 @@ class RuntimeMemoryCapacityTests(unittest.TestCase):
         with patch.object(smoke, "http", return_value=(200, json.dumps(payload).encode())):
             self.assertEqual(smoke.runtime_memory_worker_series_count(), capacity)
 
+    def test_baseline_waits_for_retained_series_to_fit_capacity(self):
+        spec = importlib.util.spec_from_file_location("demo_capacity_assert", ROOT / "scripts/demo-assert.py")
+        smoke = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(smoke)
+        def count_response(count):
+            payload = {"status": "success", "data": {"result": [{"value": [1, str(count)]}]}}
+            return 200, json.dumps(payload).encode()
+        history = {"/raw/cgroup/current": [(100.0, 64), (220.0, 64), (340.0, 64)]}
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "baseline.json"
+            with patch.object(smoke, "http", side_effect=[count_response(78), count_response(61), count_response(61)]), \
+                 patch.object(smoke, "runtime_memory_history_snapshot", return_value=history), \
+                 patch.object(smoke, "runtime_memory_snapshot", return_value={"/raw/cgroup/current": 64}), \
+                 patch.object(smoke.time, "monotonic", side_effect=[0, 0, 6]), \
+                 patch.object(smoke.time, "sleep") as sleep:
+                smoke.runtime_memory_baseline(str(path))
+            self.assertEqual(json.loads(path.read_text()), {"/raw/cgroup/current": 64})
+            sleep.assert_called_once_with(6)
+
+    def test_baseline_fails_if_series_never_fit_capacity(self):
+        spec = importlib.util.spec_from_file_location("demo_capacity_assert", ROOT / "scripts/demo-assert.py")
+        smoke = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(smoke)
+        payload = {"status": "success", "data": {"result": [{"value": [1, "78"]}]}}
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "baseline.json"
+            with patch.object(smoke, "http", return_value=(200, json.dumps(payload).encode())), \
+                 patch.object(smoke.time, "monotonic", side_effect=[0, 0, 421]), \
+                 patch.object(smoke.time, "sleep"):
+                with self.assertRaisesRegex(AssertionError, "Timed out.*serialized Evidence capacity"):
+                    smoke.runtime_memory_baseline(str(path))
+            self.assertFalse(path.exists())
+
 
 class FakeResponse:
     status = 200
@@ -97,6 +130,9 @@ class DemoRepeatSmokeTests(unittest.TestCase):
                 encoding="utf-8",
             )
             fake_make.chmod(0o755)
+            fake_docker = fake_bin / "docker"
+            fake_docker.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+            fake_docker.chmod(0o755)
             environment = dict(os.environ)
             environment["PATH"] = str(fake_bin) + os.pathsep + environment["PATH"]
             environment["DEMO_REPEAT_TEST_LOG"] = str(log_path)
@@ -113,17 +149,17 @@ class DemoRepeatSmokeTests(unittest.TestCase):
             calls = log_path.read_text(encoding="utf-8").splitlines() if log_path.exists() else []
             return result, calls
 
-    def test_runs_three_clean_smokes_sequentially(self):
+    def test_runs_three_smokes_and_cleans_the_reused_project(self):
         result, calls = self.run_repeat()
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(calls, ["demo-smoke", "demo-smoke", "demo-smoke"])
-        self.assertIn("Three consecutive demo smoke runs passed", result.stdout)
+        self.assertIn("Three demo smoke runs passed", result.stdout)
 
     def test_stops_after_first_failed_smoke_and_preserves_exit_code(self):
         result, calls = self.run_repeat(fail_on=2)
         self.assertEqual(result.returncode, 23)
         self.assertEqual(calls, ["demo-smoke", "demo-smoke"])
-        self.assertIn("run 2/3 failed", result.stderr)
+        self.assertIn("Persistent-volume initialization smoke failed with exit code 23", result.stderr)
 
 
 class DemoAlertRuleTests(unittest.TestCase):
@@ -371,6 +407,37 @@ class DemoDeploymentEvidenceTests(unittest.TestCase):
             "2026-11-30T00:00:00Z", "2026-11-30T00:00:05Z",
         )
 
+    def test_repeated_deployments_for_same_release_get_distinct_idempotency_keys(self):
+        smoke = self.smoke
+        responses = []
+        requests = []
+        starts = ["2026-11-30T00:00:00Z", "2026-11-30T00:10:00Z"]
+        for index, started_at in enumerate(starts):
+            payload = {
+                "external_deployment_id": "demo-slow-sql-release-id",
+                "project_id": "project-id", "service_id": "inventory-id", "release_id": "release-id",
+                "environment": "demo", "status": "SUCCEEDED", "version": "slow-sql-fault",
+                "commit_sha": "a" * 40, "instance_count": 1, "started_at": started_at,
+                "finished_at": started_at.replace("00Z", "05Z"), "source_timezone": "UTC",
+                "source_time_text": started_at.replace("00Z", "05Z"),
+            }
+            event = dict(payload, id=f"deployment-{index}", source_system="manual",
+                         source_consistency="UNVERIFIED", source_conflicts=[], image_digest="", source_reference="")
+            responses.append(FakeResponse(json.dumps({"data": event}).encode()))
+            responses[-1].status = 201
+        with tempfile.TemporaryDirectory() as directory:
+            secret = Path(directory) / "management_token"
+            secret.write_text("test-management-token", encoding="utf-8")
+            with patch.dict(os.environ, {"RELYTHRA_MANAGEMENT_TOKEN_FILE": str(secret)}), \
+                 patch.object(smoke.urllib.request, "build_opener") as opener:
+                opener.return_value.open.side_effect = responses
+                for index, started_at in enumerate(starts):
+                    finished_at = started_at.replace("00Z", "05Z")
+                    smoke.register_deployment("project-id", "inventory-id", "release-id", "a" * 40, started_at, finished_at)
+                    requests.append(json.loads(opener.return_value.open.call_args_list[index].args[0].data))
+        self.assertNotEqual(requests[0]["external_deployment_id"], requests[1]["external_deployment_id"])
+        self.assertTrue(all(request["external_deployment_id"].startswith("demo-slow-sql-release-id-") for request in requests))
+
     def test_registers_completed_deployment_with_management_auth(self):
         with tempfile.TemporaryDirectory() as directory:
             secret = Path(directory) / "management_token"
@@ -386,7 +453,7 @@ class DemoDeploymentEvidenceTests(unittest.TestCase):
         self.assertEqual(request.method, "POST")
         self.assertEqual(request.get_header("Authorization"), "Bearer test-management-token")
         body = json.loads(request.data)
-        self.assertEqual(body["external_deployment_id"], "demo-slow-sql-release-id")
+        self.assertEqual(body["external_deployment_id"], "demo-slow-sql-release-id-" + hashlib.sha256(b"2026-11-30T00:00:00Z").hexdigest()[:12])
         for key in ("project_id", "service_id", "release_id", "commit_sha", "version", "status", "started_at", "finished_at"):
             self.assertEqual(body[key], self.event[key])
         self.assertNotIn("image_digest", body)
@@ -631,21 +698,56 @@ class DemoLokiEvidenceTests(unittest.TestCase):
     def test_mapping_is_created_through_authenticated_management_api(self):
         smoke = self.load_smoke()
         mapping = loki_mapping_payload("project-id", "inventory-id")
-        response = FakeResponse(b'{"data":{"secret_status":"configured"}}')
-        response.status = 201
+        list_response = FakeResponse(b'{"data":{"items":[]}}')
+        created_response = FakeResponse(b'{"data":{"secret_status":"configured"}}')
+        list_response.status = 200
+        created_response.status = 201
         with tempfile.TemporaryDirectory() as directory:
             secret_path = Path(directory) / "management_token"
             secret_path.write_text("demo-management-canary")
             with patch.dict(os.environ, {"RELYTHRA_MANAGEMENT_TOKEN_FILE": str(secret_path)}), \
-                 patch.object(smoke.urllib.request, "urlopen", return_value=response) as call, \
+                 patch.object(smoke.urllib.request, "urlopen", side_effect=[list_response, created_response]) as calls, \
                  patch("builtins.print"):
                 smoke.configure_mapping(mapping, "Loki")
-            request = call.call_args.args[0]
-            self.assertEqual(request.full_url, "http://127.0.0.1:28080/api/v1/data-source-mappings")
-            self.assertEqual(request.get_method(), "POST")
-            self.assertEqual(request.get_header("Authorization"), "Bearer demo-management-canary")
-            self.assertEqual(json.loads(request.data), mapping)
-            self.assertNotIn("demo-management-canary", request.data.decode())
+            list_request = calls.call_args_list[0].args[0]
+            create_request = calls.call_args_list[1].args[0]
+            self.assertEqual(smoke.urllib.parse.urlparse(list_request.full_url).path, "/api/v1/data-source-mappings")
+            self.assertEqual(smoke.urllib.parse.parse_qs(smoke.urllib.parse.urlparse(list_request.full_url).query), {
+                "project_id": ["project-id"], "service_id": ["inventory-id"], "environment": ["demo"],
+            })
+            self.assertEqual(list_request.get_method(), "GET")
+            self.assertEqual(create_request.full_url, "http://127.0.0.1:28080/api/v1/data-source-mappings")
+            self.assertEqual(create_request.get_method(), "POST")
+            self.assertEqual(create_request.get_header("Authorization"), "Bearer demo-management-canary")
+            self.assertEqual(json.loads(create_request.data), mapping)
+            self.assertNotIn("demo-management-canary", create_request.data.decode())
+
+    def test_mapping_updates_existing_volume_configuration_with_optimistic_version(self):
+        smoke = self.load_smoke()
+        mapping = loki_mapping_payload("project-id", "inventory-id")
+        existing = {
+            "id": "mapping-id", "project_id": "project-id", "service_id": "inventory-id",
+            "environment": "demo", "source_type": "LOKI", "version": 4,
+        }
+        list_response = FakeResponse(json.dumps({"data": {"items": [existing]}}).encode())
+        list_response.status = 200
+        update_response = FakeResponse(b'{"data":{"secret_status":"configured"}}')
+        update_response.status = 200
+        with tempfile.TemporaryDirectory() as directory:
+            secret_path = Path(directory) / "management_token"
+            secret_path.write_text("demo-management-canary")
+            with patch.dict(os.environ, {"RELYTHRA_MANAGEMENT_TOKEN_FILE": str(secret_path)}), \
+                 patch.object(smoke.urllib.request, "urlopen", side_effect=[list_response, update_response]) as calls, \
+                 patch("builtins.print"):
+                smoke.configure_mapping(mapping, "Loki")
+        request = calls.call_args_list[1].args[0]
+        self.assertEqual(request.full_url, "http://127.0.0.1:28080/api/v1/data-source-mappings/mapping-id")
+        self.assertEqual(request.get_method(), "PUT")
+        body = json.loads(request.data)
+        self.assertEqual(body["expected_version"], 4)
+        body.pop("expected_version")
+        self.assertEqual(body, mapping)
+        self.assertNotIn("demo-management-canary", request.data.decode())
 
     def test_loki_mode_reads_filtered_timeline_and_matching_evidence_link(self):
         self.run_loki_mode("demo-investigation")
@@ -807,16 +909,18 @@ class DemoRuntimeEvidenceTests(unittest.TestCase):
     def test_runtime_mapping_is_created_through_authenticated_management_api(self):
         smoke = self.load_smoke()
         mapping = runtime_mapping_payload("project-id", "inventory-id")
-        response = FakeResponse(b'{"data":{"secret_status":"not_configured"}}')
-        response.status = 201
+        listed = FakeResponse(b'{"data":{"items":[]}}')
+        listed.status = 200
+        created = FakeResponse(b'{"data":{"secret_status":"not_configured"}}')
+        created.status = 201
         with tempfile.TemporaryDirectory() as directory:
             secret_path = Path(directory) / "management_token"
             secret_path.write_text("demo-management-canary")
             with patch.dict(os.environ, {"RELYTHRA_MANAGEMENT_TOKEN_FILE": str(secret_path)}), \
-                 patch.object(smoke.urllib.request, "urlopen", return_value=response) as call, \
+                 patch.object(smoke.urllib.request, "urlopen", side_effect=[listed, created]) as calls, \
                  patch("builtins.print"):
                 smoke.configure_mapping(mapping, "Runtime")
-            request = call.call_args.args[0]
+            request = calls.call_args_list[1].args[0]
             self.assertEqual(request.get_method(), "POST")
             self.assertEqual(request.get_header("Authorization"), "Bearer demo-management-canary")
             self.assertEqual(json.loads(request.data), mapping)
