@@ -1,0 +1,192 @@
+#!/usr/bin/env python3
+"""Save bounded, redacted evidence snapshots after a disposable demo passes."""
+import argparse
+import datetime
+import json
+import os
+import re
+import sys
+import subprocess
+import uuid
+from pathlib import Path
+
+from demo_artifacts import (
+    MAX_CAPTURE_BYTES,
+    TRUNCATION_MARKER,
+    collect_http,
+    compose_command,
+    read_secrets,
+    redact,
+    write_capture,
+)
+
+
+VOLUME_EXPECTATIONS = {
+    "clean": "独立空卷启动，初始化数据库与观测数据。",
+    "persistent-first": "首次启动持久项目，初始化卷并保留给下一轮复跑。",
+    "existing-volume": "复用上一轮项目、卷和凭据，先核验历史调查，再运行新的故障与恢复流程。",
+}
+
+
+def valid_id(value):
+    try:
+        return str(uuid.UUID(value)) == value
+    except (ValueError, AttributeError):
+        return False
+
+
+def snapshot(base, output, investigation_id, suffix, secrets):
+    path = output / f"{suffix}.json"
+    collect_http(base, path, "", secrets)
+    if path.with_suffix(".status.txt").read_text().strip() != "200":
+        raise ValueError("acceptance snapshot request failed")
+    if path.read_bytes().endswith(TRUNCATION_MARKER):
+        raise ValueError("acceptance snapshot exceeds the capture limit")
+    payload = json.loads(path.read_text(encoding="utf-8"))
+    data = payload.get("data") if isinstance(payload, dict) else None
+    if not isinstance(data, dict) or data.get("investigation_id") != investigation_id:
+        raise ValueError("acceptance snapshot Investigation mismatch")
+    if data.get("has_more") or data.get("evidence_truncated"):
+        raise ValueError("acceptance snapshot is incomplete")
+    # Apply the same permissions even when an injected capture function created it.
+    for capture in (path, path.with_suffix(".status.txt")):
+        os.chmod(capture, 0o600)
+    return data
+
+
+def required_text(data, key):
+    value = data.get(key)
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError(f"acceptance snapshot is missing {key}")
+    return value
+
+
+def save_report_files(output, report_markdown, report_json, secrets):
+    contents = {"report.md": report_markdown, "report.json": report_json}
+    for content in contents.values():
+        if len(redact(content, secrets).encode("utf-8")) > MAX_CAPTURE_BYTES:
+            raise ValueError("acceptance report exceeds the capture limit")
+    for name, content in contents.items():
+        write_capture(output / name, content, secrets)
+
+
+def collect_report(project, output_dir, secret_dir, commit, started_at, mode,
+                   runtime_id, slow_sql_id, previous_id=""):
+    if mode not in VOLUME_EXPECTATIONS or not re.fullmatch(r"[0-9a-f]{40}", commit):
+        raise ValueError("invalid acceptance report version or volume mode")
+    if not valid_id(runtime_id) or not valid_id(slow_sql_id) or runtime_id == slow_sql_id:
+        raise ValueError("invalid acceptance report Investigation IDs")
+    if (mode == "existing-volume") != bool(previous_id) or (previous_id and not valid_id(previous_id)):
+        raise ValueError("existing-volume report requires a prior persisted Investigation")
+    if previous_id in {runtime_id, slow_sql_id}:
+        raise ValueError("prior Investigation must be distinct from current scenarios")
+    if not re.fullmatch(r"relythra-demo-smoke-[a-z0-9-]+", project):
+        raise ValueError("acceptance report requires an isolated demo project")
+    datetime.datetime.strptime(started_at, "%Y-%m-%dT%H:%M:%SZ")
+    port = os.environ.get("RELYTHRA_API_PORT", "28080")
+    if not port.isascii() or not port.isdigit() or not 1 <= int(port) <= 65535:
+        raise ValueError("invalid isolated API port")
+    output = Path(output_dir)
+    output.mkdir(mode=0o700, parents=True, exist_ok=False)
+    os.chmod(output, 0o700)
+    secrets = read_secrets(secret_dir)
+    images = compose_command(project, "images")
+    if images.returncode != 0 or images.stderr.endswith(TRUNCATION_MARKER) or not images.stdout.strip():
+        raise ValueError("could not capture complete demo image IDs")
+    write_capture(output / "images.txt", images.stdout, secrets)
+    investigations = {}
+    for name, investigation_id in (("runtime", runtime_id), ("slow-sql", slow_sql_id)):
+        base = f"http://127.0.0.1:{port}/api/v1/investigations/{investigation_id}"
+        context = snapshot(base, output, investigation_id, name + "-context", secrets)
+        timeline = snapshot(base + "/timeline?limit=100", output, investigation_id, name + "-timeline", secrets)
+        diagnosis = snapshot(base + "/diagnosis", output, investigation_id, name + "-diagnosis", secrets)
+        items = timeline.get("items")
+        total = timeline.get("total")
+        if not isinstance(items, list) or isinstance(total, bool) or not isinstance(total, int) or total < 0 or total != len(items):
+            raise ValueError("acceptance timeline is incomplete")
+        for key in ("status", "rule_set_version"):
+            required_text(diagnosis, key)
+        context_status = required_text(context, "status")
+        alert = context.get("alert")
+        if not isinstance(alert, dict):
+            raise ValueError("acceptance snapshot is missing alert status")
+        alert_status = required_text(alert, "status")
+        sources = {}
+        for item in items:
+            if not isinstance(item, dict) or item.get("investigation_id") != investigation_id:
+                raise ValueError("acceptance Evidence belongs to another Investigation")
+            source = item.get("source_type", "UNKNOWN")
+            if not isinstance(source, str) or not source.strip():
+                source = "UNKNOWN"
+            sources[source] = sources.get(source, 0) + 1
+        investigations[name] = {
+            "id": investigation_id,
+            "status": context_status,
+            "alert_status": alert_status,
+            "evidence_total": timeline["total"],
+            "source_counts": sources,
+            "diagnosis_status": diagnosis.get("status"),
+            "rule_set_version": diagnosis.get("rule_set_version"),
+            "workbench_path": f"/investigations/{investigation_id}",
+        }
+    report = {
+        "schema_version": 1,
+        "result": "smoke_assertions_passed",
+        "source_commit": commit,
+        "compose_project": project,
+        "started_at": started_at,
+        "collection_finished_at": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+        "volume_mode": mode,
+        "volume_expectation": VOLUME_EXPECTATIONS[mode],
+        "previous_investigation_id": previous_id or None,
+        "investigations": investigations,
+    }
+    lines = [
+        "# 演示验收报告", "",
+        f"源 Commit `{commit}`，Compose 项目 `{project}`。", "",
+        f"UTC 开始时间 `{started_at}`，数据采集结束时间 `{report['collection_finished_at']}`。", "",
+        f"卷模式 `{mode}`。{VOLUME_EXPECTATIONS[mode]}", "",
+        "报告生成前，smoke 的故障、证据、候选、恢复、权限、隔离及重启断言已通过。",
+        "上下文、时间线与规则诊断由独立只读请求采集，文件记录各自读取时的状态。", "",
+        "| 场景 | Investigation | 调查状态 | 告警状态 | Evidence 数量 | 规则诊断 |",
+        "| --- | --- | --- | --- | --- | --- |",
+    ]
+    for name, item in investigations.items():
+        lines.append(f"| {name} | `{item['id']}` | {item['status']} | {item['alert_status']} | {item['evidence_total']} | {item['diagnosis_status']} |")
+    if previous_id:
+        lines.extend(["", f"复跑前已核验的历史 Investigation 为 `{previous_id}`。"])
+    lines.extend([
+        "", "每个场景附有 `*-context.json`、`*-timeline.json`、`*-diagnosis.json`，原始来源链接和 Evidence 引用保存在这些快照中。`images.txt` 保存实际镜像 ID。", "",
+        "GitHub 使用隔离的 API 兼容 fixture。代码与故障的因果关系仍需依据证据判断。", "",
+        "Investigation 终态、Agent、截图和 Issue #16 整体验收继续追踪。报告中的规则诊断状态来自 API，镜像 ID 用于复查本次构建。",
+    ])
+    save_report_files(output, "\n".join(lines) + "\n",
+                      json.dumps(report, ensure_ascii=False, indent=2) + "\n", secrets)
+    return output
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("project")
+    parser.add_argument("output_dir")
+    parser.add_argument("secret_dir")
+    parser.add_argument("commit")
+    parser.add_argument("started_at")
+    parser.add_argument("mode", choices=VOLUME_EXPECTATIONS)
+    parser.add_argument("runtime_id")
+    parser.add_argument("slow_sql_id")
+    parser.add_argument("previous_id", nargs="?", default="")
+    args = parser.parse_args()
+    try:
+        output = collect_report(args.project, args.output_dir, args.secret_dir, args.commit,
+                                args.started_at, args.mode, args.runtime_id, args.slow_sql_id, args.previous_id)
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
+        # Remote bodies and arbitrary capture errors stay inside the redacted bundle.
+        print(f"Could not save demo acceptance report ({type(error).__name__}).", file=sys.stderr)
+        return 1
+    print(f"Demo acceptance report saved to {output}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

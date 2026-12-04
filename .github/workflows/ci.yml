@@ -78,11 +78,11 @@ jobs:
         env:
           RELYTHRA_DEMO_ARTIFACT_DIR: ${{ runner.temp }}/relythra-demo-smoke-artifacts
         run: make demo-smoke-repeat
-      - name: Preserve demo failure diagnostics
-        if: failure() && steps.demo-smoke.outcome == 'failure'
+      - name: Preserve demo acceptance reports and failure diagnostics
+        if: always() && (steps.demo-smoke.outcome == 'success' || steps.demo-smoke.outcome == 'failure')
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: demo-smoke-failure-${{ github.run_id }}-${{ github.run_attempt }}
+          name: demo-smoke-artifacts-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/relythra-demo-smoke-artifacts/
           if-no-files-found: warn
           retention-days: 3
