@@ -52,6 +52,16 @@ func TestAnalyzeSlowQueryLatencyCorrelation(t *testing.T) {
 	if len(candidate.ContradictEvidenceIDs) != 0 || candidate.TriggerChange != "" {
 		t.Fatalf("rule asserted unsupported contradiction or deployment cause: %+v", candidate)
 	}
+	if candidate.Proof == nil || candidate.Proof.PolicyVersion != ProofPolicyVersion ||
+		candidate.Proof.Confidence != candidate.Confidence || candidate.Proof.IndependentSourceGroupCount != 2 ||
+		!proofAssessmentHasStatus(candidate.Proof.Assessments, "service_latency_observed", ProofStatusSatisfied) ||
+		!proofAssessmentHasStatus(candidate.Proof.Assessments, "slow_query_log_correlated", ProofStatusSatisfied) ||
+		!proofAssessmentHasStatus(candidate.Proof.Assessments, "relevant_deployment_change", ProofStatusMissing) {
+		t.Fatalf("slow SQL candidate proof assessment = %+v", candidate.Proof)
+	}
+	if proofAssessmentHasStatus(candidate.Proof.Assessments, "service_latency_increased", ProofStatusSatisfied) {
+		t.Fatalf("one latency sample was reported as an increase: %+v", candidate.Proof.Assessments)
+	}
 }
 
 func TestAnalyzeSlowQueryRequiresSameServiceAndInWindowObservations(t *testing.T) {
@@ -152,6 +162,79 @@ func TestAnalyzeSlowQueryCompletePairIsNotDowngradedByAdditionalPartialEvidence(
 	}
 	if len(result.Candidates) != 1 || result.Candidates[0].Confidence != ConfidenceMedium {
 		t.Fatalf("complete pair was downgraded: %+v", result)
+	}
+}
+
+func TestAnalyzeSlowQueryProofPreservesCorrelatedPartialEvidencePairs(t *testing.T) {
+	start := time.Date(2026, 11, 17, 2, 0, 0, 0, time.UTC)
+	latencyPartialID := "55555555-5555-4555-8555-555555555555"
+	slowQueryPartialID := "66666666-6666-4666-8666-666666666666"
+	result, err := Analyze(context.Background(), AnalysisInput{
+		InvestigationID: ruleTestInvestigationID,
+		Evidence: []Evidence{
+			// Each complete source overlaps only a partial counterpart. There is
+			// no complete correlated pair, so proof selection must retain the
+			// pairs instead of combining complete Evidence from disjoint windows.
+			ruleLatencyEvidence(t, latencyEvidenceID, ruleTestInvestigationID, ruleTestServiceID, "COMPLETE", start, start.Add(5*time.Minute), start.Add(2*time.Minute)),
+			ruleSlowQueryEvidence(t, slowQueryPartialID, ruleTestInvestigationID, ruleTestServiceID, "PARTIAL", start, start.Add(5*time.Minute), start.Add(3*time.Minute)),
+			ruleLatencyEvidence(t, latencyPartialID, ruleTestInvestigationID, ruleTestServiceID, "PARTIAL", start.Add(10*time.Minute), start.Add(15*time.Minute), start.Add(12*time.Minute)),
+			ruleSlowQueryEvidence(t, slowQueryEvidenceID, ruleTestInvestigationID, ruleTestServiceID, "COMPLETE", start.Add(10*time.Minute), start.Add(15*time.Minute), start.Add(13*time.Minute)),
+		},
+	})
+	if err != nil {
+		t.Fatalf("Analyze: %v", err)
+	}
+	if len(result.Candidates) != 1 {
+		t.Fatalf("candidate count = %d, want 1", len(result.Candidates))
+	}
+	candidate := result.Candidates[0]
+	if candidate.Confidence != ConfidenceLow || candidate.Proof == nil || candidate.Proof.Confidence != ConfidenceLow {
+		t.Fatalf("uncorrelated complete Evidence raised confidence: %+v", candidate)
+	}
+	if !proofAssessmentHasStatus(candidate.Proof.Assessments, "service_latency_observed", ProofStatusSatisfied) ||
+		!proofAssessmentHasStatus(candidate.Proof.Assessments, "slow_query_log_correlated", ProofStatusSatisfied) {
+		t.Fatalf("correlated partial proof assessments = %+v", candidate.Proof.Assessments)
+	}
+	if !contains(candidate.Proof.SupportEvidenceIDs, latencyPartialID) || !contains(candidate.Proof.SupportEvidenceIDs, slowQueryPartialID) {
+		t.Fatalf("proof dropped the partial Evidence needed to represent each correlated pair: %v", candidate.Proof.SupportEvidenceIDs)
+	}
+}
+
+func TestAnalyzeSlowQueryDoesNotSatisfyProofWithoutUsableLatencyAndLogSamples(t *testing.T) {
+	start := time.Date(2026, 11, 17, 2, 0, 0, 0, time.UTC)
+	tests := []struct {
+		name      string
+		latency   Evidence
+		slowQuery Evidence
+	}{
+		{
+			name: "empty latency series",
+			latency: func() Evidence {
+				item := ruleLatencyEvidence(t, latencyEvidenceID, ruleTestInvestigationID, ruleTestServiceID, "COMPLETE", start, start.Add(5*time.Minute), start.Add(2*time.Minute))
+				item.ValueSummary = json.RawMessage(`{"series":[]}`)
+				return item
+			}(),
+			slowQuery: ruleSlowQueryEvidence(t, slowQueryEvidenceID, ruleTestInvestigationID, ruleTestServiceID, "COMPLETE", start, start.Add(5*time.Minute), start.Add(3*time.Minute)),
+		},
+		{
+			name:      "log entry outside observation",
+			latency:   ruleLatencyEvidence(t, latencyEvidenceID, ruleTestInvestigationID, ruleTestServiceID, "COMPLETE", start, start.Add(5*time.Minute), start.Add(2*time.Minute)),
+			slowQuery: ruleSlowQueryEvidence(t, slowQueryEvidenceID, ruleTestInvestigationID, ruleTestServiceID, "COMPLETE", start, start.Add(5*time.Minute), start.Add(6*time.Minute)),
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			result, err := Analyze(context.Background(), AnalysisInput{
+				InvestigationID: ruleTestInvestigationID,
+				Evidence:        []Evidence{test.latency, test.slowQuery},
+			})
+			if err != nil {
+				t.Fatalf("Analyze: %v", err)
+			}
+			if result.Status != StatusInconclusive || len(result.Candidates) != 0 {
+				t.Fatalf("empty/non-correlated samples produced a candidate: %+v", result)
+			}
+		})
 	}
 }
 
@@ -281,6 +364,11 @@ func TestAnalyzeContainerMemoryGrowthNeedsThreeIncreasingSamplesFromOneSeries(t 
 				!contains(candidate.MissingRequirements, "independent_memory_corroboration") ||
 				!contains(candidate.MissingRequirements, "memory_leak_causality_unproven") {
 				t.Fatalf("memory trend candidate exceeded its evidence: %+v", candidate)
+			}
+			if candidate.Proof == nil || candidate.Proof.IndependentSourceGroupCount != 1 ||
+				!proofAssessmentHasStatus(candidate.Proof.Assessments, "same_container_memory_growth", ProofStatusSatisfied) ||
+				!proofAssessmentHasStatus(candidate.Proof.Assessments, "oom_or_restart_after_growth", ProofStatusMissing) {
+				t.Fatalf("memory growth proof assessment = %+v", candidate.Proof)
 			}
 		})
 	}
@@ -550,6 +638,11 @@ func TestAnalyzeConfigurationErrorLogSignal(t *testing.T) {
 				!contains(candidate.MissingRequirements, "configuration_error_causality_unproven") {
 				t.Fatalf("configuration signal exceeded its evidence: %+v", candidate)
 			}
+			if candidate.Proof == nil || candidate.Proof.IndependentSourceGroupCount != 1 ||
+				!proofAssessmentHasStatus(candidate.Proof.Assessments, "configuration_error_log", ProofStatusSatisfied) ||
+				!proofAssessmentHasStatus(candidate.Proof.Assessments, "matching_configuration_change", ProofStatusMissing) {
+				t.Fatalf("configuration proof assessment = %+v", candidate.Proof)
+			}
 			if completeness == "PARTIAL" && !contains(candidate.MissingRequirements, "complete_configuration_log_evidence") {
 				t.Fatalf("partial evidence gap missing: %+v", candidate)
 			}
@@ -652,6 +745,18 @@ func TestAnalyzeHostResourcePressureSignal(t *testing.T) {
 		!contains(candidate.MissingRequirements, "host_pressure_causality_unproven") {
 		t.Fatalf("host resource signal exceeded its evidence: %+v", candidate)
 	}
+	if candidate.Proof == nil || candidate.Proof.IndependentSourceGroupCount != 1 || candidate.Proof.Confidence != ConfidenceLow {
+		t.Fatalf("host Prometheus metrics were counted as independent sources: %+v", candidate.Proof)
+	}
+}
+
+func proofAssessmentHasStatus(assessments []ProofAssessment, obligationID, status string) bool {
+	for _, assessment := range assessments {
+		if assessment.ObligationID == obligationID && assessment.Status == status {
+			return true
+		}
+	}
+	return false
 }
 
 func TestAnalyzeHostResourcePressureIgnoresSamplesOutsideCommonWindow(t *testing.T) {
@@ -741,6 +846,30 @@ func TestAnalyzeHostResourcePressureRequiresAllTrendsAndApprovedGroups(t *testin
 	}
 	if len(result.Candidates) != 0 || !contains(result.MissingRequirements, "approved_independence_groups") {
 		t.Fatalf("unapproved host evidence = %+v", result)
+	}
+}
+
+func TestAnalyzeHostResourceProofPreservesPartialMetricEvidence(t *testing.T) {
+	start := time.Date(2026, 11, 19, 4, 0, 0, 0, time.UTC)
+	items := ruleHostResourceEvidence(t, "COMPLETE", start, start.Add(5*time.Minute), map[string][]float64{
+		"prometheus.runtime.host.cpu.v1":              {0.4, 0.7, 0.95},
+		"prometheus.runtime.host.memory_available.v1": {1024, 900, 700},
+		"prometheus.runtime.host.load.v1":             {1, 2, 4},
+	})
+	items[1].Completeness = "PARTIAL"
+	result, err := Analyze(context.Background(), AnalysisInput{InvestigationID: ruleTestInvestigationID, Evidence: items})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(result.Candidates) != 1 {
+		t.Fatalf("analysis = %+v", result)
+	}
+	candidate := result.Candidates[0]
+	if candidate.RuleID != RuleHostResourcePressure || candidate.Proof == nil || candidate.Proof.Confidence != ConfidenceLow {
+		t.Fatalf("partial host evidence was upgraded: %+v", candidate)
+	}
+	if len(candidate.Proof.SupportEvidenceIDs) != 3 || !contains(candidate.Proof.SupportEvidenceIDs, items[1].ID) {
+		t.Fatalf("proof dropped the partial host metric: %+v", candidate.Proof)
 	}
 }
 
