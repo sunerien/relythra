@@ -10,6 +10,13 @@ project="relythra-demo-smoke-reuse-$$-$(od -An -N4 -tx1 /dev/urandom | tr -d ' \
 for name in postgres_password management_token demo_owner_password demo_reader_password observability_token grafana_admin_password grafana_webhook_secret; do
   (umask 077; od -An -N32 -tx1 /dev/urandom | tr -d ' \n' > "$secret_dir/$name")
 done
+export RELYTHRA_POSTGRES_PASSWORD_FILE="$secret_dir/postgres_password"
+export RELYTHRA_MANAGEMENT_TOKEN_FILE="$secret_dir/management_token"
+export DEMO_OWNER_PASSWORD_FILE="$secret_dir/demo_owner_password"
+export DEMO_READER_PASSWORD_FILE="$secret_dir/demo_reader_password"
+export DEMO_OBSERVABILITY_TOKEN_FILE="$secret_dir/observability_token"
+export DEMO_GRAFANA_PASSWORD_FILE="$secret_dir/grafana_admin_password"
+export DEMO_GRAFANA_WEBHOOK_SECRET_FILE="$secret_dir/grafana_webhook_secret"
 export RELYTHRA_DEMO_SMOKE_REUSE=true
 export RELYTHRA_DEMO_SMOKE_PROJECT_NAME="$project"
 export RELYTHRA_DEMO_SMOKE_SECRET_DIR="$secret_dir"
@@ -43,13 +50,6 @@ fi
 export RELYTHRA_DEMO_SMOKE_REUSE=true
 export RELYTHRA_DEMO_SMOKE_PROJECT_NAME="$project"
 export RELYTHRA_DEMO_SMOKE_SECRET_DIR="$secret_dir"
-export RELYTHRA_POSTGRES_PASSWORD_FILE="$secret_dir/postgres_password"
-export RELYTHRA_MANAGEMENT_TOKEN_FILE="$secret_dir/management_token"
-export DEMO_OWNER_PASSWORD_FILE="$secret_dir/demo_owner_password"
-export DEMO_READER_PASSWORD_FILE="$secret_dir/demo_reader_password"
-export DEMO_OBSERVABILITY_TOKEN_FILE="$secret_dir/observability_token"
-export DEMO_GRAFANA_PASSWORD_FILE="$secret_dir/grafana_admin_password"
-export DEMO_GRAFANA_WEBHOOK_SECRET_FILE="$secret_dir/grafana_webhook_secret"
 printf 'Demo smoke run 2/3: initialize persistent project %s\n' "$project"
 if make demo-smoke; then
   :

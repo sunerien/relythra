@@ -19,6 +19,61 @@ SECRET_ENV = (
 
 
 class DemoRepeatSmokeTests(unittest.TestCase):
+    def test_cleans_reused_project_after_first_smoke_fails(self):
+        with tempfile.TemporaryDirectory(prefix="relythra-demo-repeat-failure-test-") as directory:
+            root = Path(directory)
+            bin_dir = root / "bin"
+            bin_dir.mkdir()
+            trace_path = root / "trace.jsonl"
+            fake_make = bin_dir / "make"
+            fake_make.write_text(
+                "#!/usr/bin/env python3\n"
+                "import json, os, sys\n"
+                "if sys.argv[1:] != ['demo-smoke']: sys.exit(2)\n"
+                "item = {'kind':'make'}\n"
+                "with open(os.environ['TRACE_PATH'], 'a', encoding='utf-8') as trace: "
+                "trace.write(json.dumps(item) + '\\n')\n"
+                "sys.exit(23)\n",
+                encoding="utf-8",
+            )
+            fake_make.chmod(0o755)
+            fake_docker = bin_dir / "docker"
+            fake_docker.write_text(
+                "#!/usr/bin/env python3\n"
+                "import json, os, sys\n"
+                "names = " + repr(SECRET_ENV) + "\n"
+                "paths = [os.getenv(name) for name in names]\n"
+                "item = {'kind':'docker','args':sys.argv[1:],'secret_paths':paths,"
+                "'secret_files_exist':[bool(path) and os.path.isfile(path) for path in paths]}\n"
+                "with open(os.environ['TRACE_PATH'], 'a', encoding='utf-8') as trace: "
+                "trace.write(json.dumps(item) + '\\n')\n",
+                encoding="utf-8",
+            )
+            fake_docker.chmod(0o755)
+            environment = os.environ.copy()
+            environment.update({
+                "PATH": str(bin_dir) + os.pathsep + environment.get("PATH", ""),
+                "TRACE_PATH": str(trace_path),
+                "TMPDIR": directory,
+            })
+
+            result = subprocess.run(
+                ["bash", str(ROOT / "scripts/demo-repeat-smoke.sh")],
+                cwd=ROOT,
+                env=environment,
+                text=True,
+                capture_output=True,
+                check=False,
+            )
+
+            self.assertEqual(result.returncode, 23, result.stderr)
+            records = [json.loads(line) for line in trace_path.read_text(encoding="utf-8").splitlines()]
+            cleanups = [item for item in records if item["kind"] == "docker"]
+            self.assertEqual(len(cleanups), 1)
+            self.assertIn("--volumes", cleanups[0]["args"])
+            self.assertTrue(all(cleanups[0]["secret_files_exist"]), cleanups[0]["secret_paths"])
+            self.assertFalse(Path(cleanups[0]["secret_paths"][0]).parent.exists())
+
     def test_repeats_full_demo_on_fresh_and_existing_persistent_volumes(self):
         with tempfile.TemporaryDirectory(prefix="relythra-demo-repeat-test-") as directory:
             root = Path(directory)
@@ -35,9 +90,11 @@ class DemoRepeatSmokeTests(unittest.TestCase):
                 "'secret_dir':os.getenv('RELYTHRA_DEMO_SMOKE_SECRET_DIR'),"
                 "'expect_persisted':os.getenv('RELYTHRA_DEMO_SMOKE_EXPECT_PERSISTED'),"
                 "'secret_hashes':[hashlib.sha256(open(os.environ[name], 'rb').read()).hexdigest() "
-                "for name in names if name in os.environ]}\n"
+                "for name in names if os.getenv('RELYTHRA_DEMO_SMOKE_REUSE') == 'true' and name in os.environ]}\n"
                 "with open(os.environ['TRACE_PATH'], 'a', encoding='utf-8') as trace: "
-                "trace.write(json.dumps(item) + '\\n')\n",
+                "trace.write(json.dumps(item) + '\\n')\n"
+                "if os.getenv('FAIL_FIRST') == 'true' and sum(1 for line in open(os.environ['TRACE_PATH']) "
+                "if json.loads(line)['kind'] == 'make') == 1: sys.exit(23)\n",
                 encoding="utf-8",
             )
             fake_make.chmod(0o755)
@@ -45,8 +102,12 @@ class DemoRepeatSmokeTests(unittest.TestCase):
             fake_docker.write_text(
                 "#!/usr/bin/env python3\n"
                 "import json, os, sys\n"
+                "names = " + repr(SECRET_ENV) + "\n"
+                "paths = [os.getenv(name) for name in names]\n"
+                "item = {'kind':'docker','args':sys.argv[1:],'secret_paths':paths,"
+                "'secret_files_exist':[bool(path) and os.path.isfile(path) for path in paths]}\n"
                 "with open(os.environ['TRACE_PATH'], 'a', encoding='utf-8') as trace: "
-                "trace.write(json.dumps({'kind':'docker','args':sys.argv[1:]}) + '\\n')\n",
+                "trace.write(json.dumps(item) + '\\n')\n",
                 encoding="utf-8",
             )
             fake_docker.chmod(0o755)
