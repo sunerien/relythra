@@ -82,6 +82,7 @@ type Candidate struct {
 	MissingRequirements   []string              `json:"missing_requirements"`
 	TriggerChange         string                `json:"trigger_change,omitempty"`
 	PeerComparison        *PeerMemoryComparison `json:"peer_memory_comparison,omitempty"`
+	Proof                 *ProofEvaluation      `json:"proof,omitempty"`
 }
 
 // PeerMemoryComparison reports only whether the observed memory series rises
@@ -734,11 +735,124 @@ func Analyze(ctx context.Context, input AnalysisInput) (AnalysisResult, error) {
 		}
 		return result.Candidates[left].RuleID < result.Candidates[right].RuleID
 	})
+	for index := range result.Candidates {
+		if err := attachCandidateProof(&result.Candidates[index], input.Evidence, input.InvestigationID); err != nil {
+			return AnalysisResult{}, err
+		}
+	}
 	result.MissingRequirements = sortedKeys(missing)
 	if len(result.Candidates) > 0 {
 		result.Status = StatusCandidatesFound
 	}
 	return result, nil
+}
+
+func attachCandidateProof(candidate *Candidate, evidence []Evidence, investigationID string) error {
+	policy, supported := LookupProofPolicy(candidate.FaultType)
+	if !supported {
+		return nil
+	}
+
+	evidenceByID := make(map[string]Evidence, len(evidence))
+	for _, item := range evidence {
+		evidenceByID[item.ID] = item
+	}
+	proofInput := ProofEvaluationInput{
+		InvestigationID: investigationID,
+		FaultType:       candidate.FaultType,
+		TemporalAligned: true,
+		ScopeAligned:    true,
+		Evidence:        []ProofEvidence{},
+		Assessments:     []ProofAssessment{},
+	}
+	proofEvidenceSeen := make(map[string]struct{}, len(candidate.SupportEvidenceIDs))
+	for _, id := range append(append([]string(nil), policy.MinimumObligationIDs...), policy.HighConfidenceObligationIDs...) {
+		var proofIDs []string
+		if isMinimumProofObligation(policy, id) {
+			proofIDs = candidateMinimumProofEvidenceIDs(*candidate, id, evidenceByID, policy.ExpectedSourceFamilies[id])
+		}
+		status := ProofStatusMissing
+		if len(proofIDs) > 0 {
+			status = ProofStatusSatisfied
+			for _, evidenceID := range proofIDs {
+				item, exists := evidenceByID[evidenceID]
+				if !exists {
+					return fmt.Errorf("%w: candidate references unknown proof Evidence", ErrInvalidInput)
+				}
+				if _, seen := proofEvidenceSeen[item.ID]; !seen {
+					proofInput.Evidence = append(proofInput.Evidence, ProofEvidence{
+						ID: item.ID, InvestigationID: item.InvestigationID, SourceType: item.SourceType,
+						IndependenceGroup: item.IndependenceGroup, Completeness: item.Completeness,
+					})
+					proofEvidenceSeen[item.ID] = struct{}{}
+				}
+			}
+		}
+		proofInput.Assessments = append(proofInput.Assessments, ProofAssessment{
+			ObligationID: id, Status: status, EvidenceIDs: proofIDs,
+		})
+	}
+	proof, err := EvaluateProofs(proofInput)
+	if err != nil {
+		return err
+	}
+	candidate.Confidence = proof.Confidence
+	candidate.Proof = &proof
+	return nil
+}
+
+func isMinimumProofObligation(policy ProofPolicy, obligationID string) bool {
+	for _, id := range policy.MinimumObligationIDs {
+		if id == obligationID {
+			return true
+		}
+	}
+	return false
+}
+
+func candidateMinimumProofEvidenceIDs(candidate Candidate, obligationID string, evidenceByID map[string]Evidence, expectedFamilies []string) []string {
+	wantedFamily := ""
+	switch candidate.FaultType {
+	case ProofFaultSlowSQL:
+		switch obligationID {
+		case "service_latency_increased":
+			wantedFamily = "prometheus"
+		case "slow_query_log_correlated":
+			wantedFamily = "loki"
+		}
+	case ProofFaultMemoryLeak:
+		if obligationID == "same_container_memory_growth" {
+			wantedFamily = "prometheus"
+		}
+	case ProofFaultConfiguration:
+		if obligationID == "configuration_error_log" {
+			wantedFamily = "loki"
+		}
+	case ProofFaultRuntimeResource:
+		if obligationID == "host_or_container_resource_pressure" {
+			wantedFamily = "prometheus"
+		}
+	}
+	if wantedFamily == "" || !containsSourceFamily(expectedFamilies, wantedFamily) {
+		return []string{}
+	}
+	completeIDs := make([]string, 0)
+	partialIDs := make([]string, 0)
+	for _, id := range candidate.SupportEvidenceIDs {
+		item, exists := evidenceByID[id]
+		if exists && independenceFamily(item.IndependenceGroup) == wantedFamily {
+			switch item.Completeness {
+			case "COMPLETE":
+				completeIDs = append(completeIDs, id)
+			case "PARTIAL":
+				partialIDs = append(partialIDs, id)
+			}
+		}
+	}
+	if len(completeIDs) > 0 {
+		return uniqueSorted(completeIDs)
+	}
+	return uniqueSorted(partialIDs)
 }
 
 func registeredTemplate(item Evidence) (queryMetadata, bool, error) {

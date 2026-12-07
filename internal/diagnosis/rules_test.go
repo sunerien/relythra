@@ -52,6 +52,13 @@ func TestAnalyzeSlowQueryLatencyCorrelation(t *testing.T) {
 	if len(candidate.ContradictEvidenceIDs) != 0 || candidate.TriggerChange != "" {
 		t.Fatalf("rule asserted unsupported contradiction or deployment cause: %+v", candidate)
 	}
+	if candidate.Proof == nil || candidate.Proof.PolicyVersion != ProofPolicyVersion ||
+		candidate.Proof.Confidence != candidate.Confidence || candidate.Proof.IndependentSourceGroupCount != 2 ||
+		!proofAssessmentHasStatus(candidate.Proof.Assessments, "service_latency_increased", ProofStatusSatisfied) ||
+		!proofAssessmentHasStatus(candidate.Proof.Assessments, "slow_query_log_correlated", ProofStatusSatisfied) ||
+		!proofAssessmentHasStatus(candidate.Proof.Assessments, "relevant_deployment_change", ProofStatusMissing) {
+		t.Fatalf("slow SQL candidate proof assessment = %+v", candidate.Proof)
+	}
 }
 
 func TestAnalyzeSlowQueryRequiresSameServiceAndInWindowObservations(t *testing.T) {
@@ -281,6 +288,11 @@ func TestAnalyzeContainerMemoryGrowthNeedsThreeIncreasingSamplesFromOneSeries(t 
 				!contains(candidate.MissingRequirements, "independent_memory_corroboration") ||
 				!contains(candidate.MissingRequirements, "memory_leak_causality_unproven") {
 				t.Fatalf("memory trend candidate exceeded its evidence: %+v", candidate)
+			}
+			if candidate.Proof == nil || candidate.Proof.IndependentSourceGroupCount != 1 ||
+				!proofAssessmentHasStatus(candidate.Proof.Assessments, "same_container_memory_growth", ProofStatusSatisfied) ||
+				!proofAssessmentHasStatus(candidate.Proof.Assessments, "oom_or_restart_after_growth", ProofStatusMissing) {
+				t.Fatalf("memory growth proof assessment = %+v", candidate.Proof)
 			}
 		})
 	}
@@ -550,6 +562,11 @@ func TestAnalyzeConfigurationErrorLogSignal(t *testing.T) {
 				!contains(candidate.MissingRequirements, "configuration_error_causality_unproven") {
 				t.Fatalf("configuration signal exceeded its evidence: %+v", candidate)
 			}
+			if candidate.Proof == nil || candidate.Proof.IndependentSourceGroupCount != 1 ||
+				!proofAssessmentHasStatus(candidate.Proof.Assessments, "configuration_error_log", ProofStatusSatisfied) ||
+				!proofAssessmentHasStatus(candidate.Proof.Assessments, "matching_configuration_change", ProofStatusMissing) {
+				t.Fatalf("configuration proof assessment = %+v", candidate.Proof)
+			}
 			if completeness == "PARTIAL" && !contains(candidate.MissingRequirements, "complete_configuration_log_evidence") {
 				t.Fatalf("partial evidence gap missing: %+v", candidate)
 			}
@@ -652,6 +669,18 @@ func TestAnalyzeHostResourcePressureSignal(t *testing.T) {
 		!contains(candidate.MissingRequirements, "host_pressure_causality_unproven") {
 		t.Fatalf("host resource signal exceeded its evidence: %+v", candidate)
 	}
+	if candidate.Proof == nil || candidate.Proof.IndependentSourceGroupCount != 1 || candidate.Proof.Confidence != ConfidenceLow {
+		t.Fatalf("host Prometheus metrics were counted as independent sources: %+v", candidate.Proof)
+	}
+}
+
+func proofAssessmentHasStatus(assessments []ProofAssessment, obligationID, status string) bool {
+	for _, assessment := range assessments {
+		if assessment.ObligationID == obligationID && assessment.Status == status {
+			return true
+		}
+	}
+	return false
 }
 
 func TestAnalyzeHostResourcePressureIgnoresSamplesOutsideCommonWindow(t *testing.T) {
