@@ -811,6 +811,11 @@ func isMinimumProofObligation(policy ProofPolicy, obligationID string) bool {
 }
 
 func candidateMinimumProofEvidenceIDs(candidate Candidate, obligationID string, evidenceByID map[string]Evidence, expectedFamilies []string) []string {
+	if candidate.FaultType == ProofFaultSlowSQL &&
+		(obligationID == "service_latency_observed" || obligationID == "slow_query_log_correlated") {
+		return slowSQLProofEvidenceIDs(candidate, evidenceByID, obligationID)
+	}
+
 	wantedFamily := ""
 	switch candidate.FaultType {
 	case ProofFaultSlowSQL:
@@ -853,6 +858,62 @@ func candidateMinimumProofEvidenceIDs(candidate Candidate, obligationID string, 
 		return uniqueSorted(completeIDs)
 	}
 	return uniqueSorted(partialIDs)
+}
+
+func slowSQLProofEvidenceIDs(candidate Candidate, evidenceByID map[string]Evidence, obligationID string) []string {
+	latencyIDs := make([]string, 0)
+	logIDs := make([]string, 0)
+	for _, id := range candidate.SupportEvidenceIDs {
+		item, exists := evidenceByID[id]
+		if !exists || item.EntityType != "SERVICE" || item.EntityID == nil || *item.EntityID != candidate.EntityID {
+			continue
+		}
+		if item.SourceType == "PROMETHEUS" && item.Completeness != "MISSING" && item.Completeness != "EXPIRED" {
+			latencyIDs = append(latencyIDs, id)
+		}
+		if item.SourceType == "LOKI" && item.Completeness != "MISSING" && item.Completeness != "EXPIRED" {
+			logIDs = append(logIDs, id)
+		}
+	}
+
+	correlatedIDs := make([]string, 0, len(latencyIDs)+len(logIDs))
+	completePairIDs := make([]string, 0, len(latencyIDs)+len(logIDs))
+	for _, latencyID := range latencyIDs {
+		latency := evidenceByID[latencyID]
+		for _, logID := range logIDs {
+			log := evidenceByID[logID]
+			windowStart := maxTime(latency.ObservedStart, log.ObservedStart)
+			windowEnd := minTime(latency.ObservedEnd, log.ObservedEnd)
+			if windowEnd.Before(windowStart) ||
+				!hasLatencySampleInWindow(latency.ValueSummary, windowStart, windowEnd) ||
+				!hasSlowQueryInWindow(log.ValueSummary, windowStart, windowEnd) {
+				continue
+			}
+			correlatedIDs = append(correlatedIDs, latencyID, logID)
+			if latency.Completeness == "COMPLETE" && log.Completeness == "COMPLETE" {
+				completePairIDs = append(completePairIDs, latencyID, logID)
+			}
+		}
+	}
+
+	selectedIDs := correlatedIDs
+	if len(completePairIDs) > 0 {
+		selectedIDs = completePairIDs
+	}
+	if obligationID == "service_latency_observed" {
+		return filterEvidenceIDsByFamily(selectedIDs, evidenceByID, "prometheus")
+	}
+	return filterEvidenceIDsByFamily(selectedIDs, evidenceByID, "loki")
+}
+
+func filterEvidenceIDsByFamily(ids []string, evidenceByID map[string]Evidence, family string) []string {
+	filtered := make([]string, 0, len(ids))
+	for _, id := range ids {
+		if item, exists := evidenceByID[id]; exists && independenceFamily(item.IndependenceGroup) == family {
+			filtered = append(filtered, id)
+		}
+	}
+	return uniqueSorted(filtered)
 }
 
 func registeredTemplate(item Evidence) (queryMetadata, bool, error) {

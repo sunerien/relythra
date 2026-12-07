@@ -54,10 +54,13 @@ func TestAnalyzeSlowQueryLatencyCorrelation(t *testing.T) {
 	}
 	if candidate.Proof == nil || candidate.Proof.PolicyVersion != ProofPolicyVersion ||
 		candidate.Proof.Confidence != candidate.Confidence || candidate.Proof.IndependentSourceGroupCount != 2 ||
-		!proofAssessmentHasStatus(candidate.Proof.Assessments, "service_latency_increased", ProofStatusSatisfied) ||
+		!proofAssessmentHasStatus(candidate.Proof.Assessments, "service_latency_observed", ProofStatusSatisfied) ||
 		!proofAssessmentHasStatus(candidate.Proof.Assessments, "slow_query_log_correlated", ProofStatusSatisfied) ||
 		!proofAssessmentHasStatus(candidate.Proof.Assessments, "relevant_deployment_change", ProofStatusMissing) {
 		t.Fatalf("slow SQL candidate proof assessment = %+v", candidate.Proof)
+	}
+	if proofAssessmentHasStatus(candidate.Proof.Assessments, "service_latency_increased", ProofStatusSatisfied) {
+		t.Fatalf("one latency sample was reported as an increase: %+v", candidate.Proof.Assessments)
 	}
 }
 
@@ -159,6 +162,41 @@ func TestAnalyzeSlowQueryCompletePairIsNotDowngradedByAdditionalPartialEvidence(
 	}
 	if len(result.Candidates) != 1 || result.Candidates[0].Confidence != ConfidenceMedium {
 		t.Fatalf("complete pair was downgraded: %+v", result)
+	}
+}
+
+func TestAnalyzeSlowQueryProofPreservesCorrelatedPartialEvidencePairs(t *testing.T) {
+	start := time.Date(2026, 11, 17, 2, 0, 0, 0, time.UTC)
+	latencyPartialID := "55555555-5555-4555-8555-555555555555"
+	slowQueryPartialID := "66666666-6666-4666-8666-666666666666"
+	result, err := Analyze(context.Background(), AnalysisInput{
+		InvestigationID: ruleTestInvestigationID,
+		Evidence: []Evidence{
+			// Each complete source overlaps only a partial counterpart. There is
+			// no complete correlated pair, so proof selection must retain the
+			// pairs instead of combining complete Evidence from disjoint windows.
+			ruleLatencyEvidence(t, latencyEvidenceID, ruleTestInvestigationID, ruleTestServiceID, "COMPLETE", start, start.Add(5*time.Minute), start.Add(2*time.Minute)),
+			ruleSlowQueryEvidence(t, slowQueryPartialID, ruleTestInvestigationID, ruleTestServiceID, "PARTIAL", start, start.Add(5*time.Minute), start.Add(3*time.Minute)),
+			ruleLatencyEvidence(t, latencyPartialID, ruleTestInvestigationID, ruleTestServiceID, "PARTIAL", start.Add(10*time.Minute), start.Add(15*time.Minute), start.Add(12*time.Minute)),
+			ruleSlowQueryEvidence(t, slowQueryEvidenceID, ruleTestInvestigationID, ruleTestServiceID, "COMPLETE", start.Add(10*time.Minute), start.Add(15*time.Minute), start.Add(13*time.Minute)),
+		},
+	})
+	if err != nil {
+		t.Fatalf("Analyze: %v", err)
+	}
+	if len(result.Candidates) != 1 {
+		t.Fatalf("candidate count = %d, want 1", len(result.Candidates))
+	}
+	candidate := result.Candidates[0]
+	if candidate.Confidence != ConfidenceLow || candidate.Proof == nil || candidate.Proof.Confidence != ConfidenceLow {
+		t.Fatalf("uncorrelated complete Evidence raised confidence: %+v", candidate)
+	}
+	if !proofAssessmentHasStatus(candidate.Proof.Assessments, "service_latency_observed", ProofStatusSatisfied) ||
+		!proofAssessmentHasStatus(candidate.Proof.Assessments, "slow_query_log_correlated", ProofStatusSatisfied) {
+		t.Fatalf("correlated partial proof assessments = %+v", candidate.Proof.Assessments)
+	}
+	if !contains(candidate.Proof.SupportEvidenceIDs, latencyPartialID) || !contains(candidate.Proof.SupportEvidenceIDs, slowQueryPartialID) {
+		t.Fatalf("proof dropped the partial Evidence needed to represent each correlated pair: %v", candidate.Proof.SupportEvidenceIDs)
 	}
 }
 

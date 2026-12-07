@@ -26,9 +26,9 @@ func TestProofPolicyCatalogHasFourVersionedFaultTypes(t *testing.T) {
 	}
 	policy, _ := LookupProofPolicy(ProofFaultSlowSQL)
 	policy.MinimumObligationIDs[0] = "mutated"
-	policy.ExpectedSourceFamilies["service_latency_increased"][0] = "mutated"
+	policy.ExpectedSourceFamilies["service_latency_observed"][0] = "mutated"
 	again, _ := LookupProofPolicy(ProofFaultSlowSQL)
-	if again.MinimumObligationIDs[0] == "mutated" || again.ExpectedSourceFamilies["service_latency_increased"][0] == "mutated" {
+	if again.MinimumObligationIDs[0] == "mutated" || again.ExpectedSourceFamilies["service_latency_observed"][0] == "mutated" {
 		t.Fatal("mutating returned policy changed the registered catalog")
 	}
 }
@@ -47,7 +47,7 @@ func TestEvaluateProofsConfidenceLevels(t *testing.T) {
 		{
 			name: "all obligations and independent complete evidence",
 			assess: []ProofAssessment{
-				proofSatisfied("service_latency_increased", "10000000-0000-4000-8000-000000000001"),
+				proofSatisfied("service_latency_observed", "10000000-0000-4000-8000-000000000001"),
 				proofSatisfied("slow_query_log_correlated", "10000000-0000-4000-8000-000000000002"),
 				proofSatisfied("relevant_deployment_change", "10000000-0000-4000-8000-000000000003"),
 				proofSatisfied("resource_and_traffic_alternatives_checked", "10000000-0000-4000-8000-000000000004"),
@@ -63,7 +63,7 @@ func TestEvaluateProofsConfidenceLevels(t *testing.T) {
 		{
 			name: "minimum evidence from independent sources with open high obligations",
 			assess: []ProofAssessment{
-				proofSatisfied("service_latency_increased", "10000000-0000-4000-8000-000000000001"),
+				proofSatisfied("service_latency_observed", "10000000-0000-4000-8000-000000000001"),
 				proofSatisfied("slow_query_log_correlated", "10000000-0000-4000-8000-000000000002"),
 			},
 			evidence: []ProofEvidence{
@@ -90,7 +90,7 @@ func TestEvaluateProofsConfidenceLevels(t *testing.T) {
 		{
 			name: "missing minimum proof is inconclusive",
 			assess: []ProofAssessment{
-				proofSatisfied("service_latency_increased", "10000000-0000-4000-8000-000000000001"),
+				proofSatisfied("service_latency_observed", "10000000-0000-4000-8000-000000000001"),
 			},
 			evidence: []ProofEvidence{proofEvidence("10000000-0000-4000-8000-000000000001", "prometheus:latency", "COMPLETE")},
 			temporal: true, scope: true, want: ConfidenceInconclusive,
@@ -99,7 +99,7 @@ func TestEvaluateProofsConfidenceLevels(t *testing.T) {
 		{
 			name: "minimum contradiction is inconclusive",
 			assess: []ProofAssessment{
-				proofContradicted("service_latency_increased", "10000000-0000-4000-8000-000000000001"),
+				proofContradicted("service_latency_observed", "10000000-0000-4000-8000-000000000001"),
 				proofSatisfied("slow_query_log_correlated", "10000000-0000-4000-8000-000000000002"),
 			},
 			evidence: []ProofEvidence{
@@ -112,7 +112,7 @@ func TestEvaluateProofsConfidenceLevels(t *testing.T) {
 		{
 			name: "partial evidence caps at low",
 			assess: []ProofAssessment{
-				proofSatisfied("service_latency_increased", "10000000-0000-4000-8000-000000000001"),
+				proofSatisfied("service_latency_observed", "10000000-0000-4000-8000-000000000001"),
 				proofSatisfied("slow_query_log_correlated", "10000000-0000-4000-8000-000000000002"),
 			},
 			evidence: []ProofEvidence{
@@ -125,7 +125,7 @@ func TestEvaluateProofsConfidenceLevels(t *testing.T) {
 		{
 			name: "time or scope mismatch prevents high confidence",
 			assess: []ProofAssessment{
-				proofSatisfied("service_latency_increased", "10000000-0000-4000-8000-000000000001"),
+				proofSatisfied("service_latency_observed", "10000000-0000-4000-8000-000000000001"),
 				proofSatisfied("slow_query_log_correlated", "10000000-0000-4000-8000-000000000002"),
 				proofSatisfied("relevant_deployment_change", "10000000-0000-4000-8000-000000000003"),
 				proofSatisfied("resource_and_traffic_alternatives_checked", "10000000-0000-4000-8000-000000000004"),
@@ -142,7 +142,7 @@ func TestEvaluateProofsConfidenceLevels(t *testing.T) {
 		{
 			name: "significant nonminimum contradiction blocks high",
 			assess: []ProofAssessment{
-				proofSatisfied("service_latency_increased", "10000000-0000-4000-8000-000000000001"),
+				proofSatisfied("service_latency_observed", "10000000-0000-4000-8000-000000000001"),
 				proofSatisfied("slow_query_log_correlated", "10000000-0000-4000-8000-000000000002"),
 				proofSatisfied("relevant_deployment_change", "10000000-0000-4000-8000-000000000003"),
 				proofContradicted("resource_and_traffic_alternatives_checked", "10000000-0000-4000-8000-000000000004"),
@@ -193,7 +193,7 @@ func TestEvaluateProofsExpiredRequiredEvidenceIsInconclusive(t *testing.T) {
 		InvestigationID: proofTestInvestigationID,
 		FaultType:       ProofFaultSlowSQL,
 		Assessments: []ProofAssessment{
-			{ObligationID: "service_latency_increased", Status: ProofStatusMissing},
+			{ObligationID: "service_latency_observed", Status: ProofStatusMissing},
 			proofSatisfied("slow_query_log_correlated", "10000000-0000-4000-8000-000000000002"),
 		},
 		Evidence: []ProofEvidence{
@@ -257,7 +257,7 @@ func TestEvaluateProofsConflictingCandidatesAreInconclusive(t *testing.T) {
 		InvestigationID: proofTestInvestigationID,
 		FaultType:       ProofFaultSlowSQL,
 		Assessments: []ProofAssessment{
-			proofSatisfied("service_latency_increased", "10000000-0000-4000-8000-000000000001"),
+			proofSatisfied("service_latency_observed", "10000000-0000-4000-8000-000000000001"),
 			proofSatisfied("slow_query_log_correlated", "10000000-0000-4000-8000-000000000002"),
 		},
 		Evidence: []ProofEvidence{
@@ -282,7 +282,7 @@ func TestEvaluateProofsRejectsInvalidEvidenceAndObligations(t *testing.T) {
 		InvestigationID: proofTestInvestigationID,
 		FaultType:       ProofFaultSlowSQL,
 		Assessments: []ProofAssessment{
-			proofSatisfied("service_latency_increased", "10000000-0000-4000-8000-000000000001"),
+			proofSatisfied("service_latency_observed", "10000000-0000-4000-8000-000000000001"),
 			proofSatisfied("slow_query_log_correlated", "10000000-0000-4000-8000-000000000002"),
 		},
 		Evidence: []ProofEvidence{
@@ -345,7 +345,7 @@ func TestEvaluateProofsOutputIsDeterministicAndSorted(t *testing.T) {
 		FaultType:       ProofFaultSlowSQL,
 		Assessments: []ProofAssessment{
 			proofSatisfied("slow_query_log_correlated", "10000000-0000-4000-8000-000000000002"),
-			proofSatisfied("service_latency_increased", "10000000-0000-4000-8000-000000000001"),
+			proofSatisfied("service_latency_observed", "10000000-0000-4000-8000-000000000001"),
 		},
 		Evidence: []ProofEvidence{
 			proofEvidence("10000000-0000-4000-8000-000000000002", "loki:slow-query", "COMPLETE"),

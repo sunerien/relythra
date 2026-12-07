@@ -89,7 +89,7 @@ var proofPolicies = map[string]ProofPolicy{
 	ProofFaultSlowSQL: {
 		FaultType: ProofFaultSlowSQL,
 		MinimumObligationIDs: []string{
-			"service_latency_increased",
+			"service_latency_observed",
 			"slow_query_log_correlated",
 		},
 		HighConfidenceObligationIDs: []string{
@@ -97,7 +97,7 @@ var proofPolicies = map[string]ProofPolicy{
 			"resource_and_traffic_alternatives_checked",
 		},
 		ExpectedSourceFamilies: map[string][]string{
-			"service_latency_increased":                 {"prometheus"},
+			"service_latency_observed":                  {"prometheus"},
 			"slow_query_log_correlated":                 {"loki"},
 			"relevant_deployment_change":                {"deployment", "github"},
 			"resource_and_traffic_alternatives_checked": {"prometheus", "grafana"},
