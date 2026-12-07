@@ -425,34 +425,36 @@ func ingestOneGrafanaAlert(
 	result := GrafanaAlertResult{Alert: alert, IncidentID: incidentID, MatchState: matchState, Created: created, Duplicate: !created}
 	if matched {
 		var investigationID string
+		var investigationServiceID string
+		var investigationEnvironment string
 		err := tx.QueryRowContext(ctx, `
-			SELECT id::text FROM investigations WHERE incident_id = $1 ORDER BY attempt DESC LIMIT 1
-		`, incidentID).Scan(&investigationID)
-		if err == nil {
-			result.InvestigationID = investigationID
-		} else if !errors.Is(err, sql.ErrNoRows) {
+			SELECT id::text, service_id::text, environment
+			FROM investigations WHERE incident_id = $1 ORDER BY attempt DESC LIMIT 1
+		`, incidentID).Scan(&investigationID, &investigationServiceID, &investigationEnvironment)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return GrafanaAlertResult{}, fmt.Errorf("read Grafana investigation: %w", err)
+		}
+		if err == nil && investigationServiceID == serviceID && investigationEnvironment == environment {
+			result.InvestigationID = investigationID
 		}
 	}
 	if matched && input.Status == "FIRING" {
 		var investigationID string
+		var investigationServiceID string
+		var investigationEnvironment string
+		var investigationAttempt int
 		err := tx.QueryRowContext(ctx, `
-			SELECT id::text FROM investigations WHERE incident_id = $1 ORDER BY attempt DESC LIMIT 1
-		`, incidentID).Scan(&investigationID)
+			SELECT id::text, service_id::text, environment, attempt
+			FROM investigations WHERE incident_id = $1 ORDER BY attempt DESC LIMIT 1 FOR UPDATE
+		`, incidentID).Scan(&investigationID, &investigationServiceID, &investigationEnvironment, &investigationAttempt)
 		if errors.Is(err, sql.ErrNoRows) {
-			err = tx.QueryRowContext(ctx, `
-				INSERT INTO investigations (incident_id, service_id, environment)
-				VALUES ($1, $2, $3) RETURNING id::text
-			`, incidentID, serviceID, environment).Scan(&investigationID)
-			if err == nil {
-				_, err = tx.ExecContext(ctx, `
-					INSERT INTO investigation_transition_audits (investigation_id, from_status, to_status, version)
-					VALUES ($1, NULL, 'RECEIVED', 1)
-				`, investigationID)
-			}
+			err = nil
+			investigationID, err = createGrafanaRemapInvestigationTx(ctx, tx, incidentID, serviceID, environment, 1)
+		} else if err == nil && (investigationServiceID != serviceID || investigationEnvironment != environment) {
+			investigationID, err = createGrafanaRemapInvestigationTx(ctx, tx, incidentID, serviceID, environment, investigationAttempt+1)
 		}
 		if err != nil {
-			return GrafanaAlertResult{}, fmt.Errorf("create or find Grafana investigation: %w", err)
+			return GrafanaAlertResult{}, fmt.Errorf("select Grafana investigation: %w", err)
 		}
 		result.InvestigationID = investigationID
 		if err := enqueueInvestigationCollectionJobTx(ctx, tx, investigationID); err != nil {

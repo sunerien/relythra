@@ -745,6 +745,37 @@ func TestRemapResolvedAlertDoesNotReuseTerminalInvestigationWithOldMapping(t *te
 	if oldStatus != string(domain.InvestigationCompleted) || oldServiceID != fixture.serviceID {
 		t.Fatalf("historical Investigation status/service=%q/%q, want COMPLETED/%q", oldStatus, oldServiceID, fixture.serviceID)
 	}
+
+	// A webhook can arrive after a manual remap. It must not attach evidence to
+	// the old service's terminal Investigation, and a new firing window must
+	// receive a new attempt owned by the remapped service.
+	resolvedInput.ServiceSlug = "billing-api"
+	resolvedReplay, err := repository.IngestGrafanaAlerts(ctx, []GrafanaAlertInput{resolvedInput}, "remap-resolved-webhook-replay", filter)
+	if err != nil {
+		t.Fatalf("ingest resolved webhook after remap: %v", err)
+	}
+	if len(resolvedReplay) != 1 || resolvedReplay[0].InvestigationID != "" {
+		t.Fatalf("resolved webhook after remap = %+v, want no mismatched Investigation", resolvedReplay)
+	}
+
+	firingInput := resolvedInput
+	firingInput.Status = "FIRING"
+	firingInput.EndsAt = nil
+	firing, err := repository.IngestGrafanaAlerts(ctx, []GrafanaAlertInput{firingInput}, "remap-firing-webhook-replay", filter)
+	if err != nil {
+		t.Fatalf("ingest firing webhook after remap: %v", err)
+	}
+	if len(firing) != 1 || firing[0].InvestigationID == "" || firing[0].InvestigationID == current.InvestigationID {
+		t.Fatalf("firing webhook after remap = %+v, want a new matching attempt", firing)
+	}
+	var attempt int
+	var newServiceID string
+	if err := db.QueryRowContext(ctx, `SELECT attempt, service_id::text FROM investigations WHERE id=$1`, firing[0].InvestigationID).Scan(&attempt, &newServiceID); err != nil {
+		t.Fatalf("read webhook-created Investigation: %v", err)
+	}
+	if attempt != 2 || newServiceID != remappedServiceID {
+		t.Fatalf("webhook Investigation attempt/service=%d/%q, want 2/%q", attempt, newServiceID, remappedServiceID)
+	}
 }
 
 func TestCreateEventRejectsInvalidTimeWindows(t *testing.T) {
