@@ -14,6 +14,7 @@ import (
 	prometheusconnector "github.com/Weiki886/relythra/internal/connector/prometheus"
 	runtimeconnector "github.com/Weiki886/relythra/internal/connector/runtime"
 	"github.com/Weiki886/relythra/internal/datasource"
+	"github.com/Weiki886/relythra/internal/diagnosis"
 	"github.com/Weiki886/relythra/internal/domain"
 	"github.com/Weiki886/relythra/internal/evidence"
 	"github.com/Weiki886/relythra/internal/security/redact"
@@ -30,6 +31,7 @@ const (
 	collectionMaxSeries             = 2
 	collectionMaxPoints             = int(datasource.MaxQueryWindow/collectionQueryStep) + 1
 	collectionRuntimeLines          = 20
+	collectionDiagnosisEvidence     = 100
 	collectionRuntimeBytes          = 32 * 1024
 	collectionGitHubCandidates      = 4 // Four candidates × seven 10s-bounded requests stays below the 10m lease.
 	collectionGitHubMaxFiles        = 4
@@ -54,6 +56,9 @@ type collectionRepository interface {
 	ListInvestigationDeploymentCandidates(context.Context, string) ([]store.DeploymentEvent, error)
 	PersistGitHubEvidence(context.Context, githubconnector.Result, evidence.GitHubEvidenceContext, *redact.Filter) (store.Evidence, bool, error)
 	PersistEvidence(context.Context, evidence.Record) (store.Evidence, bool, error)
+	GetInvestigationTimeline(context.Context, string, store.InvestigationTimelineFilter, int, int) (store.InvestigationTimeline, error)
+	TransitionInvestigation(context.Context, string, int64, domain.InvestigationStatus) (store.Investigation, error)
+	FinishInvestigationCollectionJob(context.Context, string, string, int64, domain.InvestigationStatus) (bool, error)
 	CompleteInvestigationCollectionJob(context.Context, string, string) (bool, error)
 	RetryInvestigationCollectionJob(context.Context, string, string, string, time.Duration) (bool, error)
 }
@@ -150,6 +155,9 @@ func (processor *CollectionProcessor) Process(ctx context.Context, job store.Inv
 			return processor.retry(ctx, job, "mapping_scope_conflict")
 		}
 	}
+	if err := processor.advanceInvestigationToCollection(ctx, &investigation); err != nil {
+		return processor.retry(ctx, job, "investigation_state_transition_failed")
+	}
 
 	prometheusMappings := 0
 	retryCode := ""
@@ -209,7 +217,13 @@ func (processor *CollectionProcessor) Process(ctx context.Context, job store.Inv
 	if retryCode != "" {
 		return processor.retryAfter(ctx, job, retryCode, retryAfter)
 	}
-	completed, err := processor.repository.CompleteInvestigationCollectionJob(ctx, job.ID, job.LeaseToken)
+	terminalStatus, err := processor.analyzeInvestigation(ctx, &investigation)
+	if err != nil {
+		return processor.retry(ctx, job, "diagnosis_failed")
+	}
+	completed, err := processor.repository.FinishInvestigationCollectionJob(
+		ctx, job.ID, job.LeaseToken, investigation.Version, terminalStatus,
+	)
 	if err != nil {
 		return errors.New("collection task completion failed")
 	}
@@ -217,6 +231,87 @@ func (processor *CollectionProcessor) Process(ctx context.Context, job store.Inv
 		return errCollectionLeaseLost
 	}
 	return nil
+}
+
+func (processor *CollectionProcessor) advanceInvestigationToCollection(ctx context.Context, investigation *store.InvestigationContext) error {
+	switch investigation.Status {
+	case domain.InvestigationReceived:
+		if err := processor.transitionInvestigation(ctx, investigation, domain.InvestigationMatched); err != nil {
+			return err
+		}
+		fallthrough
+	case domain.InvestigationMatched:
+		return processor.transitionInvestigation(ctx, investigation, domain.InvestigationCollecting)
+	case domain.InvestigationCollecting, domain.InvestigationHypothesizing, domain.InvestigationVerifying:
+		return nil
+	default:
+		return domain.ErrInvalidTransition
+	}
+}
+
+func (processor *CollectionProcessor) transitionInvestigation(
+	ctx context.Context, investigation *store.InvestigationContext, to domain.InvestigationStatus,
+) error {
+	updated, err := processor.repository.TransitionInvestigation(ctx, investigation.InvestigationID, investigation.Version, to)
+	if err != nil {
+		return err
+	}
+	investigation.Status = updated.Status
+	investigation.Version = updated.Version
+	return nil
+}
+
+func (processor *CollectionProcessor) analyzeInvestigation(
+	ctx context.Context, investigation *store.InvestigationContext,
+) (domain.InvestigationStatus, error) {
+	if investigation.Status == domain.InvestigationCollecting {
+		if err := processor.transitionInvestigation(ctx, investigation, domain.InvestigationHypothesizing); err != nil {
+			return domain.InvestigationFailed, err
+		}
+	}
+	if investigation.Status != domain.InvestigationHypothesizing && investigation.Status != domain.InvestigationVerifying {
+		return domain.InvestigationFailed, domain.ErrInvalidTransition
+	}
+	timeline, err := processor.repository.GetInvestigationTimeline(
+		ctx, investigation.InvestigationID, store.InvestigationTimelineFilter{}, collectionDiagnosisEvidence, 0,
+	)
+	if err != nil {
+		return domain.InvestigationFailed, err
+	}
+	analysis := diagnosis.AnalysisResult{
+		RuleSetVersion: diagnosis.RuleSetVersion,
+		Status:         diagnosis.StatusInconclusive,
+		Candidates:     []diagnosis.Candidate{},
+	}
+	if timeline.HasMore || timeline.Total > len(timeline.Items) {
+		analysis.MissingRequirements = []string{"complete_evidence_snapshot"}
+	} else {
+		evidenceItems := make([]diagnosis.Evidence, 0, len(timeline.Items))
+		for _, item := range timeline.Items {
+			evidenceItems = append(evidenceItems, diagnosis.Evidence{
+				ID: item.ID, InvestigationID: item.InvestigationID, SourceType: item.SourceType,
+				EntityType: item.EntityType, EntityID: item.EntityID, ObservedStart: item.ObservedStart,
+				ObservedEnd: item.ObservedEnd, QueryParameters: item.QueryParameters,
+				ValueSummary: item.ValueSummary, Completeness: item.Completeness,
+				IndependenceGroup: item.IndependenceGroup,
+			})
+		}
+		analysis, err = diagnosis.Analyze(ctx, diagnosis.AnalysisInput{
+			InvestigationID: investigation.InvestigationID, Evidence: evidenceItems,
+		})
+		if err != nil {
+			return domain.InvestigationFailed, err
+		}
+	}
+	if investigation.Status == domain.InvestigationHypothesizing {
+		if err := processor.transitionInvestigation(ctx, investigation, domain.InvestigationVerifying); err != nil {
+			return domain.InvestigationFailed, err
+		}
+	}
+	if analysis.Status == diagnosis.StatusCandidatesFound {
+		return domain.InvestigationCompleted, nil
+	}
+	return domain.InvestigationInsufficientEvidence, nil
 }
 
 var runtimeBundleTemplates = []string{"runtime.containers.v1", "runtime.host.v1", "runtime.events.v1"}

@@ -45,7 +45,7 @@ func (repository *Postgres) ClaimInvestigationCollectionJobs(
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	if _, err := tx.ExecContext(ctx, `
+	rows, err := tx.QueryContext(ctx, `
 		WITH exhausted AS (
 			SELECT id
 			FROM investigation_collection_jobs
@@ -53,16 +53,54 @@ func (repository *Postgres) ClaimInvestigationCollectionJobs(
 			ORDER BY locked_until, created_at, id
 			FOR UPDATE SKIP LOCKED
 			LIMIT $2
+		), failed AS (
+			UPDATE investigation_collection_jobs jobs
+			SET status='FAILED', locked_until=NULL, lease_token=NULL, last_error_code='lease_expired'
+			FROM exhausted
+			WHERE jobs.id=exhausted.id
+			RETURNING jobs.investigation_id::text
 		)
-		UPDATE investigation_collection_jobs jobs
-		SET status='FAILED', locked_until=NULL, lease_token=NULL, last_error_code='lease_expired'
-		FROM exhausted
-		WHERE jobs.id=exhausted.id
-	`, collectionJobMaxAttempts, collectionJobMaxBatchSize); err != nil {
+		SELECT investigation_id FROM failed
+	`, collectionJobMaxAttempts, collectionJobMaxBatchSize)
+	if err != nil {
 		return nil, fmt.Errorf("fail exhausted collection job leases: %w", err)
 	}
+	var exhaustedInvestigationIDs []string
+	for rows.Next() {
+		var investigationID string
+		if err := rows.Scan(&investigationID); err != nil {
+			rows.Close()
+			return nil, fmt.Errorf("scan exhausted investigation lease: %w", err)
+		}
+		exhaustedInvestigationIDs = append(exhaustedInvestigationIDs, investigationID)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return nil, fmt.Errorf("read exhausted investigation leases: %w", err)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, fmt.Errorf("close exhausted investigation leases: %w", err)
+	}
+	for _, investigationID := range exhaustedInvestigationIDs {
+		var status string
+		if err := tx.QueryRowContext(ctx, `SELECT status FROM investigations WHERE id=$1 FOR UPDATE`, investigationID).Scan(&status); err != nil {
+			return nil, fmt.Errorf("lock exhausted investigation: %w", err)
+		}
+		investigation := domain.Investigation{Status: domain.InvestigationStatus(status)}
+		if investigation.Status == domain.InvestigationCompleted || investigation.Status == domain.InvestigationInsufficientEvidence || investigation.Status == domain.InvestigationFailed {
+			continue
+		}
+		if err := investigation.Transition(domain.InvestigationFailed); err != nil {
+			return nil, fmt.Errorf("%w: %v", ErrInvalidTransition, err)
+		}
+		if _, err := tx.ExecContext(ctx, `
+			UPDATE investigations SET status='FAILED', version=version+1, completed_at=now(), updated_at=now() WHERE id=$1
+		`, investigationID); err != nil {
+			return nil, fmt.Errorf("fail exhausted investigation: %w", err)
+		}
+	}
 
-	rows, err := tx.QueryContext(ctx, `
+	rows, err = tx.QueryContext(ctx, `
 		WITH candidates AS (
 			SELECT id
 			FROM investigation_collection_jobs
@@ -132,6 +170,70 @@ func (repository *Postgres) CompleteInvestigationCollectionJob(
 	return changed == 1, nil
 }
 
+// FinishInvestigationCollectionJob commits the final Investigation state and
+// collection lease together, so a crash cannot leave one complete without the other.
+func (repository *Postgres) FinishInvestigationCollectionJob(
+	ctx context.Context,
+	jobID string,
+	leaseToken string,
+	expectedVersion int64,
+	terminalStatus domain.InvestigationStatus,
+) (bool, error) {
+	if !domain.IsID(jobID) || !domain.IsID(leaseToken) || expectedVersion < 1 ||
+		(terminalStatus != domain.InvestigationCompleted && terminalStatus != domain.InvestigationInsufficientEvidence && terminalStatus != domain.InvestigationFailed) {
+		return false, ErrInvalidInput
+	}
+	tx, err := repository.db.BeginTx(ctx, nil)
+	if err != nil {
+		return false, fmt.Errorf("begin investigation completion: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	var investigationID string
+	err = tx.QueryRowContext(ctx, `
+		SELECT investigation_id::text
+		FROM investigation_collection_jobs
+		WHERE id=$1 AND status='RUNNING' AND lease_token=$2 AND locked_until > now()
+		FOR UPDATE
+	`, jobID, leaseToken).Scan(&investigationID)
+	if err == sql.ErrNoRows {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("lock active investigation collection job: %w", err)
+	}
+	var currentStatus string
+	var currentVersion int64
+	if err := tx.QueryRowContext(ctx, `
+		SELECT status, version FROM investigations WHERE id=$1 FOR UPDATE
+	`, investigationID).Scan(&currentStatus, &currentVersion); err != nil {
+		return false, fmt.Errorf("lock investigation for completion: %w", err)
+	}
+	if currentVersion != expectedVersion {
+		return false, fmt.Errorf("%w: investigation version is %d, expected %d", ErrConflict, currentVersion, expectedVersion)
+	}
+	investigation := domain.Investigation{Status: domain.InvestigationStatus(currentStatus)}
+	if err := investigation.Transition(terminalStatus); err != nil {
+		return false, fmt.Errorf("%w: %v", ErrInvalidTransition, err)
+	}
+	if _, err := tx.ExecContext(ctx, `
+		UPDATE investigations SET status=$2, version=version+1, completed_at=now(), updated_at=now() WHERE id=$1
+	`, investigationID, terminalStatus); err != nil {
+		return false, fmt.Errorf("persist terminal investigation status: %w", err)
+	}
+	if _, err := tx.ExecContext(ctx, `
+		UPDATE investigation_collection_jobs
+		SET status='COMPLETED', locked_until=NULL, lease_token=NULL, last_error_code=NULL
+		WHERE id=$1 AND status='RUNNING' AND lease_token=$2
+	`, jobID, leaseToken); err != nil {
+		return false, fmt.Errorf("complete investigation collection job: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return false, fmt.Errorf("commit investigation completion: %w", err)
+	}
+	return true, nil
+}
+
 // RetryInvestigationCollectionJob stores only a stable error code. A retry is
 // scheduled with a caller-provided bounded delay; exhausted attempts become
 // terminal and cannot be resurrected by a late Worker.
@@ -145,20 +247,44 @@ func (repository *Postgres) RetryInvestigationCollectionJob(
 	if !domain.IsID(jobID) || !domain.IsID(leaseToken) || !collectionJobErrorCodePattern.MatchString(errorCode) || delay < 0 || (delay > 0 && delay < time.Microsecond) || delay > collectionJobMaxRetryDelay {
 		return false, ErrInvalidInput
 	}
-	var status string
-	err := repository.db.QueryRowContext(ctx, `
+	tx, err := repository.db.BeginTx(ctx, nil)
+	if err != nil {
+		return false, fmt.Errorf("begin investigation collection retry: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	var investigationID, status string
+	err = tx.QueryRowContext(ctx, `
 		UPDATE investigation_collection_jobs
 		SET status=CASE WHEN attempt_count >= $4 THEN 'FAILED' ELSE 'PENDING' END,
 			available_at=CASE WHEN attempt_count >= $4 THEN available_at ELSE now()+($5::bigint * interval '1 microsecond') END,
 			locked_until=NULL, lease_token=NULL, last_error_code=$3
 		WHERE id=$1 AND status='RUNNING' AND lease_token=$2 AND locked_until > now()
-		RETURNING status
-	`, jobID, leaseToken, errorCode, collectionJobMaxAttempts, delay.Microseconds()).Scan(&status)
+		RETURNING investigation_id::text, status
+	`, jobID, leaseToken, errorCode, collectionJobMaxAttempts, delay.Microseconds()).Scan(&investigationID, &status)
 	if err == sql.ErrNoRows {
 		return false, nil
 	}
 	if err != nil {
 		return false, fmt.Errorf("reschedule investigation collection job: %w", err)
+	}
+	if status == "FAILED" {
+		var currentStatus string
+		var version int64
+		if err := tx.QueryRowContext(ctx, `SELECT status, version FROM investigations WHERE id=$1 FOR UPDATE`, investigationID).Scan(&currentStatus, &version); err != nil {
+			return false, fmt.Errorf("lock exhausted investigation: %w", err)
+		}
+		investigation := domain.Investigation{Status: domain.InvestigationStatus(currentStatus)}
+		if err := investigation.Transition(domain.InvestigationFailed); err != nil {
+			return false, fmt.Errorf("%w: %v", ErrInvalidTransition, err)
+		}
+		if _, err := tx.ExecContext(ctx, `
+			UPDATE investigations SET status='FAILED', version=$2, completed_at=now(), updated_at=now() WHERE id=$1
+		`, investigationID, version+1); err != nil {
+			return false, fmt.Errorf("fail exhausted investigation: %w", err)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return false, fmt.Errorf("commit investigation collection retry: %w", err)
 	}
 	return status == "FAILED", nil
 }

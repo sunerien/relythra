@@ -72,6 +72,27 @@ func TestDomainSchemaMigratesAndRollsBack(t *testing.T) {
 	assertCollectionJobLeaseSchema(t, ctx, db, schema)
 
 	assertGrafanaEvidenceSource(t, ctx, db, true)
+	failureFixture := insertDomainFixture(t, ctx, db, "failure-transition")
+	if _, err := db.ExecContext(ctx, `
+		UPDATE investigations SET status='FAILED', completed_at=now(), version=2 WHERE id=$1
+	`, failureFixture.investigationID); err != nil {
+		t.Fatalf("allow RECEIVED investigation to fail after retry exhaustion: %v", err)
+	}
+	var rollbackInvestigationID string
+	if err := db.QueryRowContext(ctx, `
+		INSERT INTO investigations (incident_id, service_id, environment, attempt)
+		VALUES ($1, $2, 'prod', 2) RETURNING id::text
+	`, failureFixture.incidentID, failureFixture.serviceID).Scan(&rollbackInvestigationID); err != nil {
+		t.Fatalf("insert investigation for failure-transition rollback check: %v", err)
+	}
+	if err := goose.DownContext(ctx, db, "."); err != nil {
+		t.Fatalf("roll back investigation failure transitions migration: %v", err)
+	}
+	if _, err := db.ExecContext(ctx, `
+		UPDATE investigations SET status='FAILED', completed_at=now(), version=2 WHERE id=$1
+	`, rollbackInvestigationID); err == nil {
+		t.Fatal("investigation failure transition remained enabled after migration rollback")
+	}
 	if err := goose.DownContext(ctx, db, "."); err != nil {
 		t.Fatalf("roll back collection job leases migration: %v", err)
 	}
@@ -185,11 +206,14 @@ func TestDomainSchemaMigratesAndRollsBack(t *testing.T) {
 		}
 	}
 
-	fixture := insertDomainFixture(t, ctx, db)
+	fixture := insertDomainFixture(t, ctx, db, "domain-schema")
 	assertDomainConstraints(t, ctx, db, fixture)
 	var count int
 
 	assertGrafanaEvidenceSource(t, ctx, db, true)
+	if err := goose.DownContext(ctx, db, "."); err != nil {
+		t.Fatalf("roll back investigation failure transitions migration: %v", err)
+	}
 	if err := goose.DownContext(ctx, db, "."); err != nil {
 		t.Fatalf("roll back collection job leases migration: %v", err)
 	}
@@ -481,7 +505,7 @@ type domainFixture struct {
 	alertKey           string
 }
 
-func insertDomainFixture(t *testing.T, ctx context.Context, db *sql.DB) domainFixture {
+func insertDomainFixture(t *testing.T, ctx context.Context, db *sql.DB, slug string) domainFixture {
 	t.Helper()
 
 	fixture := domainFixture{
@@ -492,9 +516,9 @@ func insertDomainFixture(t *testing.T, ctx context.Context, db *sql.DB) domainFi
 	}
 	if err := db.QueryRowContext(ctx, `
 		INSERT INTO projects (slug, name)
-		VALUES ('checkout', 'Checkout')
+		VALUES ($1, $1)
 		RETURNING id::text
-	`).Scan(&fixture.projectID); err != nil {
+	`, slug).Scan(&fixture.projectID); err != nil {
 		t.Fatalf("insert project: %v", err)
 	}
 	if err := db.QueryRowContext(ctx, `

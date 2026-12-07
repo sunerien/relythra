@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"testing"
 	"time"
+
+	"github.com/Weiki886/relythra/internal/domain"
 )
 
 func TestCollectionJobsClaimLeaseRetryAndCompletion(t *testing.T) {
@@ -164,6 +166,10 @@ func TestCollectionJobsConcurrentClaimsAndRetryExhaustion(t *testing.T) {
 	if status != "FAILED" || token != nil {
 		t.Fatalf("exhausted job status=%q lease_token=%v, want FAILED and no token", status, token)
 	}
+	failedContext, err := repository.GetInvestigationContext(ctx, retryable.InvestigationID)
+	if err != nil || failedContext.Status != "FAILED" || failedContext.CompletedAt == nil {
+		t.Fatalf("exhausted Investigation=%+v err=%v, want terminal FAILED", failedContext, err)
+	}
 
 	crashed := fixtureAlertInput(fixture, "collection-concurrent-crashed")
 	crashed.ProjectSlug = "collection-concurrent"
@@ -192,5 +198,55 @@ func TestCollectionJobsConcurrentClaimsAndRetryExhaustion(t *testing.T) {
 	}
 	if status != "FAILED" || token != nil {
 		t.Fatalf("crashed-worker exhausted job status=%q lease_token=%v, want FAILED and no token", status, token)
+	}
+	crashedContext, err := repository.GetInvestigationContext(ctx, created[0].InvestigationID)
+	if err != nil || crashedContext.Status != domain.InvestigationFailed || crashedContext.CompletedAt == nil {
+		t.Fatalf("crashed-worker exhausted Investigation=%+v err=%v, want terminal FAILED", crashedContext, err)
+	}
+}
+
+func TestFinishInvestigationCollectionJobAtomicallySetsTerminalStatus(t *testing.T) {
+	db := openStoreTestDB(t)
+	ctx := context.Background()
+	fixture := insertStoreFixture(t, ctx, db, "collection-terminal")
+	repository := NewPostgres(db)
+	input := fixtureAlertInput(fixture, "collection-terminal-alert")
+	input.ProjectSlug = "collection-terminal"
+	filter := mustGrafanaEvidenceFilter(t)
+	created, err := repository.IngestGrafanaAlerts(ctx, []GrafanaAlertInput{input}, "collection-terminal-request", filter)
+	if err != nil || len(created) != 1 {
+		t.Fatalf("create investigation=%+v err=%v", created, err)
+	}
+	investigation, err := repository.GetInvestigationContext(ctx, created[0].InvestigationID)
+	if err != nil {
+		t.Fatalf("read investigation: %v", err)
+	}
+	for _, status := range []domain.InvestigationStatus{
+		domain.InvestigationMatched,
+		domain.InvestigationCollecting,
+		domain.InvestigationHypothesizing,
+		domain.InvestigationVerifying,
+	} {
+		updated, err := repository.TransitionInvestigation(ctx, investigation.InvestigationID, investigation.Version, status)
+		if err != nil {
+			t.Fatalf("transition to %s: %v", status, err)
+		}
+		investigation.Status, investigation.Version = updated.Status, updated.Version
+	}
+	jobs, err := repository.ClaimInvestigationCollectionJobs(ctx, 1, 30*time.Second)
+	if err != nil || len(jobs) != 1 || jobs[0].InvestigationID != investigation.InvestigationID {
+		t.Fatalf("claim collection job=%+v err=%v", jobs, err)
+	}
+	completed, err := repository.FinishInvestigationCollectionJob(ctx, jobs[0].ID, jobs[0].LeaseToken, investigation.Version, domain.InvestigationCompleted)
+	if err != nil || !completed {
+		t.Fatalf("finish collection completed=%v err=%v", completed, err)
+	}
+	result, err := repository.GetInvestigationContext(ctx, investigation.InvestigationID)
+	if err != nil || result.Status != domain.InvestigationCompleted || result.CompletedAt == nil {
+		t.Fatalf("terminal Investigation=%+v err=%v", result, err)
+	}
+	var jobStatus string
+	if err := db.QueryRowContext(ctx, `SELECT status FROM investigation_collection_jobs WHERE id=$1`, jobs[0].ID).Scan(&jobStatus); err != nil || jobStatus != "COMPLETED" {
+		t.Fatalf("collection job status=%q err=%v, want COMPLETED", jobStatus, err)
 	}
 }

@@ -107,6 +107,8 @@ def collect_report(project, output_dir, secret_dir, commit, started_at, mode,
         for key in ("status", "rule_set_version"):
             required_text(diagnosis, key)
         context_status = required_text(context, "status")
+        if context_status not in {"COMPLETED", "INSUFFICIENT_EVIDENCE"}:
+            raise ValueError("acceptance snapshot contains a non-terminal or failed Investigation")
         alert = context.get("alert")
         if not isinstance(alert, dict):
             raise ValueError("acceptance snapshot is missing alert status")
