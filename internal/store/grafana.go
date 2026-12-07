@@ -107,14 +107,16 @@ func (repository *Postgres) RemapGrafanaAlert(
 	var investigationID string
 	var investigationStatus string
 	var investigationAttempt int
+	var investigationServiceID string
+	var investigationEnvironment string
 	err = tx.QueryRowContext(ctx, `
-		SELECT id::text, status, attempt
+		SELECT id::text, status, attempt, service_id::text, environment
 		FROM investigations
 		WHERE incident_id = $1
 		ORDER BY attempt DESC
 		LIMIT 1
 		FOR UPDATE
-	`, incidentID).Scan(&investigationID, &investigationStatus, &investigationAttempt)
+	`, incidentID).Scan(&investigationID, &investigationStatus, &investigationAttempt, &investigationServiceID, &investigationEnvironment)
 	if errors.Is(err, sql.ErrNoRows) {
 		err = nil
 		if updated.Status == "FIRING" {
@@ -129,11 +131,11 @@ func (repository *Postgres) RemapGrafanaAlert(
 		// Investigation history is immutable. A still-firing alert needs a fresh
 		// attempt only when its mapping actually changes; a resolved alert needs
 		// no new work.
-		mappingChanged := grafanaMappingChanged(alert, serviceID, environment)
-		if mappingChanged {
+		investigationMappingMatches := investigationServiceID == serviceID && investigationEnvironment == environment
+		if !investigationMappingMatches {
 			investigationID = ""
 		}
-		if mappingChanged && updated.Status == "FIRING" {
+		if !investigationMappingMatches && updated.Status == "FIRING" {
 			investigationID, err = createGrafanaRemapInvestigationTx(ctx, tx, incidentID, serviceID, environment, investigationAttempt+1)
 			if err != nil {
 				return GrafanaAlertResult{}, fmt.Errorf("create remapped Grafana investigation attempt: %w", err)
@@ -213,11 +215,6 @@ func isTerminalInvestigationStatus(status string) bool {
 	default:
 		return false
 	}
-}
-
-func grafanaMappingChanged(alert Alert, serviceID, environment string) bool {
-	return alert.ServiceID == nil || *alert.ServiceID != serviceID ||
-		alert.Environment == nil || *alert.Environment != environment
 }
 
 func (repository *Postgres) IngestGrafanaAlerts(
