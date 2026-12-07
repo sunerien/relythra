@@ -83,6 +83,13 @@ type Candidate struct {
 	TriggerChange         string                `json:"trigger_change,omitempty"`
 	PeerComparison        *PeerMemoryComparison `json:"peer_memory_comparison,omitempty"`
 	Proof                 *ProofEvaluation      `json:"proof,omitempty"`
+	latencyLogPairs       []latencyLogEvidencePair
+}
+
+type latencyLogEvidencePair struct {
+	latencyID string
+	logID     string
+	complete  bool
 }
 
 // PeerMemoryComparison reports only whether the observed memory series rises
@@ -472,6 +479,11 @@ func Analyze(ctx context.Context, input AnalysisInput) (AnalysisResult, error) {
 				byService[serviceID] = candidate
 			}
 			candidate.SupportEvidenceIDs = appendUnique(candidate.SupportEvidenceIDs, latency.evidence.ID, slowQuery.evidence.ID)
+			candidate.latencyLogPairs = append(candidate.latencyLogPairs, latencyLogEvidencePair{
+				latencyID: latency.evidence.ID,
+				logID:     slowQuery.evidence.ID,
+				complete:  latency.complete && slowQuery.complete,
+			})
 			if latency.complete && slowQuery.complete {
 				completePairByService[serviceID] = true
 			}
@@ -818,13 +830,6 @@ func candidateMinimumProofEvidenceIDs(candidate Candidate, obligationID string, 
 
 	wantedFamily := ""
 	switch candidate.FaultType {
-	case ProofFaultSlowSQL:
-		switch obligationID {
-		case "service_latency_increased":
-			wantedFamily = "prometheus"
-		case "slow_query_log_correlated":
-			wantedFamily = "loki"
-		}
 	case ProofFaultMemoryLeak:
 		if obligationID == "same_container_memory_growth" {
 			wantedFamily = "prometheus"
@@ -861,44 +866,21 @@ func candidateMinimumProofEvidenceIDs(candidate Candidate, obligationID string, 
 }
 
 func slowSQLProofEvidenceIDs(candidate Candidate, evidenceByID map[string]Evidence, obligationID string) []string {
-	latencyIDs := make([]string, 0)
-	logIDs := make([]string, 0)
-	for _, id := range candidate.SupportEvidenceIDs {
-		item, exists := evidenceByID[id]
-		if !exists || item.EntityType != "SERVICE" || item.EntityID == nil || *item.EntityID != candidate.EntityID {
-			continue
-		}
-		if item.SourceType == "PROMETHEUS" && item.Completeness != "MISSING" && item.Completeness != "EXPIRED" {
-			latencyIDs = append(latencyIDs, id)
-		}
-		if item.SourceType == "LOKI" && item.Completeness != "MISSING" && item.Completeness != "EXPIRED" {
-			logIDs = append(logIDs, id)
+	selectedPairs := candidate.latencyLogPairs
+	for _, pair := range candidate.latencyLogPairs {
+		if pair.complete {
+			selectedPairs = make([]latencyLogEvidencePair, 0, len(candidate.latencyLogPairs))
+			for _, completePair := range candidate.latencyLogPairs {
+				if completePair.complete {
+					selectedPairs = append(selectedPairs, completePair)
+				}
+			}
+			break
 		}
 	}
-
-	correlatedIDs := make([]string, 0, len(latencyIDs)+len(logIDs))
-	completePairIDs := make([]string, 0, len(latencyIDs)+len(logIDs))
-	for _, latencyID := range latencyIDs {
-		latency := evidenceByID[latencyID]
-		for _, logID := range logIDs {
-			log := evidenceByID[logID]
-			windowStart := maxTime(latency.ObservedStart, log.ObservedStart)
-			windowEnd := minTime(latency.ObservedEnd, log.ObservedEnd)
-			if windowEnd.Before(windowStart) ||
-				!hasLatencySampleInWindow(latency.ValueSummary, windowStart, windowEnd) ||
-				!hasSlowQueryInWindow(log.ValueSummary, windowStart, windowEnd) {
-				continue
-			}
-			correlatedIDs = append(correlatedIDs, latencyID, logID)
-			if latency.Completeness == "COMPLETE" && log.Completeness == "COMPLETE" {
-				completePairIDs = append(completePairIDs, latencyID, logID)
-			}
-		}
-	}
-
-	selectedIDs := correlatedIDs
-	if len(completePairIDs) > 0 {
-		selectedIDs = completePairIDs
+	selectedIDs := make([]string, 0, len(selectedPairs)*2)
+	for _, pair := range selectedPairs {
+		selectedIDs = append(selectedIDs, pair.latencyID, pair.logID)
 	}
 	if obligationID == "service_latency_observed" {
 		return filterEvidenceIDsByFamily(selectedIDs, evidenceByID, "prometheus")

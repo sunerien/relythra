@@ -1,6 +1,7 @@
 package diagnosis
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"reflect"
@@ -30,6 +31,18 @@ func TestProofPolicyCatalogHasFourVersionedFaultTypes(t *testing.T) {
 	again, _ := LookupProofPolicy(ProofFaultSlowSQL)
 	if again.MinimumObligationIDs[0] == "mutated" || again.ExpectedSourceFamilies["service_latency_observed"][0] == "mutated" {
 		t.Fatal("mutating returned policy changed the registered catalog")
+	}
+}
+
+func TestProofEvaluationCanReadHistoricalVersionedJSON(t *testing.T) {
+	const historical = `{"policy_version":"v1.0.0","fault_type":"DATABASE_PERFORMANCE","confidence":"MEDIUM","assessments":[{"obligation_id":"service_latency_increased","status":"satisfied","evidence_ids":["10000000-0000-4000-8000-000000000001"]}],"support_evidence_ids":["10000000-0000-4000-8000-000000000001"],"contradict_evidence_ids":[],"independent_source_groups":["prometheus"],"independent_source_group_count":1,"reasons":["insufficient_independent_evidence"],"explanation":"historical explanation"}`
+	var result ProofEvaluation
+	if err := json.Unmarshal([]byte(historical), &result); err != nil {
+		t.Fatalf("decode historical proof evaluation: %v", err)
+	}
+	if result.PolicyVersion != "v1.0.0" || result.Confidence != ConfidenceMedium || len(result.Assessments) != 1 ||
+		result.Assessments[0].ObligationID != "service_latency_increased" {
+		t.Fatalf("historical proof evaluation changed during decode: %+v", result)
 	}
 }
 

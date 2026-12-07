@@ -200,6 +200,44 @@ func TestAnalyzeSlowQueryProofPreservesCorrelatedPartialEvidencePairs(t *testing
 	}
 }
 
+func TestAnalyzeSlowQueryDoesNotSatisfyProofWithoutUsableLatencyAndLogSamples(t *testing.T) {
+	start := time.Date(2026, 11, 17, 2, 0, 0, 0, time.UTC)
+	tests := []struct {
+		name      string
+		latency   Evidence
+		slowQuery Evidence
+	}{
+		{
+			name: "empty latency series",
+			latency: func() Evidence {
+				item := ruleLatencyEvidence(t, latencyEvidenceID, ruleTestInvestigationID, ruleTestServiceID, "COMPLETE", start, start.Add(5*time.Minute), start.Add(2*time.Minute))
+				item.ValueSummary = json.RawMessage(`{"series":[]}`)
+				return item
+			}(),
+			slowQuery: ruleSlowQueryEvidence(t, slowQueryEvidenceID, ruleTestInvestigationID, ruleTestServiceID, "COMPLETE", start, start.Add(5*time.Minute), start.Add(3*time.Minute)),
+		},
+		{
+			name:      "log entry outside observation",
+			latency:   ruleLatencyEvidence(t, latencyEvidenceID, ruleTestInvestigationID, ruleTestServiceID, "COMPLETE", start, start.Add(5*time.Minute), start.Add(2*time.Minute)),
+			slowQuery: ruleSlowQueryEvidence(t, slowQueryEvidenceID, ruleTestInvestigationID, ruleTestServiceID, "COMPLETE", start, start.Add(5*time.Minute), start.Add(6*time.Minute)),
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			result, err := Analyze(context.Background(), AnalysisInput{
+				InvestigationID: ruleTestInvestigationID,
+				Evidence:        []Evidence{test.latency, test.slowQuery},
+			})
+			if err != nil {
+				t.Fatalf("Analyze: %v", err)
+			}
+			if result.Status != StatusInconclusive || len(result.Candidates) != 0 {
+				t.Fatalf("empty/non-correlated samples produced a candidate: %+v", result)
+			}
+		})
+	}
+}
+
 func TestAnalyzeSlowQueryReturnsInconclusiveWhenEvidenceIsMissing(t *testing.T) {
 	start := time.Date(2026, 11, 17, 2, 0, 0, 0, time.UTC)
 	result, err := Analyze(context.Background(), AnalysisInput{
