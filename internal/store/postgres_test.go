@@ -590,6 +590,89 @@ func TestRemapGrafanaAlertUpdatesExistingInvestigationEvidence(t *testing.T) {
 	}
 }
 
+func TestRemapGrafanaAlertCreatesNewAttemptAfterCompletedInvestigation(t *testing.T) {
+	db := openStoreTestDB(t)
+	ctx := context.Background()
+	fixture := insertStoreFixture(t, ctx, db, "grafana-remap-terminal")
+	repository := NewPostgres(db)
+	filter := mustGrafanaEvidenceFilter(t)
+	input := fixtureAlertInput(fixture, "remap-terminal-fingerprint")
+	input.ProjectSlug = "grafana-remap-terminal"
+	created, err := repository.IngestGrafanaAlerts(ctx, []GrafanaAlertInput{input}, "remap-terminal-request", filter)
+	if err != nil || len(created) != 1 || created[0].InvestigationID == "" {
+		t.Fatalf("ingest firing alert=%+v err=%v", created, err)
+	}
+
+	var remappedServiceID string
+	if err := db.QueryRowContext(ctx, `
+		INSERT INTO services (project_id, slug, name) VALUES ($1, 'billing-api', 'Billing API') RETURNING id::text
+	`, fixture.projectID).Scan(&remappedServiceID); err != nil {
+		t.Fatalf("insert remapped service: %v", err)
+	}
+
+	current, err := repository.GetInvestigationContext(ctx, created[0].InvestigationID)
+	if err != nil {
+		t.Fatalf("read initial investigation: %v", err)
+	}
+	version := current.Version
+	for _, status := range []domain.InvestigationStatus{
+		domain.InvestigationMatched,
+		domain.InvestigationCollecting,
+		domain.InvestigationHypothesizing,
+		domain.InvestigationVerifying,
+	} {
+		updated, err := repository.TransitionInvestigation(ctx, current.InvestigationID, version, status)
+		if err != nil {
+			t.Fatalf("transition investigation to %s: %v", status, err)
+		}
+		version = updated.Version
+	}
+	jobs, err := repository.ClaimInvestigationCollectionJobs(ctx, 1, 30*time.Second)
+	if err != nil || len(jobs) != 1 || jobs[0].InvestigationID != current.InvestigationID {
+		t.Fatalf("claim collection job=%+v err=%v", jobs, err)
+	}
+	completed, err := repository.FinishInvestigationCollectionJob(ctx, jobs[0].ID, jobs[0].LeaseToken, version, domain.InvestigationCompleted)
+	if err != nil || !completed {
+		t.Fatalf("complete initial investigation completed=%v err=%v", completed, err)
+	}
+
+	sameMapping, err := repository.RemapGrafanaAlert(ctx, created[0].Alert.ID, created[0].Alert.EventVersion, fixture.serviceID, "prod", filter)
+	if err != nil || sameMapping.InvestigationID != current.InvestigationID {
+		t.Fatalf("remap completed investigation without changing its mapping result=%+v err=%v", sameMapping, err)
+	}
+	var attempts int
+	if err := db.QueryRowContext(ctx, `SELECT count(*) FROM investigations WHERE incident_id=(SELECT id FROM incidents WHERE alert_id=$1)`, created[0].Alert.ID).Scan(&attempts); err != nil || attempts != 1 {
+		t.Fatalf("investigation attempts after no-op remap=%d err=%v, want 1", attempts, err)
+	}
+
+	remapped, err := repository.RemapGrafanaAlert(ctx, created[0].Alert.ID, sameMapping.Alert.EventVersion, remappedServiceID, "prod", filter)
+	if err != nil {
+		t.Fatalf("remap firing alert after completed investigation: %v", err)
+	}
+	if remapped.InvestigationID == "" || remapped.InvestigationID == current.InvestigationID {
+		t.Fatalf("remapped investigation ID = %q, want a new attempt after %q", remapped.InvestigationID, current.InvestigationID)
+	}
+
+	var oldStatus, oldServiceID string
+	if err := db.QueryRowContext(ctx, `SELECT status, service_id::text FROM investigations WHERE id=$1`, current.InvestigationID).Scan(&oldStatus, &oldServiceID); err != nil {
+		t.Fatalf("read completed investigation history: %v", err)
+	}
+	if oldStatus != string(domain.InvestigationCompleted) || oldServiceID != fixture.serviceID {
+		t.Fatalf("completed investigation history status/service=%q/%q, want COMPLETED/%q", oldStatus, oldServiceID, fixture.serviceID)
+	}
+
+	var attempt int
+	var newStatus, newServiceID string
+	if err := db.QueryRowContext(ctx, `SELECT attempt, status, service_id::text FROM investigations WHERE id=$1`, remapped.InvestigationID).Scan(&attempt, &newStatus, &newServiceID); err != nil {
+		t.Fatalf("read remapped investigation attempt: %v", err)
+	}
+	if attempt != 2 || newStatus != string(domain.InvestigationReceived) || newServiceID != remappedServiceID {
+		t.Fatalf("new investigation attempt/status/service=%d/%q/%q, want 2/RECEIVED/%q", attempt, newStatus, newServiceID, remappedServiceID)
+	}
+	assertCollectionJobCount(t, ctx, db, remapped.InvestigationID, 1, "PENDING")
+	assertGrafanaEvidenceCount(t, ctx, db, remapped.InvestigationID, 1)
+}
+
 func TestCreateEventRejectsInvalidTimeWindows(t *testing.T) {
 	db := openStoreTestDB(t)
 	ctx := context.Background()

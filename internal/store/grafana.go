@@ -105,28 +105,46 @@ func (repository *Postgres) RemapGrafanaAlert(
 	}
 	result := GrafanaAlertResult{Alert: updated, IncidentID: incidentID, MatchState: "MATCHED"}
 	var investigationID string
-	err = tx.QueryRowContext(ctx, `SELECT id::text FROM investigations WHERE incident_id = $1 ORDER BY attempt DESC LIMIT 1 FOR UPDATE`, incidentID).Scan(&investigationID)
+	var investigationStatus string
+	var investigationAttempt int
+	err = tx.QueryRowContext(ctx, `
+		SELECT id::text, status, attempt
+		FROM investigations
+		WHERE incident_id = $1
+		ORDER BY attempt DESC
+		LIMIT 1
+		FOR UPDATE
+	`, incidentID).Scan(&investigationID, &investigationStatus, &investigationAttempt)
 	if errors.Is(err, sql.ErrNoRows) {
 		err = nil
 		if updated.Status == "FIRING" {
-			err = tx.QueryRowContext(ctx, `
-				INSERT INTO investigations (incident_id, service_id, environment)
-				VALUES ($1, $2, $3) RETURNING id::text
-			`, incidentID, serviceID, environment).Scan(&investigationID)
-			if err == nil {
-				_, err = tx.ExecContext(ctx, `
-					INSERT INTO investigation_transition_audits (investigation_id, from_status, to_status, version)
-					VALUES ($1, NULL, 'RECEIVED', 1)
-				`, investigationID)
-			}
+			investigationID, err = createGrafanaRemapInvestigationTx(ctx, tx, incidentID, serviceID, environment, 1)
 		}
 		if err != nil {
 			return GrafanaAlertResult{}, fmt.Errorf("resolve remapped Grafana investigation: %w", err)
 		}
+	} else if err != nil {
+		return GrafanaAlertResult{}, fmt.Errorf("read remapped Grafana investigation: %w", err)
+	} else if isTerminalInvestigationStatus(investigationStatus) {
+		// Investigation history is immutable. A still-firing alert needs a fresh
+		// attempt only when its mapping actually changes; a resolved alert needs
+		// no new work.
+		mappingChanged := grafanaMappingChanged(alert, serviceID, environment)
+		if mappingChanged {
+			investigationID = ""
+		}
+		if mappingChanged && updated.Status == "FIRING" {
+			investigationID, err = createGrafanaRemapInvestigationTx(ctx, tx, incidentID, serviceID, environment, investigationAttempt+1)
+			if err != nil {
+				return GrafanaAlertResult{}, fmt.Errorf("create remapped Grafana investigation attempt: %w", err)
+			}
+		}
 	}
 	if investigationID != "" {
-		if _, err := tx.ExecContext(ctx, `UPDATE investigations SET service_id=$2, environment=$3 WHERE id=$1`, investigationID, serviceID, environment); err != nil {
-			return GrafanaAlertResult{}, fmt.Errorf("update remapped Grafana investigation ownership: %w", err)
+		if investigationStatus == "" || !isTerminalInvestigationStatus(investigationStatus) {
+			if _, err := tx.ExecContext(ctx, `UPDATE investigations SET service_id=$2, environment=$3 WHERE id=$1`, investigationID, serviceID, environment); err != nil {
+				return GrafanaAlertResult{}, fmt.Errorf("update remapped Grafana investigation ownership: %w", err)
+			}
 		}
 		result.InvestigationID = investigationID
 		if updated.Status == "FIRING" {
@@ -168,6 +186,38 @@ func (repository *Postgres) RemapGrafanaAlert(
 		return GrafanaAlertResult{}, fmt.Errorf("commit Grafana alert remapping: %w", err)
 	}
 	return result, nil
+}
+
+func createGrafanaRemapInvestigationTx(ctx context.Context, tx *sql.Tx, incidentID, serviceID, environment string, attempt int) (string, error) {
+	var investigationID string
+	err := tx.QueryRowContext(ctx, `
+		INSERT INTO investigations (incident_id, service_id, environment, attempt)
+		VALUES ($1, $2, $3, $4) RETURNING id::text
+	`, incidentID, serviceID, environment, attempt).Scan(&investigationID)
+	if err != nil {
+		return "", err
+	}
+	if _, err := tx.ExecContext(ctx, `
+		INSERT INTO investigation_transition_audits (investigation_id, from_status, to_status, version)
+		VALUES ($1, NULL, 'RECEIVED', 1)
+	`, investigationID); err != nil {
+		return "", err
+	}
+	return investigationID, nil
+}
+
+func isTerminalInvestigationStatus(status string) bool {
+	switch domain.InvestigationStatus(status) {
+	case domain.InvestigationCompleted, domain.InvestigationInsufficientEvidence, domain.InvestigationFailed:
+		return true
+	default:
+		return false
+	}
+}
+
+func grafanaMappingChanged(alert Alert, serviceID, environment string) bool {
+	return alert.ServiceID == nil || *alert.ServiceID != serviceID ||
+		alert.Environment == nil || *alert.Environment != environment
 }
 
 func (repository *Postgres) IngestGrafanaAlerts(
