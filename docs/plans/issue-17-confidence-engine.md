@@ -40,5 +40,5 @@
 ## 验证与后续接入
 
 - 本 PR 增加现有候选的 `proof` 诊断详情并由纯内核计算置信等级；候选根因/症状/触发变更字段、部署变更相关性、反证调查、健康对照和高置信完整证据接入仍保留为 Issue #17 后续切片。
-- `GOCACHE=/tmp/relythra-go-cache make vet test build`：通过（在本机回环测试权限下重跑）。全仓 `make fmt-check` 仍被 `origin/main` 已有的 `internal/evidence/loki_test.go` 与 `internal/store/loki_evidence_integration_test.go` 未格式化阻断；本 PR 不改动这两个文件。新增 Go 文件的 `gofmt` 检查和 `git diff --check` 通过。
+- `GOCACHE=/tmp/relythra-go-cache make vet test build`：通过（在本机回环测试权限下重跑）。新增 Go 文件的 `gofmt` 检查和 `git diff --check` 通过。本机 Go 1.27.4 的 `make fmt-check` 报告 `internal/evidence/loki_test.go` 与 `internal/store/loki_evidence_integration_test.go`；这两个文件与 `origin/main` 相同，而 CI 固定 Go 1.26.x，因此本地格式检查结果不能代表远程门禁，最终以 CI 结果为准。
 - 无迁移、配置或运行时部署影响；回滚为 revert 本 PR。完整 Issue 验收仍需领域评审和规则集成，故不得使用 `Closes #17`。
