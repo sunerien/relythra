@@ -840,7 +840,11 @@ func candidateMinimumProofEvidenceIDs(candidate Candidate, obligationID string, 
 		}
 	case ProofFaultRuntimeResource:
 		if obligationID == "host_or_container_resource_pressure" {
-			wantedFamily = "prometheus"
+			// The rule requires CPU, memory and load trends in the same
+			// overlap window. Keep the complete required metric set together;
+			// selecting only complete records from this source family would hide
+			// a partial metric that is part of the minimum obligation.
+			return uniqueSorted(filterEvidenceIDsByFamily(candidate.SupportEvidenceIDs, evidenceByID, "prometheus"))
 		}
 	}
 	if wantedFamily == "" || !containsSourceFamily(expectedFamilies, wantedFamily) {

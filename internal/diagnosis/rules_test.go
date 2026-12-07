@@ -849,6 +849,30 @@ func TestAnalyzeHostResourcePressureRequiresAllTrendsAndApprovedGroups(t *testin
 	}
 }
 
+func TestAnalyzeHostResourceProofPreservesPartialMetricEvidence(t *testing.T) {
+	start := time.Date(2026, 11, 19, 4, 0, 0, 0, time.UTC)
+	items := ruleHostResourceEvidence(t, "COMPLETE", start, start.Add(5*time.Minute), map[string][]float64{
+		"prometheus.runtime.host.cpu.v1":              {0.4, 0.7, 0.95},
+		"prometheus.runtime.host.memory_available.v1": {1024, 900, 700},
+		"prometheus.runtime.host.load.v1":             {1, 2, 4},
+	})
+	items[1].Completeness = "PARTIAL"
+	result, err := Analyze(context.Background(), AnalysisInput{InvestigationID: ruleTestInvestigationID, Evidence: items})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(result.Candidates) != 1 {
+		t.Fatalf("analysis = %+v", result)
+	}
+	candidate := result.Candidates[0]
+	if candidate.RuleID != RuleHostResourcePressure || candidate.Proof == nil || candidate.Proof.Confidence != ConfidenceLow {
+		t.Fatalf("partial host evidence was upgraded: %+v", candidate)
+	}
+	if len(candidate.Proof.SupportEvidenceIDs) != 3 || !contains(candidate.Proof.SupportEvidenceIDs, items[1].ID) {
+		t.Fatalf("proof dropped the partial host metric: %+v", candidate.Proof)
+	}
+}
+
 func ruleLatencyEvidence(t *testing.T, id, investigationID, serviceID, completeness string, start, end, sampleAt time.Time) Evidence {
 	t.Helper()
 	queryParameters, err := json.Marshal(map[string]any{"template_id": "prometheus.database.query_latency.v1", "template_version": 1})
