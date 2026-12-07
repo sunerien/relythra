@@ -247,6 +247,19 @@ def assert_runtime_memory_growth(path):
     print("Prometheus range history contains pre-injection and later growth samples for the same raw cgroup")
 
 
+def investigation_terminal(investigation_id):
+    def terminal():
+        status, raw = http(28080, f"/api/v1/investigations/{investigation_id}")
+        assert status == 200, ("Investigation state read", status)
+        payload = json.loads(raw).get("data")
+        assert isinstance(payload, dict), "Investigation state has no data"
+        assert payload.get("status") in {"COMPLETED", "INSUFFICIENT_EVIDENCE"}, (
+            "Investigation did not reach a successful terminal state", payload.get("status")
+        )
+
+    eventually(terminal, timeout=180)
+
+
 def recovered():
     assert http(28080, "/health/ready")[0] == 200, "control API readiness"
     status, raw = http(28090, "/orders")
@@ -754,6 +767,8 @@ if __name__ == "__main__":
         prometheus_evidence(sys.argv[2])
     elif mode == "runtime-evidence":
         runtime_evidence(sys.argv[2], sys.argv[3], sys.argv[4] if len(sys.argv) > 4 else None)
+    elif mode == "investigation-terminal":
+        investigation_terminal(sys.argv[2])
     elif mode == "github-evidence":
         github_evidence(sys.argv[2], sys.argv[3], sys.argv[4])
     elif mode == "prime-prometheus-latency":

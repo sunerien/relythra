@@ -32,6 +32,7 @@ type InvestigationContext struct {
 	InvestigationID string                     `json:"investigation_id"`
 	IncidentID      string                     `json:"incident_id"`
 	Status          domain.InvestigationStatus `json:"status"`
+	Version         int64                      `json:"-"`
 	StartedAt       time.Time                  `json:"started_at"`
 	CompletedAt     *time.Time                 `json:"completed_at"`
 	Project         ContextEntity              `json:"project"`
@@ -53,7 +54,7 @@ func (repository *Postgres) GetInvestigationContext(ctx context.Context, id stri
 	var consistent bool
 	// One statement keeps ownership and current alert facts in the same MVCC snapshot.
 	err := repository.db.QueryRowContext(ctx, `
-		SELECT i.id::text, i.incident_id::text, i.status, i.started_at, i.completed_at,
+		SELECT i.id::text, i.incident_id::text, i.status, i.version, i.started_at, i.completed_at,
 			p.id::text, p.slug, p.name, s.id::text, s.slug, s.name, i.environment,
 			a.id::text, a.status, a.severity, a.summary, a.starts_at, a.ends_at, a.source_reference,
 			(i.service_id IS NOT DISTINCT FROM inc.service_id
@@ -69,7 +70,7 @@ func (repository *Postgres) GetInvestigationContext(ctx context.Context, id stri
 		LEFT JOIN alerts a ON a.id=inc.alert_id AND a.project_id=inc.project_id
 		WHERE i.id=$1
 	`, id).Scan(
-		&result.InvestigationID, &result.IncidentID, &result.Status, &result.StartedAt, &completedAt,
+		&result.InvestigationID, &result.IncidentID, &result.Status, &result.Version, &result.StartedAt, &completedAt,
 		&result.Project.ID, &result.Project.Slug, &result.Project.Name, &serviceID, &serviceSlug, &serviceName, &environment,
 		&alertID, &alertStatus, &severity, &summary, &alertStart, &alertEnd, &reference, &consistent,
 	)

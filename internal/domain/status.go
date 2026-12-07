@@ -23,15 +23,19 @@ const (
 var investigationTransitions = map[InvestigationStatus]map[InvestigationStatus]struct{}{
 	InvestigationReceived: {
 		InvestigationMatched: {},
+		InvestigationFailed:  {},
 	},
 	InvestigationMatched: {
 		InvestigationCollecting: {},
+		InvestigationFailed:     {},
 	},
 	InvestigationCollecting: {
 		InvestigationHypothesizing: {},
+		InvestigationFailed:        {},
 	},
 	InvestigationHypothesizing: {
 		InvestigationVerifying: {},
+		InvestigationFailed:    {},
 	},
 	InvestigationVerifying: {
 		InvestigationCompleted:            {},

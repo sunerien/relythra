@@ -18,7 +18,8 @@ COMMIT = "a" * 40
 class DemoReportTests(unittest.TestCase):
     def capture(self, url, output, token, secrets):
         investigation_id = RUNTIME_ID if RUNTIME_ID in url else SLOW_ID
-        data = {"investigation_id": investigation_id, "status": "MATCHED", "alert": {"status": "RESOLVED"}}
+        context_status = "INSUFFICIENT_EVIDENCE" if investigation_id == RUNTIME_ID else "COMPLETED"
+        data = {"investigation_id": investigation_id, "status": context_status, "alert": {"status": "RESOLVED"}}
         if "/timeline" in url:
             data = {"investigation_id": investigation_id, "items": [], "total": 0, "has_more": False}
         if "/diagnosis" in url:
@@ -44,7 +45,8 @@ class DemoReportTests(unittest.TestCase):
                 self.assertEqual(report["source_commit"], COMMIT)
                 self.assertEqual(report["volume_mode"], mode)
                 self.assertEqual(report["previous_investigation_id"], previous or None)
-                self.assertEqual(report["investigations"]["runtime"]["status"], "MATCHED")
+                self.assertEqual(report["investigations"]["runtime"]["status"], "INSUFFICIENT_EVIDENCE")
+                self.assertEqual(report["investigations"]["slow-sql"]["status"], "COMPLETED")
                 self.assertEqual(report["investigations"]["runtime"]["alert_status"], "RESOLVED")
                 self.assertTrue(report["collection_finished_at"].endswith("+00:00"))
                 self.assertIn("数据采集结束时间", (output / "report.md").read_text())
@@ -59,7 +61,7 @@ class DemoReportTests(unittest.TestCase):
                 self.assertTrue(all(stat.S_IMODE(path.stat().st_mode) == 0o600 for path in output.iterdir()))
 
     def test_snapshot_failure_cannot_produce_a_passing_report(self):
-        for failure in ("unavailable", "http", "json", "wrong-id", "truncated", "missing-status", "missing-alert", "missing-diagnosis", "missing-rule-version", "malformed-item"):
+        for failure in ("unavailable", "http", "json", "wrong-id", "truncated", "missing-status", "missing-alert", "missing-diagnosis", "missing-rule-version", "malformed-item", "nonterminal"):
             def broken(url, output, token, secrets):
                 self.capture(url, output, token, secrets)
                 if failure == "unavailable":
@@ -73,6 +75,10 @@ class DemoReportTests(unittest.TestCase):
                 elif failure == "truncated":
                     data = json.loads(Path(output).read_text())
                     data["data"]["has_more"] = True
+                    Path(output).write_text(json.dumps(data))
+                elif failure == "nonterminal" and "timeline" not in url and "diagnosis" not in url:
+                    data = json.loads(Path(output).read_text())
+                    data["data"]["status"] = "RECEIVED"
                     Path(output).write_text(json.dumps(data))
                 elif failure == "missing-status" and "timeline" not in url and "diagnosis" not in url:
                     data = json.loads(Path(output).read_text())

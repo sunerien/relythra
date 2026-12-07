@@ -21,6 +21,10 @@ func TestInvestigationAcceptsDocumentedTransitions(t *testing.T) {
 		{from: domain.InvestigationVerifying, to: domain.InvestigationCompleted},
 		{from: domain.InvestigationVerifying, to: domain.InvestigationInsufficientEvidence},
 		{from: domain.InvestigationVerifying, to: domain.InvestigationFailed},
+		{from: domain.InvestigationReceived, to: domain.InvestigationFailed},
+		{from: domain.InvestigationMatched, to: domain.InvestigationFailed},
+		{from: domain.InvestigationCollecting, to: domain.InvestigationFailed},
+		{from: domain.InvestigationHypothesizing, to: domain.InvestigationFailed},
 	}
 
 	for _, test := range tests {
@@ -49,7 +53,6 @@ func TestInvestigationRejectsUndocumentedOrRepeatedTransitions(t *testing.T) {
 		{from: "", to: domain.InvestigationReceived},
 		{from: domain.InvestigationReceived, to: domain.InvestigationCollecting},
 		{from: domain.InvestigationMatched, to: domain.InvestigationReceived},
-		{from: domain.InvestigationCollecting, to: domain.InvestigationFailed},
 		{from: domain.InvestigationVerifying, to: domain.InvestigationVerifying},
 		{from: domain.InvestigationCompleted, to: domain.InvestigationVerifying},
 		{from: domain.InvestigationInsufficientEvidence, to: domain.InvestigationCompleted},
@@ -68,6 +71,31 @@ func TestInvestigationRejectsUndocumentedOrRepeatedTransitions(t *testing.T) {
 			}
 			if investigation.Status != test.from {
 				t.Errorf("Status changed to %q after rejected transition, want %q", investigation.Status, test.from)
+			}
+		})
+	}
+}
+
+func TestInvestigationCanFailFromEveryActiveStage(t *testing.T) {
+	t.Parallel()
+
+	for _, status := range []domain.InvestigationStatus{
+		domain.InvestigationReceived,
+		domain.InvestigationMatched,
+		domain.InvestigationCollecting,
+		domain.InvestigationHypothesizing,
+		domain.InvestigationVerifying,
+	} {
+		status := status
+		t.Run(string(status), func(t *testing.T) {
+			t.Parallel()
+
+			investigation := domain.Investigation{Status: status}
+			if err := investigation.Transition(domain.InvestigationFailed); err != nil {
+				t.Fatalf("Transition(FAILED) from %q error = %v", status, err)
+			}
+			if investigation.Status != domain.InvestigationFailed {
+				t.Fatalf("Status = %q, want FAILED", investigation.Status)
 			}
 		})
 	}

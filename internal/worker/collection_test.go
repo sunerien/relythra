@@ -47,6 +47,7 @@ type collectionRepositoryFake struct {
 	persistErr             error
 	runtimePersistErr      error
 	completedBeforeSave    bool
+	finishedStatus         domain.InvestigationStatus
 }
 
 func (repository *collectionRepositoryFake) ClaimInvestigationCollectionJobs(context.Context, int, time.Duration) ([]store.InvestigationCollectionJob, error) {
@@ -128,6 +129,31 @@ func (repository *collectionRepositoryFake) PersistRuntimeEvidence(ctx context.C
 		created[index] = true
 	}
 	return items, created, nil
+}
+
+func (repository *collectionRepositoryFake) GetInvestigationTimeline(_ context.Context, investigationID string, _ store.InvestigationTimelineFilter, limit, offset int) (store.InvestigationTimeline, error) {
+	return store.InvestigationTimeline{InvestigationID: investigationID, Items: []store.InvestigationTimelineItem{}, Total: 0, Limit: limit, Offset: offset}, nil
+}
+
+func (repository *collectionRepositoryFake) TransitionInvestigation(_ context.Context, investigationID string, expectedVersion int64, to domain.InvestigationStatus) (store.Investigation, error) {
+	if investigationID != repository.context.InvestigationID || expectedVersion != repository.context.Version {
+		return store.Investigation{}, store.ErrConflict
+	}
+	repository.context.Status = to
+	repository.context.Version++
+	return store.Investigation{ID: investigationID, Status: to, Version: repository.context.Version}, nil
+}
+
+func (repository *collectionRepositoryFake) FinishInvestigationCollectionJob(_ context.Context, _, _ string, expectedVersion int64, terminalStatus domain.InvestigationStatus) (bool, error) {
+	if expectedVersion != repository.context.Version {
+		return false, store.ErrConflict
+	}
+	repository.context.Status = terminalStatus
+	repository.finishedStatus = terminalStatus
+	repository.context.Version++
+	repository.completeCalls++
+	repository.completedBeforeSave = len(repository.persistedPrometheus)+len(repository.persistedLoki)+len(repository.persistedGaps)+len(repository.persistedRuntime)+len(repository.persistedGitHub) == 0
+	return true, nil
 }
 
 func (repository *collectionRepositoryFake) CompleteInvestigationCollectionJob(context.Context, string, string) (bool, error) {
@@ -264,6 +290,9 @@ func TestCollectionWorkerPersistsPrometheusEvidenceBeforeCompletingLease(t *test
 	}
 	if repository.completeCalls != 1 || repository.completedBeforeSave {
 		t.Fatalf("completion calls=%d before save=%v, want completion after persistence", repository.completeCalls, repository.completedBeforeSave)
+	}
+	if repository.finishedStatus != domain.InvestigationInsufficientEvidence {
+		t.Fatalf("finished Investigation status=%q, want INSUFFICIENT_EVIDENCE for the empty fake timeline", repository.finishedStatus)
 	}
 	query := connector.calls[0].query
 	if query.TemplateID != "prometheus.service.latency.v1" || query.QueryType != datasource.QueryTypeRange ||
@@ -829,6 +858,7 @@ func validCollectionContextAndMapping() (store.InvestigationContext, store.DataS
 	context := store.InvestigationContext{
 		InvestigationID: collectionInvestigationID,
 		Status:          domain.InvestigationMatched,
+		Version:         1,
 		StartedAt:       started,
 		Project:         store.ContextEntity{ID: collectionProjectID, Slug: "orders"},
 		Service:         &store.ContextEntity{ID: collectionServiceID, Slug: "orders-api"},
