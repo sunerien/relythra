@@ -201,12 +201,28 @@ func TestAnalyzeSlowQueryReportsPartialEvidenceWithLowerConfidence(t *testing.T)
 func TestAnalyzeSlowQueryCompletePairIsNotDowngradedByAdditionalPartialEvidence(t *testing.T) {
 	start := time.Date(2026, 11, 17, 2, 0, 0, 0, time.UTC)
 	partialID := "55555555-5555-4555-8555-555555555555"
+	latencySamples := []prometheusconnector.Sample{
+		{Timestamp: start.Add(time.Minute), Value: 0.1},
+		{Timestamp: start.Add(2 * time.Minute), Value: 0.2},
+		{Timestamp: start.Add(3 * time.Minute), Value: 0.3},
+	}
+	completeLatency := ruleLatencyEvidence(t, latencyEvidenceID, ruleTestInvestigationID, ruleTestServiceID, "COMPLETE", start, start.Add(5*time.Minute), start.Add(2*time.Minute))
+	partialLatency := ruleLatencyEvidence(t, partialID, ruleTestInvestigationID, ruleTestServiceID, "PARTIAL", start, start.Add(5*time.Minute), start.Add(2*time.Minute))
+	for _, latency := range []*Evidence{&completeLatency, &partialLatency} {
+		valueSummary, err := json.Marshal(prometheusSummary{Series: []prometheusconnector.Series{{
+			Labels: map[string]string{"service": "checkout-api"}, Samples: latencySamples,
+		}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		latency.ValueSummary = valueSummary
+	}
 	result, err := Analyze(context.Background(), AnalysisInput{
 		InvestigationID: ruleTestInvestigationID,
 		Evidence: []Evidence{
-			ruleLatencyEvidence(t, latencyEvidenceID, ruleTestInvestigationID, ruleTestServiceID, "COMPLETE", start, start.Add(5*time.Minute), start.Add(2*time.Minute)),
+			completeLatency,
 			ruleSlowQueryEvidence(t, slowQueryEvidenceID, ruleTestInvestigationID, ruleTestServiceID, "COMPLETE", start, start.Add(5*time.Minute), start.Add(3*time.Minute)),
-			ruleLatencyEvidence(t, partialID, ruleTestInvestigationID, ruleTestServiceID, "PARTIAL", start, start.Add(5*time.Minute), start.Add(2*time.Minute)),
+			partialLatency,
 		},
 	})
 	if err != nil {
@@ -214,6 +230,19 @@ func TestAnalyzeSlowQueryCompletePairIsNotDowngradedByAdditionalPartialEvidence(
 	}
 	if len(result.Candidates) != 1 || result.Candidates[0].Confidence != ConfidenceMedium {
 		t.Fatalf("complete pair was downgraded: %+v", result)
+	}
+	foundLatencyIncrease := false
+	for _, assessment := range result.Candidates[0].Proof.Assessments {
+		if assessment.ObligationID == "database_query_latency_increased" &&
+			assessment.Status == ProofStatusSatisfied {
+			foundLatencyIncrease = true
+			if len(assessment.EvidenceIDs) != 1 || assessment.EvidenceIDs[0] != latencyEvidenceID {
+				t.Fatalf("latency-increase obligation should cite only complete rising evidence: %+v", assessment)
+			}
+		}
+	}
+	if !foundLatencyIncrease {
+		t.Fatalf("latency-increase obligation was not satisfied: %+v", result.Candidates[0].Proof.Assessments)
 	}
 }
 

@@ -799,7 +799,7 @@ func attachCandidateProof(candidate *Candidate, evidence []Evidence, investigati
 		if isMinimumProofObligation(policy, id) {
 			proofIDs = candidateMinimumProofEvidenceIDs(*candidate, id, evidenceByID, policy.ExpectedSourceFamilies[id])
 		} else if candidate.FaultType == ProofFaultSlowSQL && id == "database_query_latency_increased" {
-			proofIDs = uniqueSorted(append([]string(nil), candidate.latencyIncreaseEvidenceIDs...))
+			proofIDs = slowSQLLatencyIncreaseProofEvidenceIDs(*candidate, evidenceByID)
 		}
 		status := ProofStatusMissing
 		if len(proofIDs) > 0 {
@@ -939,6 +939,27 @@ func slowSQLProofEvidenceIDs(candidate Candidate, evidenceByID map[string]Eviden
 		return filterEvidenceIDsByFamily(selectedIDs, evidenceByID, "prometheus")
 	}
 	return filterEvidenceIDsByFamily(selectedIDs, evidenceByID, "loki")
+}
+
+func slowSQLLatencyIncreaseProofEvidenceIDs(candidate Candidate, evidenceByID map[string]Evidence) []string {
+	completeIDs := make([]string, 0, len(candidate.latencyIncreaseEvidenceIDs))
+	partialIDs := make([]string, 0, len(candidate.latencyIncreaseEvidenceIDs))
+	for _, id := range candidate.latencyIncreaseEvidenceIDs {
+		item, exists := evidenceByID[id]
+		if !exists {
+			continue
+		}
+		switch item.Completeness {
+		case "COMPLETE":
+			completeIDs = append(completeIDs, id)
+		case "PARTIAL":
+			partialIDs = append(partialIDs, id)
+		}
+	}
+	if len(completeIDs) > 0 {
+		return uniqueSorted(completeIDs)
+	}
+	return uniqueSorted(partialIDs)
 }
 
 func filterEvidenceIDsByFamily(ids []string, evidenceByID map[string]Evidence, family string) []string {
