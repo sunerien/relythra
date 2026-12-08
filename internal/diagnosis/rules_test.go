@@ -59,8 +59,60 @@ func TestAnalyzeSlowQueryLatencyCorrelation(t *testing.T) {
 		!proofAssessmentHasStatus(candidate.Proof.Assessments, "relevant_deployment_change", ProofStatusMissing) {
 		t.Fatalf("slow SQL candidate proof assessment = %+v", candidate.Proof)
 	}
-	if proofAssessmentHasStatus(candidate.Proof.Assessments, "service_latency_increased", ProofStatusSatisfied) {
+	if proofAssessmentHasStatus(candidate.Proof.Assessments, "database_query_latency_increased", ProofStatusSatisfied) {
 		t.Fatalf("one latency sample was reported as an increase: %+v", candidate.Proof.Assessments)
+	}
+}
+
+func TestAnalyzeSlowQueryProofOnlySatisfiesLatencyIncreaseForRisingSamples(t *testing.T) {
+	start := time.Date(2026, 11, 17, 2, 0, 0, 0, time.UTC)
+	tests := []struct {
+		name       string
+		values     []float64
+		logOffset  time.Duration
+		wantStatus string
+	}{
+		{name: "flat latency", values: []float64{0.2, 0.2, 0.2}, logOffset: 2 * time.Minute, wantStatus: ProofStatusMissing},
+		{name: "rising latency", values: []float64{0.1, 0.2, 0.3}, logOffset: 2 * time.Minute, wantStatus: ProofStatusSatisfied},
+		{name: "one sample is not a trend", values: []float64{0.3}, logOffset: 2 * time.Minute, wantStatus: ProofStatusMissing},
+		{name: "rise before the slow query", values: []float64{0.1, 0.2, 0.3}, logOffset: 4 * time.Minute, wantStatus: ProofStatusMissing},
+		{name: "rise after the slow query", values: []float64{0.1, 0.2, 0.3}, logOffset: 0, wantStatus: ProofStatusMissing},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			latency := ruleLatencyEvidence(t, latencyEvidenceID, ruleTestInvestigationID, ruleTestServiceID, "COMPLETE", start, start.Add(5*time.Minute), start)
+			samples := make([]prometheusconnector.Sample, len(test.values))
+			for index, value := range test.values {
+				samples[index] = prometheusconnector.Sample{Timestamp: start.Add(time.Duration(index) * time.Minute), Value: value}
+			}
+			var err error
+			latency.ValueSummary, err = json.Marshal(prometheusSummary{Series: []prometheusconnector.Series{{
+				Labels: map[string]string{"service": "checkout-api"}, Samples: samples,
+			}}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			result, err := Analyze(context.Background(), AnalysisInput{
+				InvestigationID: ruleTestInvestigationID,
+				Evidence: []Evidence{
+					latency,
+					ruleSlowQueryEvidence(t, slowQueryEvidenceID, ruleTestInvestigationID, ruleTestServiceID, "COMPLETE", start, start.Add(5*time.Minute), start.Add(test.logOffset)),
+				},
+			})
+			if err != nil {
+				t.Fatalf("Analyze: %v", err)
+			}
+			if len(result.Candidates) != 1 || result.Candidates[0].Proof == nil {
+				t.Fatalf("analysis = %+v", result)
+			}
+			candidate := result.Candidates[0]
+			if !proofAssessmentHasStatus(candidate.Proof.Assessments, "database_query_latency_increased", test.wantStatus) {
+				t.Fatalf("latency increase assessment = %+v, want %s", candidate.Proof.Assessments, test.wantStatus)
+			}
+			if test.wantStatus == ProofStatusMissing && candidate.Proof.Confidence == ConfidenceHigh {
+				t.Fatalf("flat or insufficient latency samples were upgraded: %+v", candidate.Proof)
+			}
+		})
 	}
 }
 
