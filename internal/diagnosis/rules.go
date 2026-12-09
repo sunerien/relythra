@@ -72,18 +72,19 @@ type AnalysisResult struct {
 }
 
 type Candidate struct {
-	EntityType            string                `json:"entity_type"`
-	RuleID                string                `json:"rule_id"`
-	FaultType             string                `json:"fault_type"`
-	EntityID              string                `json:"entity_id"`
-	Confidence            string                `json:"confidence"`
-	SupportEvidenceIDs    []string              `json:"support_evidence_ids"`
-	ContradictEvidenceIDs []string              `json:"contradict_evidence_ids"`
-	MissingRequirements   []string              `json:"missing_requirements"`
-	TriggerChange         string                `json:"trigger_change,omitempty"`
-	PeerComparison        *PeerMemoryComparison `json:"peer_memory_comparison,omitempty"`
-	Proof                 *ProofEvaluation      `json:"proof,omitempty"`
-	latencyLogPairs       []latencyLogEvidencePair
+	EntityType                 string                `json:"entity_type"`
+	RuleID                     string                `json:"rule_id"`
+	FaultType                  string                `json:"fault_type"`
+	EntityID                   string                `json:"entity_id"`
+	Confidence                 string                `json:"confidence"`
+	SupportEvidenceIDs         []string              `json:"support_evidence_ids"`
+	ContradictEvidenceIDs      []string              `json:"contradict_evidence_ids"`
+	MissingRequirements        []string              `json:"missing_requirements"`
+	TriggerChange              string                `json:"trigger_change,omitempty"`
+	PeerComparison             *PeerMemoryComparison `json:"peer_memory_comparison,omitempty"`
+	Proof                      *ProofEvaluation      `json:"proof,omitempty"`
+	latencyLogPairs            []latencyLogEvidencePair
+	latencyIncreaseEvidenceIDs []string
 }
 
 type latencyLogEvidencePair struct {
@@ -484,6 +485,21 @@ func Analyze(ctx context.Context, input AnalysisInput) (AnalysisResult, error) {
 				logID:     slowQuery.evidence.ID,
 				complete:  latency.complete && slowQuery.complete,
 			})
+			var latencySummary prometheusSummary
+			if err := json.Unmarshal(latency.evidence.ValueSummary, &latencySummary); err != nil {
+				return AnalysisResult{}, fmt.Errorf("%w: decode Prometheus Evidence summary", ErrInvalidInput)
+			}
+			var slowQuerySummary lokiSummary
+			if err := json.Unmarshal(slowQuery.evidence.ValueSummary, &slowQuerySummary); err != nil {
+				return AnalysisResult{}, fmt.Errorf("%w: decode Loki Evidence summary", ErrInvalidInput)
+			}
+			increased, err := hasIncreasingLatencyTrendNearSlowQuery(latencySummary, slowQuerySummary, windowStart, windowEnd)
+			if err != nil {
+				return AnalysisResult{}, err
+			}
+			if increased {
+				candidate.latencyIncreaseEvidenceIDs = appendUnique(candidate.latencyIncreaseEvidenceIDs, latency.evidence.ID)
+			}
 			if latency.complete && slowQuery.complete {
 				completePairByService[serviceID] = true
 			}
@@ -782,6 +798,8 @@ func attachCandidateProof(candidate *Candidate, evidence []Evidence, investigati
 		var proofIDs []string
 		if isMinimumProofObligation(policy, id) {
 			proofIDs = candidateMinimumProofEvidenceIDs(*candidate, id, evidenceByID, policy.ExpectedSourceFamilies[id])
+		} else if candidate.FaultType == ProofFaultSlowSQL && id == "database_query_latency_increased" {
+			proofIDs = slowSQLLatencyIncreaseProofEvidenceIDs(*candidate, evidenceByID)
 		}
 		status := ProofStatusMissing
 		if len(proofIDs) > 0 {
@@ -811,6 +829,37 @@ func attachCandidateProof(candidate *Candidate, evidence []Evidence, investigati
 	candidate.Confidence = proof.Confidence
 	candidate.Proof = &proof
 	return nil
+}
+
+func hasIncreasingLatencyTrendNearSlowQuery(summary prometheusSummary, logs lokiSummary, start, end time.Time) (bool, error) {
+	for _, series := range summary.Series {
+		samples := make([]prometheusconnector.Sample, 0, len(series.Samples))
+		for _, sample := range series.Samples {
+			if sample.Timestamp.IsZero() || math.IsNaN(sample.Value) || math.IsInf(sample.Value, 0) || sample.Value < 0 {
+				return false, fmt.Errorf("%w: invalid database latency sample", ErrInvalidInput)
+			}
+			if inWindow(sample.Timestamp, start, end) {
+				samples = append(samples, sample)
+			}
+		}
+		sort.SliceStable(samples, func(left, right int) bool {
+			return samples[left].Timestamp.Before(samples[right].Timestamp)
+		})
+		for index := 2; index < len(samples); index++ {
+			first, second, third := samples[index-2], samples[index-1], samples[index]
+			if !first.Timestamp.Before(second.Timestamp) || !second.Timestamp.Before(third.Timestamp) ||
+				!(first.Value < second.Value && second.Value < third.Value) {
+				continue
+			}
+			for _, entry := range logs.Entries {
+				if !entry.OutsideTimeWindow && inWindow(entry.Timestamp, start, end) &&
+					first.Timestamp.Before(entry.Timestamp) && !third.Timestamp.Before(entry.Timestamp) {
+					return true, nil
+				}
+			}
+		}
+	}
+	return false, nil
 }
 
 func isMinimumProofObligation(policy ProofPolicy, obligationID string) bool {
@@ -890,6 +939,27 @@ func slowSQLProofEvidenceIDs(candidate Candidate, evidenceByID map[string]Eviden
 		return filterEvidenceIDsByFamily(selectedIDs, evidenceByID, "prometheus")
 	}
 	return filterEvidenceIDsByFamily(selectedIDs, evidenceByID, "loki")
+}
+
+func slowSQLLatencyIncreaseProofEvidenceIDs(candidate Candidate, evidenceByID map[string]Evidence) []string {
+	completeIDs := make([]string, 0, len(candidate.latencyIncreaseEvidenceIDs))
+	partialIDs := make([]string, 0, len(candidate.latencyIncreaseEvidenceIDs))
+	for _, id := range candidate.latencyIncreaseEvidenceIDs {
+		item, exists := evidenceByID[id]
+		if !exists {
+			continue
+		}
+		switch item.Completeness {
+		case "COMPLETE":
+			completeIDs = append(completeIDs, id)
+		case "PARTIAL":
+			partialIDs = append(partialIDs, id)
+		}
+	}
+	if len(completeIDs) > 0 {
+		return uniqueSorted(completeIDs)
+	}
+	return uniqueSorted(partialIDs)
 }
 
 func filterEvidenceIDsByFamily(ids []string, evidenceByID map[string]Evidence, family string) []string {

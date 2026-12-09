@@ -64,6 +64,7 @@ func TestEvaluateProofsConfidenceLevels(t *testing.T) {
 				proofSatisfied("slow_query_log_correlated", "10000000-0000-4000-8000-000000000002"),
 				proofSatisfied("relevant_deployment_change", "10000000-0000-4000-8000-000000000003"),
 				proofSatisfied("resource_and_traffic_alternatives_checked", "10000000-0000-4000-8000-000000000004"),
+				proofSatisfied("database_query_latency_increased", "10000000-0000-4000-8000-000000000001"),
 			},
 			evidence: []ProofEvidence{
 				proofEvidence("10000000-0000-4000-8000-000000000001", "prometheus:latency", "COMPLETE"),

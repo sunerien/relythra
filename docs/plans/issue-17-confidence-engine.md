@@ -40,5 +40,13 @@
 ## 验证与后续接入
 
 - 本 PR 增加现有候选的 `proof` 诊断详情并由纯内核计算置信等级；候选根因/症状/触发变更字段、部署变更相关性、反证调查、健康对照和高置信完整证据接入仍保留为 Issue #17 后续切片。
+- 后续切片：为慢 SQL 增加 `database_query_latency_increased` 高置信义务。该义务只在同一服务、同一 Evidence 重叠窗口内，存在一条与慢查询日志时间相交、由至少三个时间严格递增且数值严格上升样本组成的查询延迟序列时满足；不定义数值阈值，也不表示延迟变化由发布导致。该义务缺失时，既有慢 SQL 候选仍可保留，但不能据此获得 `HIGH`。
 - `GOCACHE=/tmp/relythra-go-cache make vet test build`：通过（在本机回环测试权限下重跑）。新增 Go 文件的 `gofmt` 检查和 `git diff --check` 通过。本机 Go 1.27.4 的 `make fmt-check` 报告 `internal/evidence/loki_test.go` 与 `internal/store/loki_evidence_integration_test.go`；这两个文件与 `origin/main` 相同，而 CI 固定 Go 1.26.x，因此本地格式检查结果不能代表远程门禁，最终以 CI 结果为准。
 - 无迁移、配置或运行时部署影响；回滚为 revert 本 PR。完整 Issue 验收仍需领域评审和规则集成，故不得使用 `Closes #17`。
+
+## 慢 SQL 延迟上升义务执行记录
+
+- RED：新增 `TestAnalyzeSlowQueryProofOnlySatisfiesLatencyIncreaseForRisingSamples` 后，测试先因证明目录没有 `database_query_latency_increased` 义务而失败；扩充用例后又确认当前实现会把慢查询之前/之后发生的上升错误当作相关证明。
+- GREEN：只把跨越至少一个同窗慢查询日志时间点的严格上升三点序列作为该义务证据；平坦、单点、事件前已结束或事件后才开始的上升序列保持 `missing`。证明策略版本升至 `v1.2.0`。
+- `GOCACHE=/tmp/relythra-go-cache go test ./internal/diagnosis -count=1` 与 `GOCACHE=/tmp/relythra-go-cache go test -race ./internal/diagnosis -count=1` 均通过。
+- 未比较部署前后基线，未使用业务 P95 模板，未判断查询路径 Diff，也未检查资源/流量反证；这些能力仍不能表述为已实现，且本次不提高候选到高置信。
