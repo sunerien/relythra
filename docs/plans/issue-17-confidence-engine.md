@@ -118,3 +118,23 @@
 - make web-check 通过，包含 57 条 Vitest 测试和生产构建，保留既有 chunk 大于 500 KiB 警告。脚本命令首次因宿主 Go 缓存权限失败，设置上述临时缓存后 make case-check demo-artifact-check dev-script-check 通过，包含一条评测用例与 93 条演示产物测试。
 - Kiri 独立 PostgreSQL 17 容器上运行 go test ./internal/store ./internal/api ./migrations -count=1 通过，容器已停止并自动删除。本地完整 Compose smoke 尚未执行，远端必需 CI 与人工 Review 单独跟踪。
 - git diff --check 与 gitleaks dir --no-banner --redact 通过。配置识别仅支持计划中明确的整行格式，未识别的日志继续报告键名证明缺失。
+
+## 配置变更 Diff 匹配切片
+
+本切片继续 Issue #17，尝试满足配置故障的高置信义务 `matching_configuration_change`。只有同时具备同一 Investigation、同一服务范围的配置错误日志、GitHub Commit Diff 与 Deployment Evidence，且 GitHub Evidence 的 `deployment_event_id`、`deployment:<event-id>` 独立组、Commit SHA 和 Deployment Evidence 一致时，才评估键匹配。部署开始时间必须早于或等于明确配置错误日志时间。Diff Evidence 必须为 COMPLETE，包含未截断、GitHub 来源标记有效的整体 Diff，且没有 `partial`、`truncated`、缺失 PR、PR 截断、warning、omitted file 或被截断文本标记。任何一项缺失均保持义务 `missing`。
+
+Diff 支持 `.env`、`.env.*`、`.yaml`、`.yml`、`.toml`、`.ini`、`.conf`、`.properties` 的受限平坦配置子集。每份文件必须只有一个从文件开头（旧、新起点为 0 或 1）开始的 hunk，且 hunk 内所有内容均为空行、整行注释或无缩进的简单标量赋值。键限 ASCII 字母/下划线开头，后续仅字母、数字、下划线与连字符；值限无引号的字母、数字及 `_./:@%-` 字符。任一 section、嵌套、引号、多行值、复杂语法或后续 hunk 都使该文件无法证明。上下文只用于验证作用域，只有新增/删除赋值参与键匹配；同值移动和涉及 `[REDACTED]` 值的键保持缺失。提交信息、PR 标题和普通文本提及不能满足义务。这是避免把字符串正文和 section 内键当作裸键的保守选择，普通局部 Diff 可能因此无法证明，需要后续完整配置语义支持。
+
+实现涉及 `internal/diagnosis/rules.go`、`internal/diagnosis/proof.go`、`internal/diagnosis/configuration_change_test.go`、`internal/diagnosis/proof_test.go` 与本计划。`Analyze` 入口覆盖有效匹配、键不匹配、普通提及、错服务/部署事件、部署晚于错误、PARTIAL/缺失/截断/warning/来源包装无效及输入顺序稳定性。完整三方证明可使候选达到 MEDIUM，依赖/网络替代解释义务仍缺失，HIGH 保持不可达。证明包含日志、Diff 和部署的 Evidence 引用，策略版本为 `v1.6.0`。高置信纯内核测试仅调整本义务的 fixture 来源为 GitHub，以覆盖独立来源要求。
+
+### 执行记录与裁决
+
+- GitHub 连接器在脱敏前计算 Diff 摘要与原始长度，持久化内容已脱敏。真实归一化路径回归先复现用安全文本重新验原始摘要导致误拒绝，再改为验证摘要格式与来源元数据，测试通过。原始摘要仅保留来源追溯用途。
+- Hunk 内容伪装 `+++ b/.env` 的回归先失败，再限定文件头仅在 hunk 外解析。独立审查另发现 section 和多行字符串误判，新增六项 Analyze 回归分别确认 RED，收窄为上述初始平坦 hunk 后全部 GREEN；八种扩展名的表驱动用例覆盖新增、删除、冒号赋值、多个 hunk、嵌套、引号和重复改键。
+- 本切片无迁移、配置、依赖或新增外部副作用，回滚为 revert 本次 Commit。Draft PR 归属 M3，使用 `Refs #17`。完整 Issue 验收仍需其他故障类别、反证和领域评审。
+
+### 本切片验证
+
+- Go 1.26.5 配合 `GOCACHE=/tmp/relythra-go126-cache` 执行 `make fmt-check vet test build case-check demo-artifact-check dev-script-check` 全部通过，包含一条评测用例、93 条演示产物测试和启动脚本检查。`go test -race ./internal/diagnosis -count=1` 通过。
+- `make web-check` 通过，57 条 Vitest 测试及生产构建通过，保留既有的大 chunk 提示。`git diff --check` 与 `gitleaks dir --no-banner --redact` 通过。
+- 本轮未执行 PostgreSQL 集成环境和完整 Compose smoke，普通 Go 测试中的环境依赖用例可能跳过。远端 Backend、Frontend、Compose smoke 与人工 Review 在 PR 中单独跟踪。
