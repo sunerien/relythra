@@ -50,3 +50,29 @@
 - GREEN：只把跨越至少一个同窗慢查询日志时间点的严格上升三点序列作为该义务证据；平坦、单点、事件前已结束或事件后才开始的上升序列保持 `missing`。证明策略版本升至 `v1.2.0`。
 - `GOCACHE=/tmp/relythra-go-cache go test ./internal/diagnosis -count=1` 与 `GOCACHE=/tmp/relythra-go-cache go test -race ./internal/diagnosis -count=1` 均通过。
 - 未比较部署前后基线，未使用业务 P95 模板，未判断查询路径 Diff，也未检查资源/流量反证；这些能力仍不能表述为已实现，且本次不提高候选到高置信。
+
+## 接口与查询延迟同步上升切片
+
+需求依据为产品提案 #1 第 7.5 节慢 SQL 证据矩阵和 Issue #17。本切片复用固定 `prometheus.service.latency.v1`、数据库延迟与慢查询日志 Evidence，在现有候选中增加高置信义务 `service_and_query_latency_rise_correlated`。两条指标均须存在至少三个时间严格递增、数值严格上升的连续样本，且同一条非越窗日志的时间点同时位于两段趋势之内。三份 Evidence 必须归属同一服务并使用三者观测窗的交集。完整的三方证据优先，只有部分证据时保留 PARTIAL 降级。
+
+本轮沿用从最新 `origin/main` 创建的 `sunerien/feat/17-correlated-service-latency` 分支，接续工作区已有测试草稿，顺序执行。原始草稿保存在工作区外的临时补丁中。
+
+### 实现与验证
+
+1. 修改 `internal/diagnosis/rules_test.go`，补齐草稿的 Evidence 构造辅助函数，修正空日志用例，并验证正例、缺失/平坦/单点/错服务/错观测窗、两条趋势跨不同日志，以及 COMPLETE/PARTIAL 优先规则。通过正常 `Analyze` 入口断言证明状态、三个引用、独立来源数和置信等级。先运行 `GOCACHE=/tmp/relythra-go-cache go test ./internal/diagnosis -run 'TestAnalyzeSlowQuery(RequiresCorrelated|ThreeWay)' -count=1`，确认缺少该证明义务导致失败。
+2. 修改 `internal/diagnosis/rules.go`，注册已有业务延迟模板、沿用来源/实体/版本/完整度校验，收集业务延迟 Evidence。在 `attachCandidateProof` 中依据已有 latency-log 证据对及同服务业务延迟，复用 `hasIncreasingLatencyTrendNearSlowQuery`，逐条日志检查共同趋势并优先选完整三方引用。新证明引用同步进入候选支持证据并保持稳定排序。
+3. 修改 `internal/diagnosis/proof.go` 和 `internal/diagnosis/proof_test.go`，注册新高置信义务及允许的 Prometheus/Loki 来源，将策略版本升至 `v1.3.0`，更新完整证明测试。缺失该义务仍保留已有最低证明候选。
+4. 执行 diagnosis 普通测试和 race 测试、全量 Go vet/test/build、前端检查、评测夹具和演示脚本检查、改动文件 gofmt、diff 检查和 gitleaks。适用数据库集成与 Compose smoke 由可用隔离环境或 PR CI 验证，分别记录实际结果。
+5. 按 `origin/main...HEAD` 复查规范和需求符合度，提交一个可独立回滚的功能 Commit 并创建中文说明的 Draft PR。沿用 M3 与 `type:feature`、`high`、`area:backend`、`area:agent`。本切片继续 `Refs #17`。
+
+兼容性为新增证明项和策略版本，JSON 结构、数据库、查询模板、依赖与外部副作用均无变更。回滚点为 revert 本切片 Commit。部署前后基线、Diff 关联和资源/流量反证仍待后续交付。
+
+### 本轮执行结果
+
+- RED 阶段补齐既有草稿辅助函数后，新关联测试因目录缺少 `service_and_query_latency_rise_correlated` 而失败。实现后 diagnosis 全包测试与 `-race` 均通过。
+- `GOCACHE=/tmp/relythra-go-cache make vet test build case-check demo-artifact-check` 通过，包含一条评测用例与 93 条演示产物测试。
+- `npm --prefix web ci` 与 `make web-check` 通过，包含 ESLint、TypeScript、57 条 Vitest 测试和生产构建。安装输出报告既有依赖有一项 high 和一项 critical 漏洞，构建报告大于 500 KiB 的 chunk 警告。
+- 在 Kiri 创建绑定 `127.0.0.1:56593` 的独立临时 PostgreSQL 17 容器，设置 `RELYTHRA_TEST_DATABASE_URL` 后运行 `GOCACHE=/tmp/relythra-go-cache go test ./internal/store ./internal/api ./migrations -count=1` 通过。容器使用 `--rm`，测试后已停止并清理。
+- 改动 Go 文件的 gofmt、`git diff --check` 和 `gitleaks dir --no-banner --redact` 通过。`make fmt-check` 在本机 Go 1.27.4 下仍报告两个与 `origin/main` 一致的文件，详见上文记录。CI 使用 Go 1.26.x，其结果单独核验。本地完整 Compose smoke 尚未执行。
+- 证明策略版本升级为 `v1.3.0`。候选识别条件沿用现有规则，新增关联结果由独立证明策略版本标识，`RuleSetVersion` 保持 `v0.6.0`。
+- 以 `49b25eee453adbbd3ecd69363391b5285464795b` 为基线复核五个文件，规范和本切片需求复核均未发现阻塞问题。完整 Issue #17 验收、远程必需 CI 与人工 Review 分别跟踪。

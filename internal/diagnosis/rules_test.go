@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"reflect"
 	"testing"
 	"time"
 
@@ -14,14 +15,15 @@ import (
 )
 
 const (
-	ruleTestInvestigationID = "11111111-1111-4111-8111-111111111111"
-	ruleTestServiceID       = "22222222-2222-4222-8222-222222222222"
-	ruleTestHostID          = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
-	latencyEvidenceID       = "33333333-3333-4333-8333-333333333333"
-	slowQueryEvidenceID     = "44444444-4444-4444-8444-444444444444"
-	memoryEvidenceID        = "55555555-5555-4555-8555-555555555555"
-	secondMemoryEvidenceID  = "66666666-6666-4666-8666-666666666666"
-	configErrorEvidenceID   = "77777777-7777-4777-8777-777777777777"
+	ruleTestInvestigationID  = "11111111-1111-4111-8111-111111111111"
+	ruleTestServiceID        = "22222222-2222-4222-8222-222222222222"
+	ruleTestHostID           = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+	latencyEvidenceID        = "33333333-3333-4333-8333-333333333333"
+	slowQueryEvidenceID      = "44444444-4444-4444-8444-444444444444"
+	serviceLatencyEvidenceID = "88888888-8888-4888-8888-888888888888"
+	memoryEvidenceID         = "55555555-5555-4555-8555-555555555555"
+	secondMemoryEvidenceID   = "66666666-6666-4666-8666-666666666666"
+	configErrorEvidenceID    = "77777777-7777-4777-8777-777777777777"
 )
 
 func TestAnalyzeSlowQueryLatencyCorrelation(t *testing.T) {
@@ -61,6 +63,111 @@ func TestAnalyzeSlowQueryLatencyCorrelation(t *testing.T) {
 	}
 	if proofAssessmentHasStatus(candidate.Proof.Assessments, "database_query_latency_increased", ProofStatusSatisfied) {
 		t.Fatalf("one latency sample was reported as an increase: %+v", candidate.Proof.Assessments)
+	}
+}
+
+func TestAnalyzeSlowQueryRequiresCorrelatedServiceAndDatabaseLatency(t *testing.T) {
+	start := time.Date(2026, 11, 17, 2, 0, 0, 0, time.UTC)
+	serviceSamples := []float64{0.1, 0.2, 0.3}
+	databaseSamples := []float64{0.2, 0.4, 0.8}
+	makeSamples := func(values []float64) []prometheusconnector.Sample {
+		samples := make([]prometheusconnector.Sample, len(values))
+		for index, value := range values {
+			samples[index] = prometheusconnector.Sample{Timestamp: start.Add(time.Duration(index) * time.Minute), Value: value}
+		}
+		return samples
+	}
+	serviceLatency := ruleServiceLatencyEvidence(t, serviceLatencyEvidenceID, ruleTestServiceID, "COMPLETE", start, start.Add(5*time.Minute), makeSamples(serviceSamples))
+	databaseLatency := ruleLatencyEvidence(t, latencyEvidenceID, ruleTestInvestigationID, ruleTestServiceID, "COMPLETE", start, start.Add(5*time.Minute), start)
+	databaseLatency.ValueSummary = mustPrometheusSummary(t, makeSamples(databaseSamples))
+	slowQuery := ruleSlowQueryEvidence(t, slowQueryEvidenceID, ruleTestInvestigationID, ruleTestServiceID, "COMPLETE", start, start.Add(5*time.Minute), start.Add(2*time.Minute))
+
+	result, err := Analyze(context.Background(), AnalysisInput{InvestigationID: ruleTestInvestigationID, Evidence: []Evidence{databaseLatency, slowQuery, serviceLatency}})
+	if err != nil {
+		t.Fatalf("Analyze: %v", err)
+	}
+	if len(result.Candidates) != 1 {
+		t.Fatalf("analysis = %+v", result)
+	}
+	candidate := result.Candidates[0]
+	if !proofAssessmentHasStatus(candidate.Proof.Assessments, "service_and_query_latency_rise_correlated", ProofStatusSatisfied) {
+		t.Fatalf("three-way latency correlation was not proven: %+v", candidate.Proof.Assessments)
+	}
+	for _, id := range []string{serviceLatencyEvidenceID, latencyEvidenceID, slowQueryEvidenceID} {
+		if !contains(candidate.SupportEvidenceIDs, id) {
+			t.Fatalf("candidate does not cite all three correlated Evidence records: %+v", candidate.SupportEvidenceIDs)
+		}
+	}
+	if candidate.Confidence != ConfidenceMedium || candidate.Proof.IndependentSourceGroupCount != 2 {
+		t.Fatalf("unexpected three-way confidence or independence: %+v", candidate.Proof)
+	}
+	reordered, err := Analyze(context.Background(), AnalysisInput{InvestigationID: ruleTestInvestigationID, Evidence: []Evidence{serviceLatency, slowQuery, databaseLatency}})
+	if err != nil || !reflect.DeepEqual(result, reordered) {
+		t.Fatalf("input order changed analysis: %+v, %v", reordered, err)
+	}
+	wantIDs := []string{latencyEvidenceID, slowQueryEvidenceID, serviceLatencyEvidenceID}
+	for _, assessment := range candidate.Proof.Assessments {
+		if assessment.ObligationID == "service_and_query_latency_rise_correlated" && !reflect.DeepEqual(assessment.EvidenceIDs, wantIDs) {
+			t.Fatalf("three-way proof IDs = %v, want %v", assessment.EvidenceIDs, wantIDs)
+		}
+	}
+}
+
+func TestAnalyzeSlowQueryThreeWayCorrelationRejectsUnmatchedEvidence(t *testing.T) {
+	start := time.Date(2026, 11, 17, 2, 0, 0, 0, time.UTC)
+	makeSamples := func(offset time.Duration, values ...float64) []prometheusconnector.Sample {
+		samples := make([]prometheusconnector.Sample, len(values))
+		for index, value := range values {
+			samples[index] = prometheusconnector.Sample{Timestamp: start.Add(offset + time.Duration(index)*time.Minute), Value: value}
+		}
+		return samples
+	}
+	cases := []struct {
+		name           string
+		serviceID      string
+		serviceStart   time.Time
+		serviceEnd     time.Time
+		serviceSamples []prometheusconnector.Sample
+		logs           []time.Time
+		wantStatus     string
+	}{
+		{name: "missing business latency", logs: []time.Time{start.Add(time.Minute)}, wantStatus: ProofStatusMissing},
+		{name: "different service", serviceID: "99999999-9999-4999-8999-999999999999", serviceStart: start, serviceEnd: start.Add(5 * time.Minute), serviceSamples: makeSamples(0, .1, .2, .3), logs: []time.Time{start.Add(2 * time.Minute)}, wantStatus: ProofStatusMissing},
+		{name: "non-overlapping observation window", serviceID: ruleTestServiceID, serviceStart: start.Add(6 * time.Minute), serviceEnd: start.Add(10 * time.Minute), serviceSamples: makeSamples(6*time.Minute, .1, .2, .3), logs: []time.Time{start.Add(2 * time.Minute)}, wantStatus: ProofStatusMissing},
+		{name: "flat business latency", serviceID: ruleTestServiceID, serviceStart: start, serviceEnd: start.Add(5 * time.Minute), serviceSamples: makeSamples(0, .2, .2, .2), logs: []time.Time{start.Add(2 * time.Minute)}, wantStatus: ProofStatusMissing},
+		{name: "single business latency sample", serviceID: ruleTestServiceID, serviceStart: start, serviceEnd: start.Add(5 * time.Minute), serviceSamples: makeSamples(0, .3), logs: []time.Time{start.Add(1 * time.Minute)}, wantStatus: ProofStatusMissing},
+		{name: "database and service trends cross different logs", serviceID: ruleTestServiceID, serviceStart: start, serviceEnd: start.Add(5 * time.Minute), serviceSamples: makeSamples(0, .1, .2, .3), logs: []time.Time{start.Add(1 * time.Minute), start.Add(3 * time.Minute)}, wantStatus: ProofStatusMissing},
+	}
+	for _, test := range cases {
+		t.Run(test.name, func(t *testing.T) {
+			databaseSamples := makeSamples(0, .1, .2, .3)
+			logs := test.logs
+			if test.name == "database and service trends cross different logs" {
+				databaseSamples = makeSamples(2*time.Minute, .1, .2, .3)
+				logs = []time.Time{start.Add(1 * time.Minute), start.Add(4 * time.Minute)}
+			}
+			database := ruleLatencyEvidence(t, latencyEvidenceID, ruleTestInvestigationID, ruleTestServiceID, "COMPLETE", start, start.Add(6*time.Minute), start)
+			database.ValueSummary = mustPrometheusSummary(t, databaseSamples)
+			logEvidence := ruleSlowQueryEvidence(t, slowQueryEvidenceID, ruleTestInvestigationID, ruleTestServiceID, "COMPLETE", start, start.Add(6*time.Minute), logs[0])
+			if len(logs) > 1 {
+				logEvidence.ValueSummary = mustLogSummary(t, logs)
+			}
+			evidence := []Evidence{database, logEvidence}
+			if len(test.serviceSamples) > 0 {
+				serviceID := test.serviceID
+				if serviceID == "" {
+					serviceID = ruleTestServiceID
+				}
+				evidence = append(evidence, ruleServiceLatencyEvidence(t, serviceLatencyEvidenceID, serviceID, "COMPLETE", test.serviceStart, test.serviceEnd, test.serviceSamples))
+			}
+			result, err := Analyze(context.Background(), AnalysisInput{InvestigationID: ruleTestInvestigationID, Evidence: evidence})
+			if err != nil {
+				t.Fatalf("Analyze: %v", err)
+			}
+			if len(result.Candidates) != 1 || !proofAssessmentHasStatus(result.Candidates[0].Proof.Assessments, "service_and_query_latency_rise_correlated", test.wantStatus) {
+				t.Fatalf("three-way proof = %+v, want %s", result, test.wantStatus)
+			}
+		})
 	}
 }
 
@@ -1251,5 +1358,111 @@ func TestAnalyzeContainerRestartRequiresMappedMetricAndLifecycleEvidence(t *test
 				t.Fatalf("unverified restart produced candidate: %+v", result.Candidates)
 			}
 		})
+	}
+}
+
+func mustPrometheusSummary(t *testing.T, samples []prometheusconnector.Sample) json.RawMessage {
+	t.Helper()
+	raw, err := json.Marshal(prometheusSummary{Series: []prometheusconnector.Series{{Samples: samples}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return raw
+}
+
+func mustLogSummary(t *testing.T, times []time.Time) json.RawMessage {
+	t.Helper()
+	entries := make([]lokiconnector.Entry, len(times))
+	for index, at := range times {
+		entries[index] = lokiconnector.Entry{Timestamp: at}
+	}
+	raw, err := json.Marshal(lokiSummary{Entries: entries})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return raw
+}
+
+func ruleServiceLatencyEvidence(t *testing.T, id, serviceID, completeness string, start, end time.Time, samples []prometheusconnector.Sample) Evidence {
+	t.Helper()
+	item := ruleLatencyEvidence(t, id, ruleTestInvestigationID, serviceID, completeness, start, end, start)
+	item.QueryParameters = []byte("{\"template_id\":\"prometheus.service.latency.v1\",\"template_version\":1}")
+	item.IndependenceGroup = "prometheus:prometheus.service.latency.v1:v1"
+	item.ValueSummary = mustPrometheusSummary(t, samples)
+	return item
+}
+
+func TestAnalyzeSlowQueryThreeWayEvidenceAvailabilityAndCompleteness(t *testing.T) {
+	start := time.Date(2026, 11, 17, 2, 0, 0, 0, time.UTC)
+	samples := []prometheusconnector.Sample{{Timestamp: start, Value: .1}, {Timestamp: start.Add(time.Minute), Value: .2}, {Timestamp: start.Add(2 * time.Minute), Value: .3}}
+	tests := []struct {
+		name       string
+		mutate     func(*Evidence)
+		want       string
+		confidence string
+		duplicate  bool
+	}{
+		{name: "complete", want: ProofStatusSatisfied, confidence: ConfidenceMedium},
+		{name: "partial service", mutate: func(e *Evidence) { e.Completeness = "PARTIAL" }, want: ProofStatusSatisfied, confidence: ConfidenceLow},
+		{name: "missing service", mutate: func(e *Evidence) { e.Completeness = "MISSING" }, want: ProofStatusMissing, confidence: ConfidenceMedium},
+		{name: "expired service", mutate: func(e *Evidence) { e.Completeness = "EXPIRED" }, want: ProofStatusMissing, confidence: ConfidenceMedium},
+		{name: "unapproved independence group", mutate: func(e *Evidence) { e.IndependenceGroup = "prometheus:unapproved" }, want: ProofStatusMissing, confidence: ConfidenceMedium},
+		{name: "wrong entity type", mutate: func(e *Evidence) { e.EntityType = "HOST" }, want: ProofStatusMissing, confidence: ConfidenceMedium},
+		{name: "unknown version", mutate: func(e *Evidence) {
+			e.QueryParameters = []byte("{\"template_id\":\"prometheus.service.latency.v1\",\"template_version\":2}")
+		}, want: ProofStatusMissing, confidence: ConfidenceMedium},
+		{name: "additional partial service does not downgrade complete witness", duplicate: true, want: ProofStatusSatisfied, confidence: ConfidenceMedium},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			database := ruleLatencyEvidence(t, latencyEvidenceID, ruleTestInvestigationID, ruleTestServiceID, "COMPLETE", start, start.Add(5*time.Minute), start)
+			database.ValueSummary = mustPrometheusSummary(t, samples)
+			log := ruleSlowQueryEvidence(t, slowQueryEvidenceID, ruleTestInvestigationID, ruleTestServiceID, "COMPLETE", start, start.Add(5*time.Minute), start.Add(time.Minute))
+			service := ruleServiceLatencyEvidence(t, serviceLatencyEvidenceID, ruleTestServiceID, "COMPLETE", start, start.Add(5*time.Minute), samples)
+			if test.mutate != nil {
+				test.mutate(&service)
+			}
+			evidence := []Evidence{database, log, service}
+			if test.duplicate {
+				partial := service
+				partial.ID = secondMemoryEvidenceID
+				partial.Completeness = "PARTIAL"
+				evidence = append(evidence, partial)
+			}
+			result, err := Analyze(context.Background(), AnalysisInput{InvestigationID: ruleTestInvestigationID, Evidence: evidence})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(result.Candidates) != 1 {
+				t.Fatalf("candidates = %+v", result)
+			}
+			candidate := result.Candidates[0]
+			if candidate.Confidence != test.confidence || !proofAssessmentHasStatus(candidate.Proof.Assessments, "service_and_query_latency_rise_correlated", test.want) {
+				t.Fatalf("three-way proof = %+v, want %s/%s", candidate.Proof, test.want, test.confidence)
+			}
+			for _, assessment := range candidate.Proof.Assessments {
+				if assessment.ObligationID == "service_and_query_latency_rise_correlated" && contains(assessment.EvidenceIDs, secondMemoryEvidenceID) {
+					t.Fatalf("partial duplicate selected over complete set: %+v", assessment)
+				}
+			}
+			if test.want == ProofStatusMissing && contains(candidate.SupportEvidenceIDs, serviceLatencyEvidenceID) {
+				t.Fatalf("unmatched service cited: %+v", candidate)
+			}
+		})
+	}
+	for _, partialIndex := range []int{0, 1} {
+		database := ruleLatencyEvidence(t, latencyEvidenceID, ruleTestInvestigationID, ruleTestServiceID, "COMPLETE", start, start.Add(5*time.Minute), start)
+		database.ValueSummary = mustPrometheusSummary(t, samples)
+		log := ruleSlowQueryEvidence(t, slowQueryEvidenceID, ruleTestInvestigationID, ruleTestServiceID, "COMPLETE", start, start.Add(5*time.Minute), start.Add(time.Minute))
+		service := ruleServiceLatencyEvidence(t, serviceLatencyEvidenceID, ruleTestServiceID, "COMPLETE", start, start.Add(5*time.Minute), samples)
+		evidence := []Evidence{database, log, service}
+		evidence[partialIndex].Completeness = "PARTIAL"
+		result, err := Analyze(context.Background(), AnalysisInput{InvestigationID: ruleTestInvestigationID, Evidence: evidence})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(result.Candidates) != 1 || result.Candidates[0].Confidence != ConfidenceLow || !proofAssessmentHasStatus(result.Candidates[0].Proof.Assessments, "service_and_query_latency_rise_correlated", ProofStatusSatisfied) {
+			t.Fatalf("partial required witness was hidden: %+v", result)
+		}
 	}
 }

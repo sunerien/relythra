@@ -9,7 +9,7 @@ import (
 )
 
 const (
-	ProofPolicyVersion = "v1.2.0"
+	ProofPolicyVersion = "v1.3.0"
 
 	ProofFaultSlowSQL         = "DATABASE_PERFORMANCE"
 	ProofFaultMemoryLeak      = "CONTAINER_MEMORY_GROWTH_SIGNAL"
@@ -94,12 +94,14 @@ var proofPolicies = map[string]ProofPolicy{
 		},
 		HighConfidenceObligationIDs: []string{
 			"database_query_latency_increased",
+			"service_and_query_latency_rise_correlated",
 			"relevant_deployment_change",
 			"resource_and_traffic_alternatives_checked",
 		},
 		ExpectedSourceFamilies: map[string][]string{
 			"service_latency_observed":                  {"prometheus"},
 			"database_query_latency_increased":          {"prometheus"},
+			"service_and_query_latency_rise_correlated": {"prometheus", "loki"},
 			"slow_query_log_correlated":                 {"loki"},
 			"relevant_deployment_change":                {"deployment", "github"},
 			"resource_and_traffic_alternatives_checked": {"prometheus", "grafana"},
