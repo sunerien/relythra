@@ -76,3 +76,26 @@
 - 改动 Go 文件的 gofmt、`git diff --check` 和 `gitleaks dir --no-banner --redact` 通过。`make fmt-check` 在本机 Go 1.27.4 下仍报告两个与 `origin/main` 一致的文件，详见上文记录。CI 使用 Go 1.26.x，其结果单独核验。本地完整 Compose smoke 尚未执行。
 - 证明策略版本升级为 `v1.3.0`。候选识别条件沿用现有规则，新增关联结果由独立证明策略版本标识，`RuleSetVersion` 保持 `v0.6.0`。
 - 以 `49b25eee453adbbd3ecd69363391b5285464795b` 为基线复核五个文件，规范和本切片需求复核均未发现阻塞问题。完整 Issue #17 验收、远程必需 CI 与人工 Review 分别跟踪。
+
+## 内存增长后重启证明切片
+
+本轮实现 Issue #17 已有 `oom_or_restart_after_growth` 的重启分支。复用已校验的 Runtime 内存趋势、启动时间变更和生命周期日志，将同一 host/service/environment/mappingVersion/container 的三份证据组成整体见证。三个观测窗必须相交，增长的三个连续严格递增样本必须全部位于共同窗口，并严格早于启动变更与日志事件。启动时间与日志时间沿用五分钟相关限制。该结果仅证明增长后观察到重启信号，内存泄漏原因、OOM、发布关联和健康对照继续保留不确定性。
+
+1. 在 `internal/diagnosis/memory_restart_test.go` 通过 `Analyze` 添加正例和边界回归，覆盖缺来源、错容器/主机/服务/环境/映射、时间倒置/交叉/不相交、来源不可用、部分证据降级、完整见证优先和输入顺序稳定性，先确认正例因义务缺失而失败。
+2. 在 `internal/diagnosis/rules.go` 复用现有解析结果，构建三证据见证并整体选择 COMPLETE 或 PARTIAL 引用。容器内存候选分组补入 environment，避免跨环境聚合。最低内存义务继续只引用增长证据，新增引用进入支持证据清单。
+3. 将 `internal/diagnosis/proof.go` 策略版本升至 `v1.4.0`。候选作用域分组改变，规则版本升至 `v0.7.0`。现有 JSON、数据库和查询接口继续兼容。
+4. 执行 diagnosis RED/GREEN、race、Go vet/test/build、前端检查、夹具检查、gofmt/diff/gitleaks，并独立交给 code-review 检查，再提交 Draft PR。按实际环境记录数据库/Compose 与远端 CI 证据。
+
+不增加依赖、迁移、配置和外部操作。回滚为 revert 本切片 Commit。仍使用 `Refs #17`，M3，`type:feature`、`high`、`area:backend`、`area:agent`，风险来自置信评级行为变化。
+
+本轮裁决为用启动时间序列中的前一启动值界定增长所属实例。增长首样本必须不早于该启动值，防止将更早一次实例的增长关联到后续重启。仅本证明保守拒绝重复内存采样时间，现有最低增长信号保持原有行为。
+
+### 本切片验证结果
+
+- 新增证明正例先因 `oom_or_restart_after_growth` 为 `missing` 失败。实现后覆盖三源关联、作用域、时间窗口、实例边界、完整度与稳定排序的 diagnosis 测试通过。
+- 独立复核发现旧启动值可能晚于自己的采样时间，新增 `future previous start` 回归先复现错误的 `MEDIUM`。共享启动时间解析器现已拒绝此类样本，回归和完整 diagnosis 测试通过。
+- Go 1.26.5 执行 `make fmt-check vet test build` 与 `go test -race ./internal/diagnosis -count=1` 通过。`make web-check` 通过，包含 57 条 Vitest 测试与生产构建，保留既有大于 500 KiB 的 chunk 警告。
+- `make case-check demo-artifact-check dev-script-check` 通过，包含一条评测用例、93 条演示产物测试与启动脚本检查。`git diff --check` 和 `gitleaks dir --no-banner --redact` 通过。
+- 隔离 PostgreSQL 17 上执行 `go test ./internal/store ./internal/api ./migrations -count=1` 通过，临时容器已清理。本地完整 Compose smoke 尚未执行，远程 CI 与人工 Review 在 PR 中单独跟踪。
+- 当前生命周期采集器输出 PARTIAL，实际链路仍为 LOW。合成 COMPLETE 三源见证仅升至 MEDIUM；OOM、内存泄漏机制、部署因果和完整 Issue #17 验收仍待后续交付。
+- 独立 code-review 复审结论为 Approve，原时序 blocking 已关闭；共享解析器的内存证明和重启候选两个消费路径均已复核。该 AI 复审作为补充，人工 Review 在 PR 中继续跟踪。

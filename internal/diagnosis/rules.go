@@ -17,7 +17,7 @@ import (
 )
 
 const (
-	RuleSetVersion               = "v0.6.0"
+	RuleSetVersion               = "v0.7.0"
 	RuleSlowQueryLatency         = "slow-query-latency-correlation.v1"
 	RuleContainerMemoryGrowth    = "container-memory-growth-trend.v1"
 	RuleConfigurationErrorSignal = "configuration-error-log-signal.v1"
@@ -86,6 +86,14 @@ type Candidate struct {
 	Proof                      *ProofEvaluation      `json:"proof,omitempty"`
 	latencyLogPairs            []latencyLogEvidencePair
 	latencyIncreaseEvidenceIDs []string
+	memoryRestartWitnesses     []memoryRestartWitness
+}
+
+type memoryRestartWitness struct {
+	memoryID string
+	startID  string
+	logID    string
+	complete bool
 }
 
 type latencyLogEvidencePair struct {
@@ -176,6 +184,7 @@ type containerRestartScope struct {
 }
 
 type containerStartChange struct {
+	previousStart time.Time
 	scope         containerRestartScope
 	at            time.Time
 	observedStart time.Time
@@ -185,6 +194,7 @@ type containerStartChange struct {
 }
 
 type containerRestartEvent struct {
+	complete      bool
 	scope         containerRestartScope
 	at            time.Time
 	observedStart time.Time
@@ -604,7 +614,7 @@ func Analyze(ctx context.Context, input AnalysisInput) (AnalysisResult, error) {
 			sort.Strings(comparison.IncreasingContainerIDs)
 			sort.Strings(comparison.NoIncreasingTrendContainerIDs)
 			sort.Strings(comparison.UnavailableContainerIDs)
-			key := fmt.Sprintf("%s\x00%s\x00%d\x00%s", metadata.HostID, metadata.Service, metadata.MappingVersion, observation.Observation.EntityID)
+			key := fmt.Sprintf("%s\x00%s\x00%s\x00%d\x00%s", metadata.HostID, metadata.Service, metadata.Environment, metadata.MappingVersion, observation.Observation.EntityID)
 			candidate := runtimeMemoryCandidates[key]
 			if candidate == nil {
 				candidate = &Candidate{
@@ -616,6 +626,8 @@ func Analyze(ctx context.Context, input AnalysisInput) (AnalysisResult, error) {
 				}
 				runtimeMemoryCandidates[key] = candidate
 			}
+			candidate.memoryRestartWitnesses = append(candidate.memoryRestartWitnesses,
+				findMemoryRestartWitnesses(memory, metadata, observation.Observation, containerStartChanges, containerRestartEvents)...)
 			candidate.SupportEvidenceIDs = appendUnique(candidate.SupportEvidenceIDs, memory.evidence.ID)
 			if !memory.complete {
 				candidate.MissingRequirements = appendUnique(candidate.MissingRequirements, "complete_memory_source_evidence")
@@ -816,6 +828,11 @@ func attachCandidateProof(candidate *Candidate, evidence []Evidence, serviceLate
 			candidate.SupportEvidenceIDs = appendUnique(candidate.SupportEvidenceIDs, proofIDs...)
 			sort.Strings(candidate.SupportEvidenceIDs)
 		}
+		if candidate.FaultType == ProofFaultMemoryLeak && id == "oom_or_restart_after_growth" {
+			proofIDs = memoryRestartProofEvidenceIDs(candidate.memoryRestartWitnesses)
+			candidate.SupportEvidenceIDs = appendUnique(candidate.SupportEvidenceIDs, proofIDs...)
+			sort.Strings(candidate.SupportEvidenceIDs)
+		}
 		status := ProofStatusMissing
 		if len(proofIDs) > 0 {
 			status = ProofStatusSatisfied
@@ -975,6 +992,12 @@ func candidateMinimumProofEvidenceIDs(candidate Candidate, obligationID string, 
 	for _, id := range candidate.SupportEvidenceIDs {
 		item, exists := evidenceByID[id]
 		if exists && independenceFamily(item.IndependenceGroup) == wantedFamily {
+			if candidate.FaultType == ProofFaultMemoryLeak {
+				metadata, _, _ := registeredTemplate(item)
+				if metadata.TemplateID != containerMemoryTemplateID && metadata.TemplateID != "prometheus.runtime.container.memory.v1" {
+					continue
+				}
+			}
 			switch item.Completeness {
 			case "COMPLETE":
 				completeIDs = append(completeIDs, id)
@@ -1093,6 +1116,63 @@ func findRuntimeContainerMemoryTrends(item Evidence, metadata queryMetadata) ([]
 	return observations, nil
 }
 
+// Correlate whole witnesses inside the common observation window. Growth must
+// belong to the incarnation immediately preceding the observed start change.
+func findMemoryRestartWitnesses(memory matchedEvidence, metadata queryMetadata, observation runtimeMeasurementObservation, changes []containerStartChange, events []containerRestartEvent) []memoryRestartWitness {
+	scope := containerRestartScope{hostID: metadata.HostID, service: metadata.Service,
+		environment: metadata.Environment, mappingVersion: metadata.MappingVersion, containerID: observation.EntityID}
+	samples := append([]prometheusconnector.Sample(nil), observation.Measurement.Samples...)
+	sort.Slice(samples, func(left, right int) bool { return samples[left].Timestamp.Before(samples[right].Timestamp) })
+	for index := 1; index < len(samples); index++ {
+		if samples[index].Timestamp.Equal(samples[index-1].Timestamp) {
+			return nil
+		}
+	}
+	witnesses := []memoryRestartWitness{}
+	for _, change := range changes {
+		if change.scope != scope {
+			continue
+		}
+		for _, event := range events {
+			start := maxTime(memory.evidence.ObservedStart, maxTime(change.observedStart, event.observedStart))
+			end := minTime(memory.evidence.ObservedEnd, minTime(change.observedEnd, event.observedEnd))
+			if event.scope != scope || end.Before(start) || change.at.Before(start) || change.at.After(end) ||
+				event.at.Before(start) || event.at.After(end) ||
+				event.at.Before(change.at.Add(-containerRestartCorrelation)) || event.at.After(change.at.Add(containerRestartCorrelation)) {
+				continue
+			}
+			for index := 2; index < len(samples); index++ {
+				first, second, third := samples[index-2], samples[index-1], samples[index]
+				if first.Timestamp.Before(start) || first.Timestamp.Before(change.previousStart) ||
+					third.Timestamp.After(end) || !third.Timestamp.Before(change.at) || !third.Timestamp.Before(event.at) ||
+					first.Value >= second.Value || second.Value >= third.Value {
+					continue
+				}
+				witnesses = append(witnesses, memoryRestartWitness{memoryID: memory.evidence.ID,
+					startID: change.evidenceID, logID: event.evidenceID,
+					complete: memory.complete && change.complete && event.complete})
+				break
+			}
+		}
+	}
+	return witnesses
+}
+
+func memoryRestartProofEvidenceIDs(witnesses []memoryRestartWitness) []string {
+	completeIDs, partialIDs := []string{}, []string{}
+	for _, witness := range witnesses {
+		if witness.complete {
+			completeIDs = append(completeIDs, witness.memoryID, witness.startID, witness.logID)
+		} else {
+			partialIDs = append(partialIDs, witness.memoryID, witness.startID, witness.logID)
+		}
+	}
+	if len(completeIDs) > 0 {
+		return uniqueSorted(completeIDs)
+	}
+	return uniqueSorted(partialIDs)
+}
+
 func analyzeMemorySamples(input []prometheusconnector.Sample, start, end time.Time) (bool, bool, error) {
 	samples := append([]prometheusconnector.Sample(nil), input...)
 	for _, sample := range samples {
@@ -1175,7 +1255,8 @@ func findContainerStartChanges(item Evidence, metadata queryMetadata, hostID str
 		valid := true
 		for _, sample := range samples {
 			if sample.Timestamp.IsZero() || sample.Timestamp.Before(item.ObservedStart) || sample.Timestamp.After(item.ObservedEnd) ||
-				math.IsNaN(sample.Value) || math.IsInf(sample.Value, 0) || sample.Value <= 0 || sample.Value >= float64(math.MaxInt64) {
+				math.IsNaN(sample.Value) || math.IsInf(sample.Value, 0) || sample.Value <= 0 || sample.Value >= float64(math.MaxInt64) ||
+				time.Unix(int64(sample.Value), 0).After(sample.Timestamp) {
 				valid = false
 				break
 			}
@@ -1216,7 +1297,8 @@ func findContainerStartChanges(item Evidence, metadata queryMetadata, hostID str
 			changes = append(changes, containerStartChange{
 				scope: containerRestartScope{hostID: hostID, service: metadata.Service, environment: metadata.Environment,
 					mappingVersion: metadata.MappingVersion, containerID: observation.EntityID},
-				at: startedAt, observedStart: item.ObservedStart, observedEnd: item.ObservedEnd,
+				at: startedAt, previousStart: time.Unix(int64(previous.Value), 0).UTC(),
+				observedStart: item.ObservedStart, observedEnd: item.ObservedEnd,
 				evidenceID: item.ID, complete: item.Completeness == "COMPLETE",
 			})
 		}
@@ -1244,6 +1326,7 @@ func findContainerRestartEvents(item Evidence, metadata queryMetadata, hostID st
 			scope: containerRestartScope{hostID: hostID, service: metadata.Service, environment: metadata.Environment,
 				mappingVersion: metadata.MappingVersion, containerID: event.ContainerID},
 			at: event.Timestamp.UTC(), observedStart: item.ObservedStart, observedEnd: item.ObservedEnd, evidenceID: item.ID,
+			complete: item.Completeness == "COMPLETE",
 		})
 	}
 	return events, nil
