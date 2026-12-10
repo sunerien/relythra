@@ -99,3 +99,22 @@
 - 隔离 PostgreSQL 17 上执行 `go test ./internal/store ./internal/api ./migrations -count=1` 通过，临时容器已清理。本地完整 Compose smoke 尚未执行，远程 CI 与人工 Review 在 PR 中单独跟踪。
 - 当前生命周期采集器输出 PARTIAL，实际链路仍为 LOW。合成 COMPLETE 三源见证仅升至 MEDIUM；OOM、内存泄漏机制、部署因果和完整 Issue #17 验收仍待后续交付。
 - 独立 code-review 复审结论为 Approve，原时序 blocking 已关闭；共享解析器的内存证明和重启候选两个消费路径均已复核。该 AI 复审作为补充，人工 Review 在 PR 中继续跟踪。
+
+## 配置键日志证明切片
+
+本轮继续 Issue #17，落实 Proposal #1 第 7.5 节日志定位配置键的义务。复用已授权 loki.service.config_errors.v1 Evidence 和现有候选作用域，仅识别完整日志行中的明确错误格式，例如 configuration error: missing key "DB_HOST" 与 configuration error: invalid value for key "DB_PORT"。键限制为 1–128 位 ASCII 标识符。未知格式、裁剪、脱敏占位、越窗与错误数据包装保持缺失。只记录证明 Evidence ID，通过原始 Evidence 核验键名。该窄格式为本切片裁决，其他日志格式后续扩展。
+
+1. 新增 internal/diagnosis/configuration_key_test.go，通过 Analyze 覆盖明确键、泛化错误、注入文本、无键、脱敏、裁剪、包装、时间窗、完整度、错服务和顺序稳定性，先确认正例失败。
+2. 修改 rules.go，接入 configuration_key_identified，固定格式识别，完整证据优先，否则使用 PARTIAL。保留最低日志候选及部署/依赖缺口。
+3. proof.go 策略版本升至 v1.5.0。候选条件与 JSON 契约兼容，无迁移、依赖和外部查询变更。回滚为 revert 本次提交。
+4. 执行 diagnosis/race、Go 1.26.5 fmt/vet/test/build、前端及脚本检查、diff/gitleaks，独立 code-review。提交 Draft PR，Refs #17，M3，type:feature/high/area:backend/area:agent。本地 Compose 与远程 CI 分别记录。
+
+配置 Diff、部署时序、依赖/网络反证及整体 Issue 验收仍待后续交付。单一 Loki 家族保持 LOW。
+
+### 本切片验证结果
+
+- 新增 Analyze 正例先因 configuration_key_identified 为 missing 失败，实现后 diagnosis 全包及 race 通过。独立复审发现全局大小写折叠会接受 Unicode Kelvin sign 与 long s，新增四个回归先复现误判，再将大小写忽略限定到错误描述词组，ASCII 键段维持严格匹配。
+- Go 1.26.5、GOCACHE=/tmp/relythra-go126-cache 执行 make fmt-check vet test build 与 go test -race ./internal/diagnosis -count=1 均通过。
+- make web-check 通过，包含 57 条 Vitest 测试和生产构建，保留既有 chunk 大于 500 KiB 警告。脚本命令首次因宿主 Go 缓存权限失败，设置上述临时缓存后 make case-check demo-artifact-check dev-script-check 通过，包含一条评测用例与 93 条演示产物测试。
+- Kiri 独立 PostgreSQL 17 容器上运行 go test ./internal/store ./internal/api ./migrations -count=1 通过，容器已停止并自动删除。本地完整 Compose smoke 尚未执行，远端必需 CI 与人工 Review 单独跟踪。
+- git diff --check 与 gitleaks dir --no-banner --redact 通过。配置识别仅支持计划中明确的整行格式，未识别的日志继续报告键名证明缺失。

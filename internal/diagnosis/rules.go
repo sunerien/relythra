@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"regexp"
 	"sort"
 	"strings"
 	"time"
@@ -817,6 +818,12 @@ func attachCandidateProof(candidate *Candidate, evidence []Evidence, serviceLate
 		var proofIDs []string
 		if isMinimumProofObligation(policy, id) {
 			proofIDs = candidateMinimumProofEvidenceIDs(*candidate, id, evidenceByID, policy.ExpectedSourceFamilies[id])
+		} else if candidate.FaultType == ProofFaultConfiguration && id == "configuration_key_identified" {
+			var err error
+			proofIDs, err = configurationKeyProofEvidenceIDs(*candidate, evidenceByID)
+			if err != nil {
+				return err
+			}
 		} else if candidate.FaultType == ProofFaultSlowSQL && id == "database_query_latency_increased" {
 			proofIDs = slowSQLLatencyIncreaseProofEvidenceIDs(*candidate, evidenceByID)
 		} else if candidate.FaultType == ProofFaultSlowSQL && id == "service_and_query_latency_rise_correlated" {
@@ -861,6 +868,44 @@ func attachCandidateProof(candidate *Candidate, evidence []Evidence, serviceLate
 	candidate.Confidence = proof.Confidence
 	candidate.Proof = &proof
 	return nil
+}
+
+// Only explicit, whole error lines identify a key. Generic log matches remain
+// symptoms. Keep the payload in Evidence instead of copying untrusted text into
+// candidate fields.
+const configurationKeyIdentifier = `[A-Za-z_][A-Za-z0-9_.-]{0,127}`
+
+var configurationKeyError = regexp.MustCompile(
+	`^(?i:(configuration error|invalid config): (missing key|invalid value for key)) ` +
+		`("` + configurationKeyIdentifier + `"|'` + configurationKeyIdentifier + `'|` + configurationKeyIdentifier + `)$`,
+)
+
+func configurationKeyProofEvidenceIDs(candidate Candidate, evidenceByID map[string]Evidence) ([]string, error) {
+	completeIDs, partialIDs := []string{}, []string{}
+	for _, id := range candidate.SupportEvidenceIDs {
+		item := evidenceByID[id]
+		var summary lokiSummary
+		if err := json.Unmarshal(item.ValueSummary, &summary); err != nil {
+			return nil, fmt.Errorf("%w: decode configuration key proof", ErrInvalidInput)
+		}
+		for _, entry := range summary.Entries {
+			if entry.OutsideTimeWindow || !inWindow(entry.Timestamp, item.ObservedStart, item.ObservedEnd) ||
+				entry.Line.Truncated || entry.Line.Trust != "untrusted_data" || entry.Line.Source != "loki" ||
+				!configurationKeyError.MatchString(entry.Line.Content) {
+				continue
+			}
+			if item.Completeness == "COMPLETE" {
+				completeIDs = append(completeIDs, id)
+			} else {
+				partialIDs = append(partialIDs, id)
+			}
+			break
+		}
+	}
+	if len(completeIDs) > 0 {
+		return uniqueSorted(completeIDs), nil
+	}
+	return uniqueSorted(partialIDs), nil
 }
 
 // Keep each three-source witness together. Selecting records independently can
