@@ -9,7 +9,7 @@ import (
 )
 
 const (
-	ProofPolicyVersion = "v1.5.0"
+	ProofPolicyVersion = "v1.6.0"
 
 	ProofFaultSlowSQL         = "DATABASE_PERFORMANCE"
 	ProofFaultMemoryLeak      = "CONTAINER_MEMORY_GROWTH_SIGNAL"
@@ -139,7 +139,7 @@ var proofPolicies = map[string]ProofPolicy{
 		ExpectedSourceFamilies: map[string][]string{
 			"configuration_error_log":                 {"loki"},
 			"configuration_key_identified":            {"loki"},
-			"matching_configuration_change":           {"deployment", "github"},
+			"matching_configuration_change":           {"deployment", "github", "loki"},
 			"dependency_network_alternatives_checked": {"prometheus", "loki"},
 		},
 	},

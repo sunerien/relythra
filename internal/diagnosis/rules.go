@@ -2,10 +2,12 @@ package diagnosis
 
 import (
 	"context"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
+	"path"
 	"regexp"
 	"sort"
 	"strings"
@@ -15,6 +17,7 @@ import (
 	prometheusconnector "github.com/Weiki886/relythra/internal/connector/prometheus"
 	runtimeconnector "github.com/Weiki886/relythra/internal/connector/runtime"
 	"github.com/Weiki886/relythra/internal/domain"
+	"github.com/Weiki886/relythra/internal/security/redact"
 )
 
 const (
@@ -824,6 +827,14 @@ func attachCandidateProof(candidate *Candidate, evidence []Evidence, serviceLate
 			if err != nil {
 				return err
 			}
+		} else if candidate.FaultType == ProofFaultConfiguration && id == "matching_configuration_change" {
+			var err error
+			proofIDs, err = matchingConfigurationChangeProofEvidenceIDs(*candidate, evidenceByID, investigationID)
+			if err != nil {
+				return err
+			}
+			candidate.SupportEvidenceIDs = appendUnique(candidate.SupportEvidenceIDs, proofIDs...)
+			sort.Strings(candidate.SupportEvidenceIDs)
 		} else if candidate.FaultType == ProofFaultSlowSQL && id == "database_query_latency_increased" {
 			proofIDs = slowSQLLatencyIncreaseProofEvidenceIDs(*candidate, evidenceByID)
 		} else if candidate.FaultType == ProofFaultSlowSQL && id == "service_and_query_latency_rise_correlated" {
@@ -868,6 +879,285 @@ func attachCandidateProof(candidate *Candidate, evidence []Evidence, serviceLate
 	candidate.Confidence = proof.Confidence
 	candidate.Proof = &proof
 	return nil
+}
+
+type configurationGitHubQueryParameters struct {
+	CommitSHA         string `json:"commit_sha"`
+	DeploymentEventID string `json:"deployment_event_id"`
+	DiffSHA256        string `json:"diff_sha256"`
+}
+
+type configurationDeploymentQueryParameters struct {
+	DeploymentEventID string `json:"deployment_event_id"`
+}
+
+type configurationDeploymentSummary struct {
+	CommitSHA         string   `json:"commit_sha"`
+	Status            string   `json:"status"`
+	SourceConsistency string   `json:"source_consistency"`
+	SourceConflicts   []string `json:"source_conflicts"`
+}
+
+type configurationGitHubSummary struct {
+	OmittedFiles          []string              `json:"omitted_files"`
+	PullRequests          []json.RawMessage     `json:"pull_requests"`
+	Diff                  *redact.UntrustedData `json:"diff"`
+	Warnings              []string              `json:"warnings"`
+	Partial               bool                  `json:"partial"`
+	Truncated             bool                  `json:"truncated"`
+	MissingPullRequest    bool                  `json:"missing_pull_request"`
+	PullRequestsTruncated bool                  `json:"pull_requests_truncated"`
+}
+
+var configurationDiffAssignment = regexp.MustCompile(`^([A-Za-z_][A-Za-z0-9_-]{0,127})[ \t]*(?:=|:)[ \t]*([A-Za-z0-9_./:@%-]*|\[REDACTED\])$`)
+var configurationDiffInitialHunk = regexp.MustCompile(`^@@ -[01](?:,[0-9]+)? \+[01](?:,[0-9]+)? @@`)
+
+func matchingConfigurationChangeProofEvidenceIDs(candidate Candidate, evidenceByID map[string]Evidence, investigationID string) ([]string, error) {
+	type configurationLogMatch struct {
+		key        string
+		evidenceID string
+		timestamp  time.Time
+	}
+	logMatches := []configurationLogMatch{}
+	for _, id := range candidate.SupportEvidenceIDs {
+		item, exists := evidenceByID[id]
+		if !exists || item.SourceType != "LOKI" || item.EntityType != "SERVICE" || item.EntityID == nil || *item.EntityID != candidate.EntityID ||
+			item.InvestigationID != investigationID || item.Completeness != "COMPLETE" {
+			continue
+		}
+		var logs lokiSummary
+		if err := json.Unmarshal(item.ValueSummary, &logs); err != nil {
+			return nil, fmt.Errorf("%w: decode configuration change log evidence", ErrInvalidInput)
+		}
+		for _, entry := range logs.Entries {
+			if entry.OutsideTimeWindow || !inWindow(entry.Timestamp, item.ObservedStart, item.ObservedEnd) || entry.Line.Truncated ||
+				entry.Line.Trust != "untrusted_data" || entry.Line.Source != "loki" {
+				continue
+			}
+			match := configurationKeyError.FindStringSubmatch(entry.Line.Content)
+			if len(match) == 0 {
+				continue
+			}
+			key := strings.Trim(match[3], `"'`)
+			logMatches = append(logMatches, configurationLogMatch{key: key, evidenceID: item.ID, timestamp: entry.Timestamp})
+		}
+	}
+	if len(logMatches) == 0 {
+		return nil, nil
+	}
+
+	deploymentsByID := make(map[string][]Evidence)
+	for _, id := range sortedEvidenceIDs(evidenceByID) {
+		item := evidenceByID[id]
+		if item.SourceType != "DEPLOYMENT" || item.EntityType != "SERVICE" || item.EntityID == nil || *item.EntityID != candidate.EntityID ||
+			item.InvestigationID != investigationID || item.Completeness != "COMPLETE" || item.ObservedStart.After(item.ObservedEnd) {
+			continue
+		}
+		var params configurationDeploymentQueryParameters
+		var summary configurationDeploymentSummary
+		if err := json.Unmarshal(item.QueryParameters, &params); err != nil {
+			return nil, fmt.Errorf("%w: decode deployment change metadata", ErrInvalidInput)
+		}
+		if err := json.Unmarshal(item.ValueSummary, &summary); err != nil {
+			return nil, fmt.Errorf("%w: decode deployment change summary", ErrInvalidInput)
+		}
+		if !domain.IsID(params.DeploymentEventID) || item.IndependenceGroup != "deployment:"+params.DeploymentEventID ||
+			summary.Status != "SUCCEEDED" || summary.SourceConsistency != "MATCHED" || len(summary.SourceConflicts) != 0 {
+			continue
+		}
+		deploymentsByID[params.DeploymentEventID] = append(deploymentsByID[params.DeploymentEventID], item)
+	}
+
+	githubIDs := []string{}
+	deploymentIDs := []string{}
+	logIDs := []string{}
+	for _, id := range sortedEvidenceIDs(evidenceByID) {
+		item := evidenceByID[id]
+		if item.SourceType != "GITHUB" || item.EntityType != "SERVICE" || item.EntityID == nil || *item.EntityID != candidate.EntityID ||
+			item.InvestigationID != investigationID || item.Completeness != "COMPLETE" {
+			continue
+		}
+		var params configurationGitHubQueryParameters
+		var summary configurationGitHubSummary
+		if err := json.Unmarshal(item.QueryParameters, &params); err != nil {
+			return nil, fmt.Errorf("%w: decode GitHub change metadata", ErrInvalidInput)
+		}
+		if err := json.Unmarshal(item.ValueSummary, &summary); err != nil {
+			return nil, fmt.Errorf("%w: decode GitHub change summary", ErrInvalidInput)
+		}
+		deployments := deploymentsByID[params.DeploymentEventID]
+		if len(deployments) != 1 || !domain.IsID(params.DeploymentEventID) || item.IndependenceGroup != "deployment:"+params.DeploymentEventID ||
+			!validCommitSHA(params.CommitSHA) || summary.Partial || summary.Truncated || summary.MissingPullRequest || summary.PullRequestsTruncated ||
+			len(summary.PullRequests) == 0 || len(summary.Warnings) != 0 || len(summary.OmittedFiles) != 0 ||
+			summary.Diff == nil || summary.Diff.Trust != "untrusted_data" || summary.Diff.Source != "github" || summary.Diff.Truncated ||
+			summary.Diff.OriginalBytes <= 0 || !validDiffSHA256(params.DiffSHA256) {
+			continue
+		}
+		deployment := deployments[0]
+		var deploymentSummary configurationDeploymentSummary
+		if err := json.Unmarshal(deployment.ValueSummary, &deploymentSummary); err != nil {
+			return nil, fmt.Errorf("%w: decode deployment change summary", ErrInvalidInput)
+		}
+		if !validCommitSHA(deploymentSummary.CommitSHA) || !strings.EqualFold(params.CommitSHA, deploymentSummary.CommitSHA) {
+			continue
+		}
+		keys := configurationKeysFromUnifiedDiff(summary.Diff.Content)
+		matchingLogIDs := []string{}
+		for _, logMatch := range logMatches {
+			if _, exists := keys[logMatch.key]; exists && !deployment.ObservedStart.After(logMatch.timestamp) {
+				matchingLogIDs = append(matchingLogIDs, logMatch.evidenceID)
+			}
+		}
+		if len(matchingLogIDs) == 0 {
+			continue
+		}
+		githubIDs = append(githubIDs, item.ID)
+		deploymentIDs = append(deploymentIDs, deployment.ID)
+		logIDs = append(logIDs, matchingLogIDs...)
+	}
+	if len(githubIDs) == 0 {
+		return nil, nil
+	}
+	return uniqueSorted(append(append(githubIDs, deploymentIDs...), logIDs...)), nil
+}
+
+func sortedEvidenceIDs(evidenceByID map[string]Evidence) []string {
+	ids := make([]string, 0, len(evidenceByID))
+	for id := range evidenceByID {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+	return ids
+}
+
+func validCommitSHA(value string) bool {
+	if len(value) != 40 {
+		return false
+	}
+	_, err := hex.DecodeString(value)
+	return err == nil
+}
+
+// The connector hashes the raw response before redaction. The digest remains
+// provenance metadata and cannot be compared with the safe persisted text.
+func validDiffSHA256(expected string) bool {
+	if len(expected) != 64 {
+		return false
+	}
+	_, err := hex.DecodeString(expected)
+	return err == nil
+}
+
+// A single initial hunk of flat scalars has a known scope. Unseen prefixes,
+// sections and complex values cannot establish a bare configuration key.
+func configurationKeysFromUnifiedDiff(diff string) map[string]struct{} {
+	keys := map[string]struct{}{}
+	filename := ""
+	inHunk, ambiguous := false, false
+	added, removed := map[string]string{}, map[string]string{}
+	oldKeyOccurrences, newKeyOccurrences := map[string]int{}, map[string]int{}
+	collect := func() {
+		if ambiguous || !inHunk || !supportedConfigurationDiffPath(filename) {
+			return
+		}
+		for key, value := range added {
+			old, exists := removed[key]
+			if value != redact.RedactedValue && old != redact.RedactedValue && (!exists || value != old) {
+				keys[key] = struct{}{}
+			}
+		}
+		for key, value := range removed {
+			if _, exists := added[key]; !exists && value != redact.RedactedValue {
+				keys[key] = struct{}{}
+			}
+		}
+	}
+	for _, line := range strings.Split(diff, "\n") {
+		if strings.HasPrefix(line, "diff --git ") {
+			collect()
+			filename = ""
+			inHunk, ambiguous = false, false
+			added, removed = map[string]string{}, map[string]string{}
+			oldKeyOccurrences, newKeyOccurrences = map[string]int{}, map[string]int{}
+			continue
+		}
+		if !inHunk && strings.HasPrefix(line, "--- a/") {
+			filename = strings.TrimPrefix(line, "--- a/")
+			continue
+		}
+		if !inHunk && strings.HasPrefix(line, "+++ b/") {
+			filename = strings.TrimPrefix(line, "+++ b/")
+			continue
+		}
+		if strings.HasPrefix(line, "@@") {
+			ambiguous = ambiguous || inHunk || !configurationDiffInitialHunk.MatchString(line)
+			inHunk = true
+			continue
+		}
+		if !inHunk || ambiguous || line == "" || strings.HasPrefix(line, "\\ No newline at end of file") {
+			continue
+		}
+		if line[0] != '+' && line[0] != '-' && line[0] != ' ' {
+			ambiguous = true
+			continue
+		}
+		content := line[1:]
+		if strings.TrimSpace(content) == "" || strings.HasPrefix(content, "#") || strings.HasPrefix(content, ";") {
+			continue
+		}
+		match := configurationDiffAssignment.FindStringSubmatch(content)
+		if len(match) != 3 {
+			ambiguous = true
+			continue
+		}
+		if line[0] == '-' || line[0] == ' ' {
+			oldKeyOccurrences[match[1]]++
+			if oldKeyOccurrences[match[1]] > 1 {
+				ambiguous = true
+			}
+		}
+		if line[0] == '+' || line[0] == ' ' {
+			newKeyOccurrences[match[1]]++
+			if newKeyOccurrences[match[1]] > 1 {
+				ambiguous = true
+			}
+		}
+		switch line[0] {
+		case '+':
+			if _, duplicate := added[match[1]]; duplicate {
+				ambiguous = true
+			}
+			added[match[1]] = match[2]
+		case '-':
+			if _, duplicate := removed[match[1]]; duplicate {
+				ambiguous = true
+			}
+			removed[match[1]] = match[2]
+		}
+	}
+	collect()
+	return keys
+}
+
+func supportedConfigurationDiffPath(filename string) bool {
+	if filename == "" || strings.Contains(filename, "\\") || strings.HasPrefix(filename, "/") {
+		return false
+	}
+	for _, segment := range strings.Split(filename, "/") {
+		if segment == ".." {
+			return false
+		}
+	}
+	base := path.Base(filename)
+	if strings.HasPrefix(base, ".env.") || base == ".env" {
+		return true
+	}
+	switch strings.ToLower(path.Ext(base)) {
+	case ".yaml", ".yml", ".toml", ".ini", ".conf", ".properties":
+		return true
+	default:
+		return false
+	}
 }
 
 // Only explicit, whole error lines identify a key. Generic log matches remain
