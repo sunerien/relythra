@@ -133,6 +133,7 @@ func TestAnalyzeConfigurationChangeRejectsAmbiguousDiffSyntax(t *testing.T) {
 		{"TOML section", "app.toml", "@@ -1,2 +1,2 @@\n [replica]\n-DB_HOST=old\n+DB_HOST=new\n"},
 		{"INI section", "app.ini", "@@ -1,2 +1,2 @@\n [replica]\n-DB_HOST=old\n+DB_HOST=new\n"},
 		{"env multiline", ".env", "@@ -1,3 +1,3 @@\n BANNER=\"\n-DB_HOST=old\n+DB_HOST=new\n \"\n"},
+		{"unchanged duplicate key", "app.properties", "@@ -1,2 +1,2 @@\n-DB_HOST=old\n+DB_HOST=new\n DB_HOST=effective\n"},
 		{"unseen prefix", ".env", "@@ -8 +8 @@\n-DB_HOST=old\n+DB_HOST=new\n"},
 		{"same value moved", ".env", "@@ -1,2 +1,2 @@\n-DB_HOST=old\n # move\n+DB_HOST=old\n"},
 		{"redacted value", ".env", "@@ -1 +1 @@\n-DB_HOST=[REDACTED]\n+DB_HOST=new\n"},

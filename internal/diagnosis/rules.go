@@ -1055,6 +1055,7 @@ func configurationKeysFromUnifiedDiff(diff string) map[string]struct{} {
 	filename := ""
 	inHunk, ambiguous := false, false
 	added, removed := map[string]string{}, map[string]string{}
+	oldKeyOccurrences, newKeyOccurrences := map[string]int{}, map[string]int{}
 	collect := func() {
 		if ambiguous || !inHunk || !supportedConfigurationDiffPath(filename) {
 			return
@@ -1077,6 +1078,7 @@ func configurationKeysFromUnifiedDiff(diff string) map[string]struct{} {
 			filename = ""
 			inHunk, ambiguous = false, false
 			added, removed = map[string]string{}, map[string]string{}
+			oldKeyOccurrences, newKeyOccurrences = map[string]int{}, map[string]int{}
 			continue
 		}
 		if !inHunk && strings.HasPrefix(line, "--- a/") {
@@ -1107,6 +1109,18 @@ func configurationKeysFromUnifiedDiff(diff string) map[string]struct{} {
 		if len(match) != 3 {
 			ambiguous = true
 			continue
+		}
+		if line[0] == '-' || line[0] == ' ' {
+			oldKeyOccurrences[match[1]]++
+			if oldKeyOccurrences[match[1]] > 1 {
+				ambiguous = true
+			}
+		}
+		if line[0] == '+' || line[0] == ' ' {
+			newKeyOccurrences[match[1]]++
+			if newKeyOccurrences[match[1]] > 1 {
+				ambiguous = true
+			}
 		}
 		switch line[0] {
 		case '+':
