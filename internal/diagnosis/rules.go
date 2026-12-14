@@ -911,6 +911,10 @@ type configurationGitHubSummary struct {
 
 var configurationDiffAssignment = regexp.MustCompile(`^([A-Za-z_][A-Za-z0-9_-]{0,127})[ \t]*(?:=|:)[ \t]*([A-Za-z0-9_./:@%-]*|\[REDACTED\])$`)
 var configurationDiffYAMLAssignment = regexp.MustCompile(`^([A-Za-z_][A-Za-z0-9_-]{0,127})[ \t]*:[ \t]+([A-Za-z0-9_./:@%-]*|\[REDACTED\])$`)
+
+// Keep TOML values canonical and bounded: simple basic strings, booleans and
+// nonnegative decimal integers of at most 18 digits. Other syntax is unproven.
+var configurationDiffTOMLAssignment = regexp.MustCompile(`^([A-Za-z_][A-Za-z0-9_-]{0,127})[ \t]*=[ \t]*("[A-Za-z0-9_./:@% -]*"|true|false|0|[1-9][0-9]{0,17}|\[REDACTED\])$`)
 var configurationDiffInitialHunk = regexp.MustCompile(`^@@ -[01](?:,[0-9]+)? \+[01](?:,[0-9]+)? @@`)
 
 func matchingConfigurationChangeProofEvidenceIDs(candidate Candidate, evidenceByID map[string]Evidence, investigationID string) ([]string, error) {
@@ -1110,12 +1114,15 @@ func configurationKeysFromUnifiedDiff(diff string) map[string]struct{} {
 			ambiguous = true
 			continue
 		}
-		if strings.TrimSpace(content) == "" || strings.HasPrefix(content, "#") || strings.HasPrefix(content, ";") {
+		isTOML := strings.EqualFold(path.Ext(filename), ".toml")
+		if strings.TrimSpace(content) == "" || strings.HasPrefix(content, "#") || (!isTOML && strings.HasPrefix(content, ";")) {
 			continue
 		}
 		match := configurationDiffAssignment.FindStringSubmatch(content)
 		if isYAMLConfigurationDiffPath(filename) {
 			match = configurationDiffYAMLAssignment.FindStringSubmatch(content)
+		} else if isTOML {
+			match = configurationDiffTOMLAssignment.FindStringSubmatch(content)
 		}
 		if len(match) != 3 {
 			ambiguous = true

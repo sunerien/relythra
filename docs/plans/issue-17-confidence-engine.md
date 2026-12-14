@@ -123,7 +123,7 @@
 
 本切片继续 Issue #17，尝试满足配置故障的高置信义务 `matching_configuration_change`。只有同时具备同一 Investigation、同一服务范围的配置错误日志、GitHub Commit Diff 与 Deployment Evidence，且 GitHub Evidence 的 `deployment_event_id`、`deployment:<event-id>` 独立组、Commit SHA 和 Deployment Evidence 一致时，才评估键匹配。部署开始时间必须早于或等于明确配置错误日志时间。Diff Evidence 必须为 COMPLETE，包含未截断、GitHub 来源标记有效的整体 Diff，且没有 `partial`、`truncated`、缺失 PR、PR 截断、warning、omitted file 或被截断文本标记。任何一项缺失均保持义务 `missing`。
 
-Diff 支持 `.env`、`.env.*`、`.yaml`、`.yml`、`.toml`、`.ini`、`.conf`、`.properties` 的受限平坦配置子集。每份文件必须只有一个从文件开头（旧、新起点为 0 或 1）开始的 hunk，且 hunk 内所有内容均为空行、整行注释或无缩进的简单标量赋值。键限 ASCII 字母/下划线开头，后续仅字母、数字、下划线与连字符；值限无引号的字母、数字及 `_./:@%-` 字符。任一 section、嵌套、引号、多行值、复杂语法或后续 hunk 都使该文件无法证明。上下文只用于验证作用域，只有新增/删除赋值参与键匹配；同值移动和涉及 `[REDACTED]` 值的键保持缺失。提交信息、PR 标题和普通文本提及不能满足义务。这是避免把字符串正文和 section 内键当作裸键的保守选择，普通局部 Diff 可能因此无法证明，需要后续完整配置语义支持。
+Diff 支持 `.env`、`.env.*`、`.yaml`、`.yml`、`.toml`、`.ini`、`.conf`、`.properties` 的受限平坦配置子集。每份文件必须只有一个从文件开头（旧、新起点为 0 或 1）开始的 hunk，且只含新增/删除的空行、整行注释或无缩进的简单标量赋值。键限 ASCII 字母/下划线开头，后续仅字母、数字、下划线与连字符。YAML 仅接受带空白分隔的 `key: value`；TOML 仅接受 `key=value`，值限无转义的简单双引号 ASCII 字符串、`true`/`false` 或最多 18 位的非负十进制整数，除 `0` 外不得有前导零。字符串内容限字母、数字、空格及 `_./:@%-`；单引号、转义、浮点、带符号整数及其他 TOML 语法保持缺失。TOML 整行注释以 `#` 开始，`;` 行不属于受支持语法。其他格式的值限无引号的字母、数字及 `_./:@%-`。任一 context 行、section、嵌套、多行值、复杂语法或后续 hunk 都使该文件无法证明；同值移动和涉及 `[REDACTED]` 值的键保持缺失。提交信息、PR 标题和普通文本提及不能满足义务。这是避免把字符串正文和 section 内键当作裸键的保守选择，普通局部 Diff 可能因此无法证明，需要后续完整配置语义支持。
 
 实现涉及 `internal/diagnosis/rules.go`、`internal/diagnosis/proof.go`、`internal/diagnosis/configuration_change_test.go`、`internal/diagnosis/proof_test.go` 与本计划。`Analyze` 入口覆盖有效匹配、键不匹配、普通提及、错服务/部署事件、部署晚于错误、PARTIAL/缺失/截断/warning/来源包装无效及输入顺序稳定性。完整三方证明可使候选达到 MEDIUM，依赖/网络替代解释义务仍缺失，HIGH 保持不可达。证明包含日志、Diff 和部署的 Evidence 引用，策略版本为 `v1.6.0`。高置信纯内核测试仅调整本义务的 fixture 来源为 GitHub，以覆盖独立来源要求。
 
@@ -138,3 +138,9 @@ Diff 支持 `.env`、`.env.*`、`.yaml`、`.yml`、`.toml`、`.ini`、`.conf`、
 - Go 1.26.5 配合 `GOCACHE=/tmp/relythra-go126-cache` 执行 `make fmt-check vet test build case-check demo-artifact-check dev-script-check` 全部通过，包含一条评测用例、93 条演示产物测试和启动脚本检查。`go test -race ./internal/diagnosis -count=1` 通过。
 - `make web-check` 通过，57 条 Vitest 测试及生产构建通过，保留既有的大 chunk 提示。`git diff --check` 与 `gitleaks dir --no-banner --redact` 通过。
 - 本轮未执行 PostgreSQL 集成环境和完整 Compose smoke，普通 Go 测试中的环境依赖用例可能跳过。远端 Backend、Frontend、Compose smoke 与人工 Review 在 PR 中单独跟踪。
+
+### TOML 评论修复
+
+- 评论复现了 TOML 裸字符串和冒号赋值错误满足 `matching_configuration_change`。本轮修改 `internal/diagnosis/rules.go` 的格式分流及 `internal/diagnosis/configuration_change_test.go`，先以解析器与 `Analyze` 回归验证失败，再按上述 TOML 安全子集收紧规则。额外覆盖前导零、超长整数、转义、分号行、大小写扩展名与脱敏值。
+- 为保持词法比较可验证，本轮仅支持规范表示的字符串、布尔和有界非负整数，其他合法 TOML 形式也保守返回缺失。验证使用完整诊断包、`make fmt-check vet test build case-check demo-artifact-check dev-script-check`、诊断包 race 检查及 `make web-check`，远端三项必需 CI 另行确认。回滚通过撤销本轮提交完成。
+- 上述 TOML 失败用例在修复后全部通过。使用已安装的 Go 1.26.5 运行上述后端检查及诊断包 race 检查通过，包含 94 条演示产物测试。前端 57 条测试与构建、`git diff --check` 和脱敏 gitleaks 扫描通过。本机默认 Go 1.27 的格式检查会报告两处既有格式差异，改用 CI 对应工具链后通过。本轮 PostgreSQL 集成与完整 Compose 验收由远端 CI 单独取证。

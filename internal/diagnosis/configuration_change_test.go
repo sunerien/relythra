@@ -115,7 +115,7 @@ func TestConfigurationDiffSupportsOnlyInitialFlatScalarHunk(t *testing.T) {
 		{"quoted scalar outside supported syntax", "@@ -1 +1 @@\n-DB_HOST=\"old\"\n+DB_HOST=\"new\"\n", false},
 		{"duplicate changed assignment", "@@ -1 +1,2 @@\n-DB_HOST=old\n+DB_HOST=new\n+DB_HOST=other\n", false},
 	}
-	for _, filename := range []string{".env", ".env.local", "app.yaml", "app.yml", "app.toml", "app.ini", "app.conf", "app.properties"} {
+	for _, filename := range []string{".env", ".env.local", "app.yaml", "app.yml", "app.ini", "app.conf", "app.properties"} {
 		for _, test := range cases {
 			t.Run(filename+"/"+test.name, func(t *testing.T) {
 				diff := fmt.Sprintf("diff --git a/%s b/%s\n--- a/%s\n+++ b/%s\n%s", filename, filename, filename, filename, test.hunk)
@@ -160,9 +160,45 @@ func TestConfigurationDiffRejectsPartialHunkWithUnseenTrailingKey(t *testing.T) 
 	}
 }
 
+func TestConfigurationDiffUsesTOMLScalarSyntax(t *testing.T) {
+	cases := []struct {
+		name, before, after string
+		want                bool
+	}{
+		{"bare string", "old", "new", false},
+		{"quoted string", `"old"`, `"new"`, true},
+		{"boolean", "false", "true", true},
+		{"integer", "10", "20", true},
+		{"zero", "0", "1", true},
+		{"leading zero", "01", "02", false},
+		{"oversized integer", "999999999999999999999", "999999999999999999998", false},
+		{"empty value", "", "", false},
+		{"unsupported escape", `"old\q"`, `"new\q"`, false},
+		{"unsupported single quotes", "'old'", "'new'", false},
+		{"unsupported float", "1.0", "2.0", false},
+		{"redacted value", "[REDACTED]", `"new"`, false},
+		{"unchanged value", `"same"`, `"same"`, false},
+	}
+	for _, filename := range []string{"app.toml", "app.TOML"} {
+		for _, test := range cases {
+			t.Run(filename+"/"+test.name, func(t *testing.T) {
+				diff := fmt.Sprintf("diff --git a/%s b/%s\n--- a/%s\n+++ b/%s\n@@ -1 +1 @@\n-DB_HOST=%s\n+DB_HOST=%s\n", filename, filename, filename, filename, test.before, test.after)
+				_, got := configurationKeysFromUnifiedDiff(diff)["DB_HOST"]
+				if got != test.want {
+					t.Fatalf("key matched = %v, want %v", got, test.want)
+				}
+			})
+		}
+	}
+}
+
 func TestAnalyzeConfigurationChangeRejectsAmbiguousDiffSyntax(t *testing.T) {
 	cases := []struct{ name, filename, hunk string }{
 		{"TOML section", "app.toml", "@@ -1,2 +1,2 @@\n [replica]\n-DB_HOST=old\n+DB_HOST=new\n"},
+		{"TOML bare string", "app.toml", "@@ -1 +1 @@\n-DB_HOST=old\n+DB_HOST=new\n"},
+		{"TOML colon assignment", "app.toml", "@@ -1 +1 @@\n-DB_HOST:old\n+DB_HOST:new\n"},
+		{"TOML spaced colon assignment", "app.toml", "@@ -1 +1 @@\n-DB_HOST: old\n+DB_HOST: new\n"},
+		{"TOML semicolon comment", "app.toml", "@@ -1,2 +1,2 @@\n-; invalid comment\n-DB_HOST=10\n+; invalid comment\n+DB_HOST=20\n"},
 		{"INI section", "app.ini", "@@ -1,2 +1,2 @@\n [replica]\n-DB_HOST=old\n+DB_HOST=new\n"},
 		{"env multiline", ".env", "@@ -1,3 +1,3 @@\n BANNER=\"\n-DB_HOST=old\n+DB_HOST=new\n \"\n"},
 		{"unchanged duplicate key", "app.properties", "@@ -1,2 +1,2 @@\n-DB_HOST=old\n+DB_HOST=new\n DB_HOST=effective\n"},
