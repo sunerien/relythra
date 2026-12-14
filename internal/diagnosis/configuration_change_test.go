@@ -141,6 +141,12 @@ func TestConfigurationDiffUsesYAMLMappingSyntax(t *testing.T) {
 		{name: "equals is missing", hunk: "@@ -1 +1 @@\n-DB_HOST=old\n+DB_HOST=new\n", want: false},
 		{name: "colon without whitespace is missing", hunk: "@@ -1 +1 @@\n-DB_HOST:old\n+DB_HOST:new\n", want: false},
 		{name: "mapping is accepted", hunk: "@@ -1 +1 @@\n-DB_HOST: old\n+DB_HOST: new\n", want: true},
+		{name: "reserved at sign", hunk: "@@ -1 +1 @@\n-DB_HOST: @old\n+DB_HOST: @new\n", want: false},
+		{name: "reserved percent sign", hunk: "@@ -1 +1 @@\n-DB_HOST: %old\n+DB_HOST: %new\n", want: false},
+		{name: "trailing mapping indicator", hunk: "@@ -1 +1 @@\n-DB_HOST: old:\n+DB_HOST: new:\n", want: false},
+		{name: "implicit boolean spelling", hunk: "@@ -1 +1 @@\n-DB_HOST: true\n+DB_HOST: True\n", want: false},
+		{name: "implicit null spelling", hunk: "@@ -1 +1 @@\n-DB_HOST: null\n+DB_HOST: NULL\n", want: false},
+		{name: "implicit numeric spelling", hunk: "@@ -1 +1 @@\n-DB_HOST: 01\n+DB_HOST: 1\n", want: false},
 	}
 	for _, test := range cases {
 		t.Run(test.name, func(t *testing.T) {
@@ -194,6 +200,9 @@ func TestConfigurationDiffUsesTOMLScalarSyntax(t *testing.T) {
 
 func TestAnalyzeConfigurationChangeRejectsAmbiguousDiffSyntax(t *testing.T) {
 	cases := []struct{ name, filename, hunk string }{
+		{"YAML reserved scalar", "app.yaml", "@@ -1 +1 @@\n-DB_HOST: @old\n+DB_HOST: @new\n"},
+		{"YAML reserved scalar uppercase extension", "app.YML", "@@ -1 +1 @@\n-DB_HOST: @old\n+DB_HOST: @new\n"},
+		{"YAML semicolon line", "app.yaml", "@@ -1,2 +1,2 @@\n-; invalid comment\n-DB_HOST: old\n+; invalid comment\n+DB_HOST: new\n"},
 		{"TOML section", "app.toml", "@@ -1,2 +1,2 @@\n [replica]\n-DB_HOST=old\n+DB_HOST=new\n"},
 		{"TOML bare string", "app.toml", "@@ -1 +1 @@\n-DB_HOST=old\n+DB_HOST=new\n"},
 		{"TOML colon assignment", "app.toml", "@@ -1 +1 @@\n-DB_HOST:old\n+DB_HOST:new\n"},
@@ -330,6 +339,95 @@ func TestAnalyzeConfigurationChangeProofRejectsConflictingDeploymentEvidence(t *
 	}
 	if proofAssessmentHasStatus(result.Candidates[0].Proof.Assessments, "matching_configuration_change", ProofStatusSatisfied) {
 		t.Fatalf("conflicting deployment timestamps must not prove a matching change: %+v", result.Candidates[0].Proof.Assessments)
+	}
+}
+
+func TestAnalyzeConfigurationChangeProofRejectsNonRegularFiles(t *testing.T) {
+	// Generated with git diff --cached after adding a symbolic link named
+	// app.properties whose target is DB_HOST=new.
+	const regularDeletion = "diff --git a/app.properties b/app.properties\ndeleted file mode 100644\nindex e8669b7..0000000\n--- a/app.properties\n+++ /dev/null\n@@ -1 +0,0 @@\n-DB_HOST=old\n"
+	const symlinkDiff = "diff --git a/app.properties b/app.properties\nnew file mode 120000\nindex 0000000..94cf6dc\n--- /dev/null\n+++ b/app.properties\n@@ -0,0 +1 @@\n+DB_HOST=new\n\\ No newline at end of file\n"
+	cases := []struct {
+		name, diff string
+		want       bool
+	}{
+		{"symlink addition", symlinkDiff, false},
+		{"regular replaced by symlink in two blocks", regularDeletion + symlinkDiff, false},
+		{"symlink block before regular deletion", symlinkDiff + regularDeletion, false},
+		{"unrelated regular file remains usable", regularDeletion + symlinkDiff + strings.ReplaceAll(strings.Replace(symlinkDiff, "120000", "100644", 1), "app.properties", "other.properties"), true},
+		{"regular addition", strings.Replace(symlinkDiff, "120000", "100644", 1), true},
+		{"executable addition", strings.Replace(symlinkDiff, "120000", "100755", 1), true},
+		{"symlink modification", "diff --git a/app.properties b/app.properties\nindex 94cf6dc..af455c2 120000\n--- a/app.properties\n+++ b/app.properties\n@@ -1 +1 @@\n-DB_HOST=old\n+DB_HOST=new\n", false},
+		{"symlink deletion", "diff --git a/app.properties b/app.properties\ndeleted file mode 120000\nindex 94cf6dc..0000000\n--- a/app.properties\n+++ /dev/null\n@@ -1 +0,0 @@\n-DB_HOST=old\n", false},
+		{"symlink replaced by regular file", "diff --git a/app.properties b/app.properties\nold mode 120000\nnew mode 100644\nindex 94cf6dc..af455c2\n--- a/app.properties\n+++ b/app.properties\n@@ -1 +1 @@\n-DB_HOST=old\n+DB_HOST=new\n", false},
+	}
+	for _, test := range cases {
+		t.Run(test.name, func(t *testing.T) {
+			start := time.Date(2026, 12, 10, 0, 0, 0, 0, time.UTC)
+			log := ruleConfigurationErrorEvidence(t, configErrorEvidenceID, "COMPLETE", start, start.Add(5*time.Minute), true)
+			setConfigurationErrorLine(t, &log, `configuration error: missing key "DB_HOST"`)
+			deployment := configurationDeploymentEvidence(start.Add(-time.Minute), start.Add(-30*time.Second), ruleTestServiceID, configurationDeploymentEventID)
+			github := configurationGitHubEvidence(t, start, ruleTestServiceID, configurationDeploymentEventID, test.diff)
+			result, err := Analyze(context.Background(), AnalysisInput{InvestigationID: ruleTestInvestigationID, Evidence: []Evidence{log, deployment, github}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			candidate := result.Candidates[0]
+			got := proofAssessmentHasStatus(candidate.Proof.Assessments, "matching_configuration_change", ProofStatusSatisfied)
+			if got != test.want || (!test.want && candidate.Confidence != ConfidenceLow) {
+				t.Fatalf("file type change proof = %v, want %v; candidate=%+v", got, test.want, candidate)
+			}
+		})
+	}
+}
+
+func TestAnalyzeConfigurationChangeProofAccountsForCorrectedSnapshots(t *testing.T) {
+	cases := []struct {
+		name, serviceID, eventID, completeness, consistency string
+		want                                                bool
+	}{
+		{"partial conflicting correction", ruleTestServiceID, configurationDeploymentEventID, "PARTIAL", "SOURCE_CONFLICT", false},
+		{"complete conflicting correction", ruleTestServiceID, configurationDeploymentEventID, "COMPLETE", "SOURCE_CONFLICT", false},
+		{"partial corrected commit", ruleTestServiceID, configurationDeploymentEventID, "PARTIAL", "MATCHED", false},
+		{"other event", ruleTestServiceID, "99999999-9999-4999-8999-999999999998", "PARTIAL", "SOURCE_CONFLICT", true},
+		{"other service", "99999999-9999-4999-8999-999999999998", configurationDeploymentEventID, "PARTIAL", "SOURCE_CONFLICT", true},
+	}
+	for _, test := range cases {
+		t.Run(test.name, func(t *testing.T) {
+			start := time.Date(2026, 12, 10, 0, 0, 0, 0, time.UTC)
+			log := ruleConfigurationErrorEvidence(t, configErrorEvidenceID, "COMPLETE", start, start.Add(5*time.Minute), true)
+			setConfigurationErrorLine(t, &log, `configuration error: missing key "DB_HOST"`)
+			deployment := configurationDeploymentEvidence(start.Add(-time.Minute), start.Add(-30*time.Second), ruleTestServiceID, configurationDeploymentEventID)
+			correction := configurationDeploymentEvidenceWithCommit(start, start.Add(time.Minute), test.serviceID, test.eventID, strings.Repeat("b", 40))
+			correction.ID = "00000000-0000-4000-8000-000000000001"
+			correction.Completeness = test.completeness
+			var summary configurationDeploymentSummary
+			if err := json.Unmarshal(correction.ValueSummary, &summary); err != nil {
+				t.Fatal(err)
+			}
+			summary.SourceConsistency = test.consistency
+			if test.consistency == "SOURCE_CONFLICT" {
+				summary.SourceConflicts = []string{"commit_sha"}
+			}
+			correction.ValueSummary, _ = json.Marshal(summary)
+			github := configurationGitHubEvidence(t, start, ruleTestServiceID, configurationDeploymentEventID,
+				"diff --git a/.env b/.env\n--- a/.env\n+++ b/.env\n@@ -1 +1 @@\n-DB_HOST=old\n+DB_HOST=new\n")
+			input := AnalysisInput{InvestigationID: ruleTestInvestigationID, Evidence: []Evidence{log, deployment, correction, github}}
+			result, err := Analyze(context.Background(), input)
+			if err != nil {
+				t.Fatal(err)
+			}
+			candidate := result.Candidates[0]
+			got := proofAssessmentHasStatus(candidate.Proof.Assessments, "matching_configuration_change", ProofStatusSatisfied)
+			if got != test.want || (!test.want && candidate.Confidence != ConfidenceLow) {
+				t.Fatalf("corrected snapshot proof = %v, want %v; candidate=%+v", got, test.want, candidate)
+			}
+			input.Evidence = []Evidence{github, correction, deployment, log}
+			reordered, err := Analyze(context.Background(), input)
+			if err != nil || !reflect.DeepEqual(result, reordered) {
+				t.Fatalf("snapshot order changed result: %+v, %v", reordered, err)
+			}
+		})
 	}
 }
 

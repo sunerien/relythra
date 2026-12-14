@@ -910,12 +910,13 @@ type configurationGitHubSummary struct {
 }
 
 var configurationDiffAssignment = regexp.MustCompile(`^([A-Za-z_][A-Za-z0-9_-]{0,127})[ \t]*(?:=|:)[ \t]*([A-Za-z0-9_./:@%-]*|\[REDACTED\])$`)
-var configurationDiffYAMLAssignment = regexp.MustCompile(`^([A-Za-z_][A-Za-z0-9_-]{0,127})[ \t]*:[ \t]+([A-Za-z0-9_./:@%-]*|\[REDACTED\])$`)
+var configurationDiffYAMLAssignment = regexp.MustCompile(`^([A-Za-z_][A-Za-z0-9_-]{0,127})[ \t]*:[ \t]+([A-Za-z_][A-Za-z0-9_./@%-]*|\[REDACTED\])$`)
 
 // Keep TOML values canonical and bounded: simple basic strings, booleans and
 // nonnegative decimal integers of at most 18 digits. Other syntax is unproven.
 var configurationDiffTOMLAssignment = regexp.MustCompile(`^([A-Za-z_][A-Za-z0-9_-]{0,127})[ \t]*=[ \t]*("[A-Za-z0-9_./:@% -]*"|true|false|0|[1-9][0-9]{0,17}|\[REDACTED\])$`)
 var configurationDiffInitialHunk = regexp.MustCompile(`^@@ -[01](?:,[0-9]+)? \+[01](?:,[0-9]+)? @@`)
+var configurationDiffFileMode = regexp.MustCompile(`^(?:(?:new file|deleted file|old|new) mode|index [0-9a-f]+\.\.[0-9a-f]+) ([0-7]{6})$`)
 
 func matchingConfigurationChangeProofEvidenceIDs(candidate Candidate, evidenceByID map[string]Evidence, investigationID string) ([]string, error) {
 	type configurationLogMatch struct {
@@ -955,21 +956,18 @@ func matchingConfigurationChangeProofEvidenceIDs(candidate Candidate, evidenceBy
 	for _, id := range sortedEvidenceIDs(evidenceByID) {
 		item := evidenceByID[id]
 		if item.SourceType != "DEPLOYMENT" || item.EntityType != "SERVICE" || item.EntityID == nil || *item.EntityID != candidate.EntityID ||
-			item.InvestigationID != investigationID || item.Completeness != "COMPLETE" || item.ObservedStart.After(item.ObservedEnd) {
+			item.InvestigationID != investigationID {
 			continue
 		}
 		var params configurationDeploymentQueryParameters
-		var summary configurationDeploymentSummary
 		if err := json.Unmarshal(item.QueryParameters, &params); err != nil {
 			return nil, fmt.Errorf("%w: decode deployment change metadata", ErrInvalidInput)
 		}
-		if err := json.Unmarshal(item.ValueSummary, &summary); err != nil {
-			return nil, fmt.Errorf("%w: decode deployment change summary", ErrInvalidInput)
-		}
-		if !domain.IsID(params.DeploymentEventID) || item.IndependenceGroup != "deployment:"+params.DeploymentEventID ||
-			summary.Status != "SUCCEEDED" || summary.SourceConsistency != "MATCHED" || len(summary.SourceConflicts) != 0 {
+		if !domain.IsID(params.DeploymentEventID) {
 			continue
 		}
+		// Preserve incomplete and conflicting corrections in the same event group.
+		// Filtering them here could make an obsolete snapshot appear unique.
 		deploymentsByID[params.DeploymentEventID] = append(deploymentsByID[params.DeploymentEventID], item)
 	}
 
@@ -1003,7 +1001,10 @@ func matchingConfigurationChangeProofEvidenceIDs(candidate Candidate, evidenceBy
 		if err := json.Unmarshal(deployment.ValueSummary, &deploymentSummary); err != nil {
 			return nil, fmt.Errorf("%w: decode deployment change summary", ErrInvalidInput)
 		}
-		if !validCommitSHA(deploymentSummary.CommitSHA) || !strings.EqualFold(params.CommitSHA, deploymentSummary.CommitSHA) {
+		if deployment.Completeness != "COMPLETE" || deployment.ObservedStart.After(deployment.ObservedEnd) ||
+			deployment.IndependenceGroup != "deployment:"+params.DeploymentEventID ||
+			deploymentSummary.Status != "SUCCEEDED" || deploymentSummary.SourceConsistency != "MATCHED" || len(deploymentSummary.SourceConflicts) != 0 ||
+			!validCommitSHA(deploymentSummary.CommitSHA) || !strings.EqualFold(params.CommitSHA, deploymentSummary.CommitSHA) {
 			continue
 		}
 		keys := configurationKeysFromUnifiedDiff(summary.Diff.Content)
@@ -1057,23 +1058,31 @@ func validDiffSHA256(expected string) bool {
 // sections and complex values cannot establish a bare configuration key.
 func configurationKeysFromUnifiedDiff(diff string) map[string]struct{} {
 	keys := map[string]struct{}{}
+	keysByFile := map[string]map[string]struct{}{}
+	nonRegularFiles := map[string]bool{}
 	filename := ""
-	inHunk, ambiguous := false, false
+	inHunk, ambiguous, nonRegular := false, false, false
 	added, removed := map[string]string{}, map[string]string{}
 	oldKeyOccurrences, newKeyOccurrences := map[string]int{}, map[string]int{}
 	collect := func() {
+		if nonRegular {
+			nonRegularFiles[filename] = true
+		}
 		if ambiguous || !inHunk || !supportedConfigurationDiffPath(filename) {
 			return
+		}
+		if keysByFile[filename] == nil {
+			keysByFile[filename] = map[string]struct{}{}
 		}
 		for key, value := range added {
 			old, exists := removed[key]
 			if value != redact.RedactedValue && old != redact.RedactedValue && (!exists || value != old) {
-				keys[key] = struct{}{}
+				keysByFile[filename][key] = struct{}{}
 			}
 		}
 		for key, value := range removed {
 			if _, exists := added[key]; !exists && value != redact.RedactedValue {
-				keys[key] = struct{}{}
+				keysByFile[filename][key] = struct{}{}
 			}
 		}
 	}
@@ -1081,10 +1090,15 @@ func configurationKeysFromUnifiedDiff(diff string) map[string]struct{} {
 		if strings.HasPrefix(line, "diff --git ") {
 			collect()
 			filename = ""
-			inHunk, ambiguous = false, false
+			inHunk, ambiguous, nonRegular = false, false, false
 			added, removed = map[string]string{}, map[string]string{}
 			oldKeyOccurrences, newKeyOccurrences = map[string]int{}, map[string]int{}
 			continue
+		}
+		if !inHunk {
+			if mode := configurationDiffFileMode.FindStringSubmatch(line); len(mode) == 2 && mode[1] != "100644" && mode[1] != "100755" {
+				ambiguous, nonRegular = true, true
+			}
 		}
 		if !inHunk && strings.HasPrefix(line, "--- a/") {
 			filename = strings.TrimPrefix(line, "--- a/")
@@ -1115,12 +1129,21 @@ func configurationKeysFromUnifiedDiff(diff string) map[string]struct{} {
 			continue
 		}
 		isTOML := strings.EqualFold(path.Ext(filename), ".toml")
-		if strings.TrimSpace(content) == "" || strings.HasPrefix(content, "#") || (!isTOML && strings.HasPrefix(content, ";")) {
+		isYAML := isYAMLConfigurationDiffPath(filename)
+		if strings.TrimSpace(content) == "" || strings.HasPrefix(content, "#") || (!isTOML && !isYAML && strings.HasPrefix(content, ";")) {
 			continue
 		}
 		match := configurationDiffAssignment.FindStringSubmatch(content)
-		if isYAMLConfigurationDiffPath(filename) {
+		if isYAML {
 			match = configurationDiffYAMLAssignment.FindStringSubmatch(content)
+			if len(match) == 3 {
+				// Implicit scalars can have equivalent spellings and vary by schema.
+				// Only the supported plain string subset can prove a lexical change.
+				switch strings.ToLower(match[2]) {
+				case "y", "n", "yes", "no", "true", "false", "on", "off", "null":
+					match = nil
+				}
+			}
 		} else if isTOML {
 			match = configurationDiffTOMLAssignment.FindStringSubmatch(content)
 		}
@@ -1154,6 +1177,14 @@ func configurationKeysFromUnifiedDiff(diff string) map[string]struct{} {
 		}
 	}
 	collect()
+	for filename, fileKeys := range keysByFile {
+		if nonRegularFiles[filename] {
+			continue
+		}
+		for key := range fileKeys {
+			keys[key] = struct{}{}
+		}
+	}
 	return keys
 }
 
