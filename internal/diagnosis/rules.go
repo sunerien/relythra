@@ -910,6 +910,7 @@ type configurationGitHubSummary struct {
 }
 
 var configurationDiffAssignment = regexp.MustCompile(`^([A-Za-z_][A-Za-z0-9_-]{0,127})[ \t]*(?:=|:)[ \t]*([A-Za-z0-9_./:@%-]*|\[REDACTED\])$`)
+var configurationDiffYAMLAssignment = regexp.MustCompile(`^([A-Za-z_][A-Za-z0-9_-]{0,127})[ \t]*:[ \t]+([A-Za-z0-9_./:@%-]*|\[REDACTED\])$`)
 var configurationDiffInitialHunk = regexp.MustCompile(`^@@ -[01](?:,[0-9]+)? \+[01](?:,[0-9]+)? @@`)
 
 func matchingConfigurationChangeProofEvidenceIDs(candidate Candidate, evidenceByID map[string]Evidence, investigationID string) ([]string, error) {
@@ -1102,10 +1103,20 @@ func configurationKeysFromUnifiedDiff(diff string) map[string]struct{} {
 			continue
 		}
 		content := line[1:]
+		if line[0] == ' ' {
+			// An unchanged context line proves only that this local hunk contains
+			// that line. The rest of the file may contain another occurrence of
+			// the same key, so a partial hunk cannot establish a unique change.
+			ambiguous = true
+			continue
+		}
 		if strings.TrimSpace(content) == "" || strings.HasPrefix(content, "#") || strings.HasPrefix(content, ";") {
 			continue
 		}
 		match := configurationDiffAssignment.FindStringSubmatch(content)
+		if isYAMLConfigurationDiffPath(filename) {
+			match = configurationDiffYAMLAssignment.FindStringSubmatch(content)
+		}
 		if len(match) != 3 {
 			ambiguous = true
 			continue
@@ -1137,6 +1148,15 @@ func configurationKeysFromUnifiedDiff(diff string) map[string]struct{} {
 	}
 	collect()
 	return keys
+}
+
+func isYAMLConfigurationDiffPath(filename string) bool {
+	switch strings.ToLower(path.Ext(path.Base(filename))) {
+	case ".yaml", ".yml":
+		return true
+	default:
+		return false
+	}
 }
 
 func supportedConfigurationDiffPath(filename string) bool {

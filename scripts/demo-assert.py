@@ -132,7 +132,7 @@ def runtime_memory_snapshot():
 
 
 def runtime_memory_worker_series_count():
-    query = 'count(sum by (id, host_id, mapping_status, container_label_com_docker_compose_service) (container_memory_working_set_bytes{service="runtime",env="demo"}))'
+    query = 'count(sum by (id, host_id, mapping_status, container_label_com_docker_compose_service) (container_memory_working_set_bytes{service="runtime",env="demo",host_id="demo-host",mapping_status="raw_cgroup_only",id!="/"}))'
     status, raw = http(29090, "/api/v1/query?" + urllib.parse.urlencode({"query": query}), True)
     assert status == 200, ("Runtime memory series count", status, raw[:200])
     payload = json.loads(raw)

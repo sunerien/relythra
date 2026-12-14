@@ -120,11 +120,43 @@ func TestConfigurationDiffSupportsOnlyInitialFlatScalarHunk(t *testing.T) {
 			t.Run(filename+"/"+test.name, func(t *testing.T) {
 				diff := fmt.Sprintf("diff --git a/%s b/%s\n--- a/%s\n+++ b/%s\n%s", filename, filename, filename, filename, test.hunk)
 				_, got := configurationKeysFromUnifiedDiff(diff)["DB_HOST"]
-				if got != test.want {
-					t.Fatalf("key matched = %v, want %v", got, test.want)
+				want := test.want
+				if (filename == "app.yaml" || filename == "app.yml") && test.name != "colon assignment" {
+					want = false
+				}
+				if got != want {
+					t.Fatalf("key matched = %v, want %v", got, want)
 				}
 			})
 		}
+	}
+}
+
+func TestConfigurationDiffUsesYAMLMappingSyntax(t *testing.T) {
+	cases := []struct {
+		name string
+		hunk string
+		want bool
+	}{
+		{name: "equals is missing", hunk: "@@ -1 +1 @@\n-DB_HOST=old\n+DB_HOST=new\n", want: false},
+		{name: "colon without whitespace is missing", hunk: "@@ -1 +1 @@\n-DB_HOST:old\n+DB_HOST:new\n", want: false},
+		{name: "mapping is accepted", hunk: "@@ -1 +1 @@\n-DB_HOST: old\n+DB_HOST: new\n", want: true},
+	}
+	for _, test := range cases {
+		t.Run(test.name, func(t *testing.T) {
+			diff := fmt.Sprintf("diff --git a/app.yaml b/app.yaml\n--- a/app.yaml\n+++ b/app.yaml\n%s", test.hunk)
+			_, got := configurationKeysFromUnifiedDiff(diff)["DB_HOST"]
+			if got != test.want {
+				t.Fatalf("key matched = %v, want %v", got, test.want)
+			}
+		})
+	}
+}
+
+func TestConfigurationDiffRejectsPartialHunkWithUnseenTrailingKey(t *testing.T) {
+	diff := "diff --git a/.env b/.env\n--- a/.env\n+++ b/.env\n@@ -1,4 +1,4 @@\n-DB_HOST=old\n+DB_HOST=new\n # comment\n # comment\n # comment\n"
+	if keys := configurationKeysFromUnifiedDiff(diff); len(keys) != 0 {
+		t.Fatalf("partial hunk was treated as a complete configuration proof: %v", keys)
 	}
 }
 
