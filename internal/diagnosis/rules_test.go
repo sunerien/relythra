@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"reflect"
+	"slices"
 	"testing"
 	"time"
 
@@ -1059,6 +1060,108 @@ func TestAnalyzeHostResourceProofPreservesPartialMetricEvidence(t *testing.T) {
 	if len(candidate.Proof.SupportEvidenceIDs) != 3 || !contains(candidate.Proof.SupportEvidenceIDs, items[1].ID) {
 		t.Fatalf("proof dropped the partial host metric: %+v", candidate.Proof)
 	}
+}
+
+func TestAnalyzeHostResourcePressureDoesNotMixScopes(t *testing.T) {
+	for _, mismatch := range []string{"runtime", "service", "environment", "mapping_version", "underlying_source"} {
+		t.Run(mismatch, func(t *testing.T) {
+			start := time.Date(2026, 12, 15, 4, 0, 0, 0, time.UTC)
+			items := ruleHostResourceEvidence(t, "COMPLETE", start, start.Add(5*time.Minute), map[string][]float64{
+				hostCPUtemplateID: {0.4, 0.7, 0.95}, hostMemoryTemplateID: {1024, 900, 700}, hostLoadTemplateID: {1, 2, 4},
+			})
+			for index := range items {
+				setHostResourceScope(t, &items[index], "docker-compose", "checkout", "demo", 3, "prometheus-primary")
+			}
+			setHostResourceScopeField(t, &items[1], mismatch)
+			result, err := Analyze(context.Background(), AnalysisInput{InvestigationID: ruleTestInvestigationID, Evidence: items})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(result.Candidates) != 0 {
+				t.Fatalf("cross-scope host evidence was combined: %+v", result)
+			}
+		})
+	}
+}
+
+func TestAnalyzeHostResourcePressureSelectsCoherentCompleteWitnessDeterministically(t *testing.T) {
+	start := time.Date(2026, 12, 15, 4, 0, 0, 0, time.UTC)
+	base := ruleHostResourceEvidence(t, "COMPLETE", start, start.Add(5*time.Minute), map[string][]float64{
+		hostCPUtemplateID: {0.4, 0.7, 0.95}, hostMemoryTemplateID: {1024, 900, 700}, hostLoadTemplateID: {1, 2, 4},
+	})
+	for index := range base {
+		setHostResourceScope(t, &base[index], "docker-compose", "checkout", "demo", 3, "prometheus-primary")
+	}
+	partial := make([]Evidence, 0, len(base))
+	for index, item := range base {
+		copy := item
+		copy.ID = []string{
+			"11111111-1111-4111-8111-111111111111",
+			"22222222-2222-4222-8222-222222222222",
+			"33333333-3333-4333-8333-333333333333",
+		}[index]
+		copy.Completeness = "PARTIAL"
+		partial = append(partial, copy)
+	}
+	items := append(append([]Evidence{}, partial...), base...)
+	result, err := Analyze(context.Background(), AnalysisInput{InvestigationID: ruleTestInvestigationID, Evidence: items})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(result.Candidates) != 1 {
+		t.Fatalf("coherent host witness was not selected: %+v", result)
+	}
+	wantIDs := []string{idForHostTemplate(hostCPUtemplateID), idForHostTemplate(hostMemoryTemplateID), idForHostTemplate(hostLoadTemplateID)}
+	if got := result.Candidates[0].SupportEvidenceIDs; !reflect.DeepEqual(got, uniqueSorted(wantIDs)) {
+		t.Fatalf("selected support IDs = %v, want complete witness %v", got, uniqueSorted(wantIDs))
+	}
+	reversed := append([]Evidence{}, items...)
+	slices.Reverse(reversed)
+	reversedResult, err := Analyze(context.Background(), AnalysisInput{InvestigationID: ruleTestInvestigationID, Evidence: reversed})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(result.Candidates, reversedResult.Candidates) {
+		t.Fatalf("host result depends on input order: first=%+v reversed=%+v", result.Candidates, reversedResult.Candidates)
+	}
+}
+
+func setHostResourceScope(t *testing.T, item *Evidence, runtime, service, environment string, mappingVersion int, underlyingSource string) {
+	t.Helper()
+	var metadata queryMetadata
+	if err := json.Unmarshal(item.QueryParameters, &metadata); err != nil {
+		t.Fatal(err)
+	}
+	metadata.Runtime = runtime
+	metadata.Service = service
+	metadata.Environment = environment
+	metadata.HostID = ruleTestHostID
+	metadata.MappingVersion = mappingVersion
+	metadata.UnderlyingSource = underlyingSource
+	item.QueryParameters, _ = json.Marshal(metadata)
+}
+
+func setHostResourceScopeField(t *testing.T, item *Evidence, field string) {
+	t.Helper()
+	var metadata queryMetadata
+	if err := json.Unmarshal(item.QueryParameters, &metadata); err != nil {
+		t.Fatal(err)
+	}
+	switch field {
+	case "runtime":
+		metadata.Runtime = "podman"
+	case "service":
+		metadata.Service = "payments"
+	case "environment":
+		metadata.Environment = "staging"
+	case "mapping_version":
+		metadata.MappingVersion = 4
+	case "underlying_source":
+		metadata.UnderlyingSource = "loki"
+	default:
+		t.Fatalf("unknown scope field %q", field)
+	}
+	item.QueryParameters, _ = json.Marshal(metadata)
 }
 
 func ruleLatencyEvidence(t *testing.T, id, investigationID, serviceID, completeness string, start, end, sampleAt time.Time) Evidence {
