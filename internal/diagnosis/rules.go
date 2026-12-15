@@ -220,8 +220,42 @@ func hostResourceScopeLess(left, right hostResourceScope) bool {
 	return left.underlyingSource < right.underlyingSource
 }
 
-func selectHostResourceWitness(hostID string, trends map[string][]matchedEvidence) (*hostResourceWitness, error) {
-	choices := make([]hostResourceWitness, 0)
+type hostResourceWitnessSelection struct {
+	witness *hostResourceWitness
+	missing []string
+}
+
+type hostResourceTrendCache struct {
+	summary runtimeSummary
+	trends  map[string]bool
+}
+
+func selectHostResourceWitness(hostID string, trends map[string][]matchedEvidence) (hostResourceWitnessSelection, error) {
+	selection := hostResourceWitnessSelection{}
+	missing := make(map[string]struct{})
+	parsed := make(map[string]*hostResourceTrendCache)
+	trendFor := func(item matchedEvidence, windowStart, windowEnd time.Time, templateID string) (bool, error) {
+		cache := parsed[item.evidence.ID]
+		if cache == nil {
+			var summary runtimeSummary
+			if err := json.Unmarshal(item.evidence.ValueSummary, &summary); err != nil {
+				return false, fmt.Errorf("%w: decode host runtime Evidence summary", ErrInvalidInput)
+			}
+			cache = &hostResourceTrendCache{summary: summary, trends: make(map[string]bool)}
+			parsed[item.evidence.ID] = cache
+		}
+		key := templateID + "\x00" + windowStart.UTC().Format(time.RFC3339Nano) + "\x00" + windowEnd.UTC().Format(time.RFC3339Nano)
+		if trend, ok := cache.trends[key]; ok {
+			return trend, nil
+		}
+		trend, err := hasHostResourceTrendSummary(cache.summary, hostID, item.evidence.ObservedStart, item.evidence.ObservedEnd, windowStart, windowEnd, templateID)
+		if err != nil {
+			return false, err
+		}
+		cache.trends[key] = trend
+		return trend, nil
+	}
+
 	for _, cpu := range trends[hostCPUtemplateID] {
 		for _, memory := range trends[hostMemoryTemplateID] {
 			for _, load := range trends[hostLoadTemplateID] {
@@ -237,43 +271,47 @@ func selectHostResourceWitness(hostID string, trends map[string][]matchedEvidenc
 					}
 				}
 				if windowEnd.Before(windowStart) {
+					missing["host_resource_observation_overlap"] = struct{}{}
 					continue
 				}
 				validOverlap := true
 				for index, templateID := range []string{hostCPUtemplateID, hostMemoryTemplateID, hostLoadTemplateID} {
-					trend, err := hasHostResourceTrend(items[index].evidence.ValueSummary, hostID, items[index].evidence.ObservedStart, items[index].evidence.ObservedEnd, windowStart, windowEnd, templateID)
+					trend, err := trendFor(items[index], windowStart, windowEnd, templateID)
 					if err != nil {
-						return nil, err
+						return hostResourceWitnessSelection{}, err
 					}
 					if !trend {
 						validOverlap = false
-						break
+						missing[hostMetricRequirement(templateID)+"_trend_in_overlap"] = struct{}{}
 					}
 				}
-				if validOverlap {
-					choices = append(choices, hostResourceWitness{items: items, windowStart: windowStart, windowEnd: windowEnd, complete: complete})
+				if !validOverlap {
+					continue
+				}
+				candidate := hostResourceWitness{items: items, windowStart: windowStart, windowEnd: windowEnd, complete: complete}
+				if selection.witness == nil || hostResourceWitnessLess(candidate, *selection.witness) {
+					selection.witness = &candidate
 				}
 			}
 		}
 	}
-	if len(choices) == 0 {
-		return nil, nil
+	selection.missing = sortedKeys(missing)
+	return selection, nil
+}
+
+func hostResourceWitnessLess(left, right hostResourceWitness) bool {
+	if left.complete != right.complete {
+		return left.complete > right.complete
 	}
-	sort.Slice(choices, func(left, right int) bool {
-		if choices[left].complete != choices[right].complete {
-			return choices[left].complete > choices[right].complete
+	for index := range left.items {
+		if left.items[index].evidence.ID != right.items[index].evidence.ID {
+			return left.items[index].evidence.ID < right.items[index].evidence.ID
 		}
-		for index := range choices[left].items {
-			if choices[left].items[index].evidence.ID != choices[right].items[index].evidence.ID {
-				return choices[left].items[index].evidence.ID < choices[right].items[index].evidence.ID
-			}
-		}
-		if !choices[left].windowStart.Equal(choices[right].windowStart) {
-			return choices[left].windowStart.Before(choices[right].windowStart)
-		}
-		return choices[left].windowEnd.Before(choices[right].windowEnd)
-	})
-	return &choices[0], nil
+	}
+	if !left.windowStart.Equal(right.windowStart) {
+		return left.windowStart.Before(right.windowStart)
+	}
+	return left.windowEnd.Before(right.windowEnd)
 }
 
 type containerRestartScope struct {
@@ -779,20 +817,28 @@ func Analyze(ctx context.Context, input AnalysisInput) (AnalysisResult, error) {
 		}
 		sort.Slice(scopes, func(left, right int) bool { return hostResourceScopeLess(scopes[left], scopes[right]) })
 		var selected *hostResourceWitness
+		hostMissing := make(map[string]struct{})
 		for _, scope := range scopes {
 			if hostIndependenceMismatch[hostID][scope] {
 				continue
 			}
-			witness, err := selectHostResourceWitness(hostID, hostTrendByHost[hostID][scope])
+			selection, err := selectHostResourceWitness(hostID, hostTrendByHost[hostID][scope])
 			if err != nil {
 				return AnalysisResult{}, err
 			}
-			if witness != nil {
-				selected = witness
-				break
+			for _, requirement := range selection.missing {
+				hostMissing[requirement] = struct{}{}
+			}
+			if selection.witness != nil {
+				if selected == nil || hostResourceWitnessLess(*selection.witness, *selected) {
+					selected = selection.witness
+				}
 			}
 		}
 		if selected == nil {
+			for requirement := range hostMissing {
+				missing[requirement] = struct{}{}
+			}
 			continue
 		}
 		candidate := &Candidate{
@@ -1827,6 +1873,10 @@ func hasHostResourceTrend(raw json.RawMessage, hostID string, evidenceStart, evi
 	if err := json.Unmarshal(raw, &summary); err != nil {
 		return false, fmt.Errorf("%w: decode host runtime Evidence summary", ErrInvalidInput)
 	}
+	return hasHostResourceTrendSummary(summary, hostID, evidenceStart, evidenceEnd, windowStart, windowEnd, templateID)
+}
+
+func hasHostResourceTrendSummary(summary runtimeSummary, hostID string, evidenceStart, evidenceEnd, windowStart, windowEnd time.Time, templateID string) (bool, error) {
 	for _, observation := range summary.Measurements {
 		if observation.EntityType != "HOST" || observation.EntityID != hostID || observation.HostID != hostID {
 			continue

@@ -1038,6 +1038,65 @@ func TestAnalyzeHostResourcePressureRequiresAllTrendsAndApprovedGroups(t *testin
 	}
 }
 
+func TestAnalyzeHostResourcePressureReportsMissingCommonWindow(t *testing.T) {
+	start := time.Date(2026, 12, 15, 4, 0, 0, 0, time.UTC)
+	items := ruleHostResourceEvidence(t, "COMPLETE", start, start.Add(2*time.Minute), map[string][]float64{
+		hostCPUtemplateID: {0.4, 0.7, 0.95}, hostMemoryTemplateID: {1024, 900, 700}, hostLoadTemplateID: {1, 2, 4},
+	})
+	for index := range items {
+		items[index].ObservedStart = start.Add(time.Duration(index*3) * time.Minute)
+		items[index].ObservedEnd = items[index].ObservedStart.Add(2 * time.Minute)
+		var summary runtimeSummary
+		if err := json.Unmarshal(items[index].ValueSummary, &summary); err != nil {
+			t.Fatal(err)
+		}
+		for sampleIndex := range summary.Measurements[0].Measurement.Samples {
+			summary.Measurements[0].Measurement.Samples[sampleIndex].Timestamp = items[index].ObservedStart.Add(time.Duration(sampleIndex) * time.Minute)
+		}
+		items[index].ValueSummary, _ = json.Marshal(summary)
+	}
+
+	result, err := Analyze(context.Background(), AnalysisInput{InvestigationID: ruleTestInvestigationID, Evidence: items})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(result.Candidates) != 0 || !contains(result.MissingRequirements, "host_resource_observation_overlap") {
+		t.Fatalf("missing common host window was not reported: %+v", result)
+	}
+}
+
+func TestAnalyzeHostResourcePressureReportsTrendsMissingInCommonWindow(t *testing.T) {
+	start := time.Date(2026, 12, 15, 4, 0, 0, 0, time.UTC)
+	items := ruleHostResourceEvidence(t, "COMPLETE", start, start.Add(4*time.Minute), map[string][]float64{
+		hostCPUtemplateID:    {0.4, 0.7, 0.8, 0.6, 0.5},
+		hostMemoryTemplateID: {1024, 900, 700, 600, 500},
+		hostLoadTemplateID:   {1, 2, 4, 5, 6},
+	})
+	for index := range items {
+		items[index].ObservedStart = start.Add(2 * time.Minute)
+		if index == 0 {
+			items[index].ObservedStart = start
+		}
+		items[index].ObservedEnd = items[index].ObservedStart.Add(4 * time.Minute)
+		var summary runtimeSummary
+		if err := json.Unmarshal(items[index].ValueSummary, &summary); err != nil {
+			t.Fatal(err)
+		}
+		for sampleIndex := range summary.Measurements[0].Measurement.Samples {
+			summary.Measurements[0].Measurement.Samples[sampleIndex].Timestamp = items[index].ObservedStart.Add(time.Duration(sampleIndex) * time.Minute)
+		}
+		items[index].ValueSummary, _ = json.Marshal(summary)
+	}
+
+	result, err := Analyze(context.Background(), AnalysisInput{InvestigationID: ruleTestInvestigationID, Evidence: items})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(result.Candidates) != 0 || !contains(result.MissingRequirements, "host_cpu_metric_trend_in_overlap") {
+		t.Fatalf("missing common-window CPU trend was not reported: %+v", result)
+	}
+}
+
 func TestAnalyzeHostResourceProofPreservesPartialMetricEvidence(t *testing.T) {
 	start := time.Date(2026, 11, 19, 4, 0, 0, 0, time.UTC)
 	items := ruleHostResourceEvidence(t, "COMPLETE", start, start.Add(5*time.Minute), map[string][]float64{
@@ -1123,6 +1182,42 @@ func TestAnalyzeHostResourcePressureSelectsCoherentCompleteWitnessDeterministica
 	}
 	if !reflect.DeepEqual(result.Candidates, reversedResult.Candidates) {
 		t.Fatalf("host result depends on input order: first=%+v reversed=%+v", result.Candidates, reversedResult.Candidates)
+	}
+}
+
+func TestAnalyzeHostResourcePressureSelectsCompleteWitnessAcrossScopes(t *testing.T) {
+	start := time.Date(2026, 12, 15, 4, 0, 0, 0, time.UTC)
+	partial := ruleHostResourceEvidence(t, "PARTIAL", start, start.Add(5*time.Minute), map[string][]float64{
+		hostCPUtemplateID: {0.4, 0.7, 0.95}, hostMemoryTemplateID: {1024, 900, 700}, hostLoadTemplateID: {1, 2, 4},
+	})
+	complete := ruleHostResourceEvidence(t, "COMPLETE", start, start.Add(5*time.Minute), map[string][]float64{
+		hostCPUtemplateID: {0.4, 0.7, 0.95}, hostMemoryTemplateID: {1024, 900, 700}, hostLoadTemplateID: {1, 2, 4},
+	})
+	for index := range partial {
+		setHostResourceScope(t, &partial[index], "", "checkout", "demo", 3, "prometheus-primary")
+		partial[index].ID = []string{
+			"44444444-4444-4444-8444-444444444444",
+			"55555555-5555-4555-8555-555555555555",
+			"66666666-6666-4666-8666-666666666666",
+		}[index]
+	}
+	for index := range complete {
+		setHostResourceScope(t, &complete[index], "docker-compose", "checkout", "demo", 4, "prometheus-primary")
+	}
+
+	result, err := Analyze(context.Background(), AnalysisInput{InvestigationID: ruleTestInvestigationID, Evidence: append(partial, complete...)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(result.Candidates) != 1 {
+		t.Fatalf("cross-scope host witness was not selected: %+v", result)
+	}
+	wantIDs := []string{idForHostTemplate(hostCPUtemplateID), idForHostTemplate(hostMemoryTemplateID), idForHostTemplate(hostLoadTemplateID)}
+	if got := result.Candidates[0].SupportEvidenceIDs; !reflect.DeepEqual(got, uniqueSorted(wantIDs)) {
+		t.Fatalf("selected support IDs = %v, want complete witness %v", got, uniqueSorted(wantIDs))
+	}
+	if contains(result.Candidates[0].MissingRequirements, "complete_host_resource_evidence") {
+		t.Fatalf("complete cross-scope witness retained partial requirement: %+v", result.Candidates[0])
 	}
 }
 
