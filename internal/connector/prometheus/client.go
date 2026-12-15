@@ -102,6 +102,8 @@ type Series struct {
 type Result struct {
 	TemplateID      string        `json:"template_id"`
 	TemplateVersion int           `json:"template_version"`
+	Service         string        `json:"service,omitempty"`
+	Environment     string        `json:"environment,omitempty"`
 	QueryType       string        `json:"query_type"`
 	Query           string        `json:"query"`
 	Unit            string        `json:"unit"`
@@ -258,6 +260,7 @@ func (connector *Connector) Query(ctx context.Context, target Target, query data
 	digest := sha256.Sum256(body)
 	result := Result{
 		TemplateID: query.TemplateID, TemplateVersion: query.Version, QueryType: queryType, Query: expression, Unit: unit,
+		Service: query.Service, Environment: query.Environment,
 		Start: query.Start, End: query.End, Step: query.Step, Duration: time.Since(started),
 		SourceReference: requestURL, ResponseSHA256: hex.EncodeToString(digest[:]),
 		Series:   make([]Series, 0, min(len(parsed.Data.Result), query.MaxSeries)),

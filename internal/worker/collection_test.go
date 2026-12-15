@@ -211,6 +211,8 @@ func (connector *collectionPrometheusFake) Query(_ context.Context, target prome
 	result := connector.result
 	result.TemplateID = query.TemplateID
 	result.TemplateVersion = query.Version
+	result.Service = query.Service
+	result.Environment = query.Environment
 	result.QueryType = query.QueryType
 	result.Start = query.Start
 	result.End = query.End
@@ -290,6 +292,16 @@ func TestCollectionWorkerPersistsPrometheusEvidenceBeforeCompletingLease(t *test
 	}
 	if repository.completeCalls != 1 || repository.completedBeforeSave {
 		t.Fatalf("completion calls=%d before save=%v, want completion after persistence", repository.completeCalls, repository.completedBeforeSave)
+	}
+	var persistedScope struct {
+		Service     string `json:"service"`
+		Environment string `json:"environment"`
+	}
+	if err := json.Unmarshal(repository.persistedPrometheus[0].QueryParameters, &persistedScope); err != nil {
+		t.Fatal(err)
+	}
+	if persistedScope.Service != ctx.Service.Slug || persistedScope.Environment != *ctx.Environment {
+		t.Fatalf("persisted query scope = %+v", persistedScope)
 	}
 	if repository.finishedStatus != domain.InvestigationInsufficientEvidence {
 		t.Fatalf("finished Investigation status=%q, want INSUFFICIENT_EVIDENCE for the empty fake timeline", repository.finishedStatus)

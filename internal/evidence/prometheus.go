@@ -22,6 +22,8 @@ type PrometheusEvidenceContext struct {
 type prometheusQueryParameters struct {
 	TemplateID      string `json:"template_id"`
 	TemplateVersion int    `json:"template_version"`
+	Service         string `json:"service,omitempty"`
+	Environment     string `json:"environment,omitempty"`
 	QueryType       string `json:"query_type"`
 	Unit            string `json:"unit"`
 	Step            string `json:"step"`
@@ -48,6 +50,7 @@ func FromPrometheusResult(
 	}
 	queryParameters, err := json.Marshal(prometheusQueryParameters{
 		TemplateID: result.TemplateID, TemplateVersion: result.TemplateVersion,
+		Service: result.Service, Environment: result.Environment,
 		QueryType: result.QueryType, Unit: result.Unit, Step: result.Step.String(),
 		ResponseSHA256: result.ResponseSHA256,
 	})

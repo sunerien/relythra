@@ -90,6 +90,32 @@ func TestQuerySupportsOnlyRegisteredPrometheusTemplates(t *testing.T) {
 	}
 }
 
+func TestRequestRateResultRetainsValidatedQueryScope(t *testing.T) {
+	// Aggregation retains only route. Response labels cannot supply query scope.
+	response := strings.ReplaceAll(prometheusResponse, `"service":"checkout-api","env":"prod"`, `"route":"/checkout"`)
+	server, _ := newCountingServer(t, response)
+	connector := newTestConnector(t, server, nil)
+	query := validQuery("prometheus.service.request_rate.v1")
+	result, err := connector.Query(context.Background(), Target{Endpoint: server.URL}, query)
+	if err != nil {
+		t.Fatal(err)
+	}
+	encoded, err := json.Marshal(result)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var scope struct {
+		Service     string `json:"service"`
+		Environment string `json:"environment"`
+	}
+	if err := json.Unmarshal(encoded, &scope); err != nil {
+		t.Fatal(err)
+	}
+	if scope.Service != query.Service || scope.Environment != query.Environment {
+		t.Fatalf("query scope = %+v, want %s/%s", scope, query.Service, query.Environment)
+	}
+}
+
 func TestRegisteredTemplatesBuildExpectedPromQLAndUnits(t *testing.T) {
 	tests := []struct {
 		templateID string
