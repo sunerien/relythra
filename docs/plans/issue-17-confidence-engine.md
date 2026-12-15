@@ -118,3 +118,45 @@
 - make web-check 通过，包含 57 条 Vitest 测试和生产构建，保留既有 chunk 大于 500 KiB 警告。脚本命令首次因宿主 Go 缓存权限失败，设置上述临时缓存后 make case-check demo-artifact-check dev-script-check 通过，包含一条评测用例与 93 条演示产物测试。
 - Kiri 独立 PostgreSQL 17 容器上运行 go test ./internal/store ./internal/api ./migrations -count=1 通过，容器已停止并自动删除。本地完整 Compose smoke 尚未执行，远端必需 CI 与人工 Review 单独跟踪。
 - git diff --check 与 gitleaks dir --no-banner --redact 通过。配置识别仅支持计划中明确的整行格式，未识别的日志继续报告键名证明缺失。
+
+## 配置变更 Diff 匹配切片
+
+本切片继续 Issue #17，尝试满足配置故障的高置信义务 `matching_configuration_change`。只有同时具备同一 Investigation、同一服务范围的配置错误日志、GitHub Commit Diff 与 Deployment Evidence，且 GitHub Evidence 的 `deployment_event_id`、`deployment:<event-id>` 独立组、Commit SHA 和 Deployment Evidence 一致时，才评估键匹配。部署开始时间必须早于或等于明确配置错误日志时间。Diff Evidence 必须为 COMPLETE，包含未截断、GitHub 来源标记有效的整体 Diff，且没有 `partial`、`truncated`、缺失 PR、PR 截断、warning、omitted file 或被截断文本标记。任何一项缺失均保持义务 `missing`。
+
+Diff 支持 `.env`、`.env.*`、`.yaml`、`.yml`、`.toml`、`.ini`、`.conf`、`.properties` 的受限平坦配置子集。每份文件必须只有一个从文件开头（旧、新起点为 0 或 1）开始的 hunk，且只含新增/删除的空行、整行注释或无缩进的简单标量赋值。键限 ASCII 字母/下划线开头，后续仅字母、数字、下划线与连字符。YAML 仅接受带空白分隔的 `key: value`，值限 ASCII 字母/下划线开头的纯字符串，后续仅字母、数字及 `_./@%-`，排除不区分大小写的 `y/n/yes/no/true/false/on/off/null` 隐式类型词；TOML 仅接受 `key=value`，值限无转义的简单双引号 ASCII 字符串、`true`/`false` 或最多 18 位的非负十进制整数，除 `0` 外不得有前导零。字符串内容限字母、数字、空格及 `_./:@%-`；单引号、转义、浮点、带符号整数及其他 TOML 语法保持缺失。YAML 与 TOML 整行注释以 `#` 开始，`;` 行不属于受支持语法。其他格式的值限无引号的字母、数字及 `_./:@%-`。任一 context 行、section、嵌套、多行值、复杂语法或后续 hunk 都使该文件无法证明；同值移动和涉及 `[REDACTED]` 值的键保持缺失。提交信息、PR 标题和普通文本提及不能满足义务。这是避免把字符串正文和 section 内键当作裸键的保守选择，普通局部 Diff 可能因此无法证明，需要后续完整配置语义支持。
+
+实现涉及 `internal/diagnosis/rules.go`、`internal/diagnosis/proof.go`、`internal/diagnosis/configuration_change_test.go`、`internal/diagnosis/proof_test.go` 与本计划。`Analyze` 入口覆盖有效匹配、键不匹配、普通提及、错服务/部署事件、部署晚于错误、PARTIAL/缺失/截断/warning/来源包装无效及输入顺序稳定性。完整三方证明可使候选达到 MEDIUM，依赖/网络替代解释义务仍缺失，HIGH 保持不可达。证明包含日志、Diff 和部署的 Evidence 引用，策略版本为 `v1.6.0`。高置信纯内核测试仅调整本义务的 fixture 来源为 GitHub，以覆盖独立来源要求。
+
+### 执行记录与裁决
+
+- GitHub 连接器在脱敏前计算 Diff 摘要与原始长度，持久化内容已脱敏。真实归一化路径回归先复现用安全文本重新验原始摘要导致误拒绝，再改为验证摘要格式与来源元数据，测试通过。原始摘要仅保留来源追溯用途。
+- Hunk 内容伪装 `+++ b/.env` 的回归先失败，再限定文件头仅在 hunk 外解析。独立审查另发现 section 和多行字符串误判，新增六项 Analyze 回归分别确认 RED，收窄为上述初始平坦 hunk 后全部 GREEN；八种扩展名的表驱动用例覆盖新增、删除、冒号赋值、多个 hunk、嵌套、引号和重复改键。
+- 本切片无迁移、配置、依赖或新增外部副作用，回滚为 revert 本次 Commit。Draft PR 归属 M3，使用 `Refs #17`。完整 Issue 验收仍需其他故障类别、反证和领域评审。
+
+### 本切片验证
+
+- Go 1.26.5 配合 `GOCACHE=/tmp/relythra-go126-cache` 执行 `make fmt-check vet test build case-check demo-artifact-check dev-script-check` 全部通过，包含一条评测用例、93 条演示产物测试和启动脚本检查。`go test -race ./internal/diagnosis -count=1` 通过。
+- `make web-check` 通过，57 条 Vitest 测试及生产构建通过，保留既有的大 chunk 提示。`git diff --check` 与 `gitleaks dir --no-banner --redact` 通过。
+- 本轮未执行 PostgreSQL 集成环境和完整 Compose smoke，普通 Go 测试中的环境依赖用例可能跳过。远端 Backend、Frontend、Compose smoke 与人工 Review 在 PR 中单独跟踪。
+
+### TOML 评论修复
+
+- 评论复现了 TOML 裸字符串和冒号赋值错误满足 `matching_configuration_change`。本轮修改 `internal/diagnosis/rules.go` 的格式分流及 `internal/diagnosis/configuration_change_test.go`，先以解析器与 `Analyze` 回归验证失败，再按上述 TOML 安全子集收紧规则。额外覆盖前导零、超长整数、转义、分号行、大小写扩展名与脱敏值。
+- 为保持词法比较可验证，本轮仅支持规范表示的字符串、布尔和有界非负整数，其他合法 TOML 形式也保守返回缺失。验证使用完整诊断包、`make fmt-check vet test build case-check demo-artifact-check dev-script-check`、诊断包 race 检查及 `make web-check`，远端三项必需 CI 另行确认。回滚通过撤销本轮提交完成。
+- 上述 TOML 失败用例在修复后全部通过。使用已安装的 Go 1.26.5 运行上述后端检查及诊断包 race 检查通过，包含 94 条演示产物测试。前端 57 条测试与构建、`git diff --check` 和脱敏 gitleaks 扫描通过。本机默认 Go 1.27 的格式检查会报告两处既有格式差异，改用 CI 对应工具链后通过。本轮 PostgreSQL 集成与完整 Compose 验收由远端 CI 单独取证。
+
+### YAML、文件类型与部署更正快照评论修复计划
+
+1. 在 `internal/diagnosis/configuration_change_test.go` 增加 YAML 非法标量、真实 Git 符号链接 Diff 与同事件 PARTIAL 更正快照的回归，先运行诊断包验证失败。覆盖普通文件、其他事件及其他服务的对照，避免扩大冲突作用域。
+2. 修改 `internal/diagnosis/rules.go`。YAML 收紧为 ASCII 字母/下划线开头的受限纯字符串，排除隐式布尔/null 词及分号注释；其他值保持缺失。文件模式头只允许普通文件 `100644`/`100755`，符号链接或其他模式整份文件保持缺失。先按事件归组全部同服务部署快照，再检查唯一快照的完整性、状态和一致性，阻止更正记录被提前过滤。
+3. 运行诊断包及 race、Go 1.26 格式/vet/全量测试/构建、脚本与评测检查，检查 diff 和敏感数据。前端沿用本轮已通过验证，最终提交的三项远端 CI 另行取证。提交后逐条回复评论、回读线程与 PR 元数据。回滚为撤销本轮独立修复提交，无迁移、依赖或外部写能力。
+
+裁决采用保守子集。YAML 的数字、带冒号的值、特殊指示符开头值及隐式类型词暂不证明；同事件重复快照即使内容一致也继续沿用既有保守缺失规则。无需引入完整 YAML 解析依赖或新的部署版本选择策略。
+
+执行记录显示三类问题均有修复前失败的回归，修复后完整诊断包通过。符号链接夹具由本机隔离临时 Git 仓库实际生成，覆盖新增、修改、删除和转普通文件，普通及可执行文件为正向对照。部署更正覆盖 PARTIAL/SOURCE_CONFLICT、COMPLETE 冲突、PARTIAL 不同 Commit、输入顺序稳定性及其他服务/事件对照。同事件快照的完整性、状态和来源一致性检查统一移到唯一性判断之后。文件模式头无论旧、新、增、删或 index，只要存在非普通文件模式即保持缺失。
+
+本轮 Go 1.26.5 下 `make fmt-check vet test build case-check demo-artifact-check dev-script-check` 全部通过，包含 94 条演示产物测试；`go test -race ./internal/diagnosis -count=1`、`git diff --check` 和脱敏 gitleaks 扫描通过。三个新增问题的集成回归在修复前均错误产生证明，修复后保持 LOW。前端本轮较早的 57 项测试及生产构建已通过，本次追加只修改后端与计划文件。最终追加提交的远端 CI 单独确认。
+
+独立复查发现真实 Git 将普通文件转符号链接拆成同路径的删除与新增两个区块，逐区块收集会残留普通文件删除的键。新增真实双区块及反向顺序回归，两者修复前均错误升至 MEDIUM。裁决改为先按文件路径暂存键和非普通模式拒绝标记，结束后仅合并全路径合格的键，保留其他普通配置文件的贡献。回滚仍为撤销本轮独立提交。
+
+双区块修复后再次运行完整诊断包、上述 Go 全量检查与诊断 race 检查全部通过，94 条演示产物测试及 diff/gitleaks 检查通过。独立 code-review 复查路径聚合、YAML 与部署快照变更，四组针对性回归通过，未发现新增 blocking。远端 CI 对最终提交另行核验。

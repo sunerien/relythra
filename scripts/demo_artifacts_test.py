@@ -8,6 +8,7 @@ import os
 import subprocess
 import tempfile
 import unittest
+import urllib.parse
 from pathlib import Path
 from unittest.mock import patch
 
@@ -32,6 +33,18 @@ ROOT = Path(__file__).resolve().parent.parent
 
 
 class RuntimeMemoryCapacityTests(unittest.TestCase):
+    def test_preflight_counts_same_raw_cgroups_as_baseline(self):
+        spec = importlib.util.spec_from_file_location("demo_capacity_assert", ROOT / "scripts/demo-assert.py")
+        smoke = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(smoke)
+        payload = {"status": "success", "data": {"result": [{"value": [1, "64"]}]}}
+        with patch.object(smoke, "http", return_value=(200, json.dumps(payload).encode())) as request:
+            self.assertEqual(smoke.runtime_memory_worker_series_count(), 64)
+        query = urllib.parse.parse_qs(request.call_args.args[1].split("?", 1)[1])["query"][0]
+        self.assertIn('host_id="demo-host"', query)
+        self.assertIn('mapping_status="raw_cgroup_only"', query)
+        self.assertIn('id!="/"', query)
+
     def test_preflight_rejects_series_that_fit_query_but_exceed_evidence_capacity(self):
         spec = importlib.util.spec_from_file_location("demo_capacity_assert", ROOT / "scripts/demo-assert.py")
         smoke = importlib.util.module_from_spec(spec)

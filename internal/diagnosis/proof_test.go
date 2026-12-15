@@ -254,6 +254,10 @@ func TestEvaluateProofsCanReachHighOnlyWithCompletePolicyForEachFaultType(t *tes
 					t.Fatalf("obligation %q has no expected source family", obligationID)
 				}
 				family := families[i%len(families)]
+				if obligationID == "matching_configuration_change" {
+					// A complete configuration proof includes release evidence as well as logs.
+					family = "github"
+				}
 				input.Evidence = append(input.Evidence, proofEvidence(evidenceID, family+":"+obligationID, "COMPLETE"))
 			}
 			result, err := EvaluateProofs(input)
