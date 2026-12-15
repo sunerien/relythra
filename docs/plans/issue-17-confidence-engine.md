@@ -265,3 +265,12 @@ Diff 支持 `.env`、`.env.*`、`.yaml`、`.yml`、`.toml`、`.ini`、`.conf`、
 - 在 Kiri 中创建独立 PostgreSQL 17 容器，使用随机回环端口且没有共享挂载。配置 `RELYTHRA_TEST_DATABASE_URL` 执行 `go test ./internal/store ./internal/api ./internal/worker ./migrations -count=1` 通过。容器已停止并自动删除，清理后容器查询为空。本轮本地未执行完整 Compose smoke。
 - 按 code-review 自查规范与需求两轴，基线为 `3fd388a`，包含所有新增未跟踪文件。规范轴检查固定模板、可信作用域、JSON 兼容性、结果有界、独立性计数和只读边界；需求轴核对 Issue #17 的替代解释、引用、部分失败和确定性范围，自查未发现阻塞项。该自查仍需人类 Reviewer 复核。
 - `git diff --check` 与脱敏 gitleaks 扫描通过。远程 Backend、Frontend、Compose smoke 与人工 Review 按最终 PR HEAD 分别取证。继续使用 `Refs #17`，四类完整证明、显著反证和健康对照等整体范围保持开放。
+
+### PR #140 时间精度复查计划
+
+自动评审指出三位小数的 Prometheus 查询边界与 float 秒解析生成的纳秒时间不一致。先通过受控 HTTP 响应回显小数秒查询边界，复现 128ns 等偏差，并对 Runtime 结果边界补失败回归。修改 `internal/connector/prometheus/client.go`，让传输边界、Result 边界及响应样本统一为毫秒精度。修改 `internal/connector/runtime/collector.go`，在校验原始有效窗口后采用相同的毫秒边界并再次确认窗口有效，保证 Runtime Evidence 窗口与底层指标一致。在现有诊断流量测试补小数秒网格，验证连接器规范化后的采样输入。验证 Prometheus/Runtime/diagnosis/evidence/API/Worker 包、race、全量 Go 检查与远端 CI。回滚仍为撤销本 PR，历史 Evidence 保留原值，缺少完整有效见证时继续保守处理。
+
+Prometheus HTTP 回显回归分别复现 `.002Z` 产生 128ns、`.003Z` 产生 64ns、`.123Z` 产生 -192ns 偏差，Runtime 结果边界回归也失败。补充毫秒取整后折叠窗口用例，修复前两个连接器均错误发出查询。修复后查询以整数毫秒序列化、样本按毫秒恢复、结果和 Runtime 窗口同步规范化，原始与有效窗口均执行校验。2ms、2.7ms、123.456789ms 和 999.5ms 跨秒边界的受控 HTTP 回归及 Runtime/diagnosis 目标用例通过。诊断只消费规范化的新样本，历史 Evidence 不修改，原始异常网格仍按证据不足处理。Runtime 底层 Loki 查询同步使用新的毫秒窗口，因此该边界也可能产生小于一毫秒的变化。
+
+
+精度修复后，Go 1.26.5 下 `make fmt-check vet test build case-check demo-artifact-check dev-script-check`、`go test -race ./internal/diagnosis ./internal/connector/prometheus ./internal/connector/runtime ./internal/evidence ./internal/api ./internal/worker -count=1` 全部通过。Kiri 复用已有 PostgreSQL 17 Alpine 镜像创建随机回环端口且无共享挂载的临时数据库，`go test ./internal/store ./internal/api ./internal/worker ./migrations -count=1` 全部通过，专用容器已停止并自动删除。`git diff --check` 和 gitleaks 脱敏扫描通过。按 code-review 复查精度 delta 的查询校验、窗口折叠、只读与范围约束，保留实际采样缺口拒绝。远端必需检查按修复后的最终 HEAD 继续取证，人工 Review 待完成。

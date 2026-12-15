@@ -95,6 +95,43 @@ func TestAnalyzeMemoryTrafficWitness(t *testing.T) {
 	}
 }
 
+func TestAnalyzeMemoryTrafficWithFractionalCollectionWindow(t *testing.T) {
+	for _, offset := range []time.Duration{2 * time.Millisecond, 2700 * time.Microsecond, 123456789 * time.Nanosecond} {
+		t.Run(offset.String(), func(t *testing.T) {
+			input := memoryTrafficFixture(t)
+			for index := range input.Evidence {
+				item := &input.Evidence[index]
+				item.ObservedStart = item.ObservedStart.Add(offset).Round(time.Millisecond)
+				item.ObservedEnd = item.ObservedEnd.Add(offset).Round(time.Millisecond)
+			}
+			// Use the effective millisecond bounds and samples emitted by the
+			// Prometheus connector and Runtime collector.
+			shiftSample := func(sample *prometheusconnector.Sample) {
+				sample.Timestamp = sample.Timestamp.Add(offset).Round(time.Millisecond)
+			}
+			for index := 0; index < 2; index++ {
+				editMemoryRestartSummary(t, &input.Evidence[index], func(s *runtimeSummary) {
+					for i := range s.Measurements[0].Measurement.Samples {
+						shiftSample(&s.Measurements[0].Measurement.Samples[i])
+					}
+				})
+			}
+			editMemoryTrafficSummary(t, &input, func(s *[]prometheusconnector.Series, _ *[]string) {
+				for index := range (*s)[0].Samples {
+					shiftSample(&(*s)[0].Samples[index])
+				}
+			})
+			result, err := Analyze(context.Background(), input)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(result.Candidates) != 1 || memoryRestartAssessment(t, result.Candidates[0], "traffic_spike_checked").Status != ProofStatusSatisfied {
+				t.Fatalf("fractional query grid rejected: %+v", result.Candidates)
+			}
+		})
+	}
+}
+
 func TestAnalyzeMemoryTrafficRequiresCompleteScopedCoverage(t *testing.T) {
 	type proofCase struct {
 		name string
