@@ -493,6 +493,97 @@ func TestCollectionWorkerPersistsConfiguredRuntimeEvidenceBeforeCompletingLease(
 	}
 }
 
+func TestCollectionWorkerValidatesMillisecondRuntimeWindow(t *testing.T) {
+	for _, test := range []struct {
+		name         string
+		nanoseconds  int
+		alertAge     time.Duration
+		resultOffset time.Duration
+	}{
+		{name: "fractional bounds", nanoseconds: 123456789, alertAge: 3 * time.Minute},
+		{name: "cross second rounding", nanoseconds: 999500000, alertAge: 3 * time.Minute},
+		{name: "clipped window", nanoseconds: 123456789, alertAge: 4 * time.Hour},
+		{name: "rounded sampling budget", nanoseconds: 123100000, alertAge: 3*time.Minute - 300*time.Microsecond},
+		{name: "mismatched result", nanoseconds: 123456789, alertAge: 3 * time.Minute, resultOffset: time.Millisecond},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			invContext, prometheusMapping := validCollectionContextAndMapping()
+			now := time.Date(2026, 11, 27, 10, 0, 0, test.nanoseconds, time.UTC)
+			invContext.Alert.StartsAt = now.Add(-test.alertAge)
+			lokiMapping, runtimeMapping := validWorkerRuntimeMappings()
+			runtime := &collectionRuntimeFake{
+				result: runtimeconnector.Result{
+					Runtime: datasource.RuntimeDockerCompose, Service: "orders-api", Environment: "prod", HostID: "demo-host", MappingVersion: runtimeMapping.Version,
+					Hosts: []runtimeconnector.Host{}, Containers: []runtimeconnector.Container{}, Events: []runtimeconnector.Event{}, Gaps: []string{}, Failures: []runtimeconnector.CollectionFailure{},
+				},
+				mutateResult: func(result *runtimeconnector.Result) {
+					result.Start = result.Start.UTC().Round(time.Millisecond)
+					result.End = result.End.UTC().Round(time.Millisecond).Add(test.resultOffset)
+				},
+			}
+			repository := &collectionRepositoryFake{context: invContext, mappings: []store.DataSourceMapping{prometheusMapping, lokiMapping, runtimeMapping}}
+			filter, _ := redact.NewFilter()
+			processor, err := worker.NewCollectionProcessor(repository, &collectionPrometheusFake{result: validCollectionPrometheusResult()}, collectionSecretResolverFake{}, filter, worker.CollectionOptions{
+				LokiConnector: &collectionLokiFake{result: validCollectionLokiResult(t)}, RuntimeConnector: runtime, Now: func() time.Time { return now },
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := processor.Process(context.Background(), validCollectionJob()); err != nil {
+				t.Fatal(err)
+			}
+			if len(runtime.calls) != 1 || repository.completeCalls != 1 || repository.completedBeforeSave {
+				t.Fatalf("runtime calls=%d completed=%d completedBeforeSave=%v", len(runtime.calls), repository.completeCalls, repository.completedBeforeSave)
+			}
+			if test.resultOffset != 0 {
+				if len(repository.persistedRuntime) != 0 || len(repository.persistedGaps) != 3 {
+					t.Fatalf("mismatched result persisted=%d gaps=%d", len(repository.persistedRuntime), len(repository.persistedGaps))
+				}
+				for _, gap := range repository.persistedGaps {
+					var summary struct {
+						ReasonCode string `json:"reason_code"`
+					}
+					if err := json.Unmarshal(gap.ValueSummary, &summary); err != nil {
+						t.Fatal(err)
+					}
+					if summary.ReasonCode != "invalid_response" {
+						t.Fatalf("mismatched window reason=%q", summary.ReasonCode)
+					}
+				}
+				return
+			}
+			if len(repository.persistedRuntime) != 8 || len(repository.persistedGaps) != 0 {
+				t.Fatalf("runtime evidence=%d gaps=%d", len(repository.persistedRuntime), len(repository.persistedGaps))
+			}
+			wantStart := invContext.Alert.StartsAt.Add(-5 * time.Minute).UTC().Round(time.Millisecond)
+			wantEnd := now.UTC().Round(time.Millisecond)
+			clipped := test.alertAge > 2*time.Hour
+			if clipped {
+				wantStart = wantEnd.Add(-2 * time.Hour)
+			}
+			for _, record := range repository.persistedRuntime {
+				if !record.ObservedStart.Equal(wantStart) || !record.ObservedEnd.Equal(wantEnd) {
+					t.Fatalf("persisted window=%s/%s, want %s/%s", record.ObservedStart, record.ObservedEnd, wantStart, wantEnd)
+				}
+				var summary struct {
+					Gaps []string `json:"gaps"`
+				}
+				if err := json.Unmarshal(record.ValueSummary, &summary); err != nil {
+					t.Fatal(err)
+				}
+				if containsString(summary.Gaps, "runtime_window_clipped") != clipped {
+					t.Fatalf("clipping marker=%v, want clipped=%v", summary.Gaps, clipped)
+				}
+			}
+			request := runtime.calls[0].request
+			wantPoints := int(wantEnd.Sub(wantStart)/(2*time.Minute)) + 1
+			if !request.Start.Equal(wantStart) || !request.End.Equal(wantEnd) || request.MaxPoints != wantPoints {
+				t.Fatalf("request window=%s/%s points=%d, want %s/%s points=%d", request.Start, request.End, request.MaxPoints, wantStart, wantEnd, wantPoints)
+			}
+		})
+	}
+}
+
 func TestCollectionWorkerClipsRuntimeWindowToConnectorLimitAndMarksPartial(t *testing.T) {
 	invContext, prometheusMapping := validCollectionContextAndMapping()
 	now := time.Date(2026, 11, 27, 10, 0, 0, 0, time.UTC)

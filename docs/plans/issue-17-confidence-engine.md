@@ -274,3 +274,17 @@ Prometheus HTTP 回显回归分别复现 `.002Z` 产生 128ns、`.003Z` 产生 6
 
 
 精度修复后，Go 1.26.5 下 `make fmt-check vet test build case-check demo-artifact-check dev-script-check`、`go test -race ./internal/diagnosis ./internal/connector/prometheus ./internal/connector/runtime ./internal/evidence ./internal/api ./internal/worker -count=1` 全部通过。Kiri 复用已有 PostgreSQL 17 Alpine 镜像创建随机回环端口且无共享挂载的临时数据库，`go test ./internal/store ./internal/api ./internal/worker ./migrations -count=1` 全部通过，专用容器已停止并自动删除。`git diff --check` 和 gitleaks 脱敏扫描通过。按 code-review 复查精度 delta 的查询校验、窗口折叠、只读与范围约束，保留实际采样缺口拒绝。远端必需检查按修复后的最终 HEAD 继续取证，人工 Review 待完成。
+
+### PR #140 Worker 窗口校验修复计划
+
+CI 运行 `49503162179` 的 Runtime 时间线断言失败，产物显示三份 `invalid_response` 缺口。新评审指出 Worker 以原始纳秒窗口校验已规范化的 Runtime 结果。
+
+1. 在 `internal/worker/collection_test.go` 通过 Process 入口固定小数秒告警和时钟，模拟连接器返回毫秒窗口，断言八份 Runtime Evidence 在完成租约前持久化。覆盖向下取整、跨秒进位、两小时裁剪及取整后跨采样点的预算边界，同时确认真正偏移的结果仍写缺口。先运行回归观察失败。
+2. 在 `internal/worker/collection.go` 的 Runtime 请求边界统一采用 UTC 毫秒时间，先裁剪原始窗口，再按有效窗口计算固定模板预算，并使用请求边界严格校验结果。复用标准库时间操作和既有预算函数。
+3. 运行 Worker 回归、受影响包与 race、Go/脚本检查、隔离 PostgreSQL 集成与凭据扫描。提交到现有 PR，逐条回复两条评审意见，更新验证记录，等待最终 HEAD 三项必需 CI 的终态。
+
+此修复沿用本 PR 的 high 风险，历史 Evidence 保留原值。回滚可单独 revert 本次修复提交，整项回滚撤销本 PR 全部提交。
+
+新增 Process 回归先复现四组有效窗口均丢失全部八份 Runtime Evidence，转成三份缺口。实现后小数秒、跨秒进位、两小时裁剪和有效采样预算用例通过，偏移 1ms 的结果仍记录三份 `invalid_response` 缺口。将预算计算临时改回原始窗口后，预算用例因 4 个点不等于有效窗口所需的 5 个点失败，恢复实现后通过。
+
+Go 1.26.5 下 `make fmt-check vet test build case-check demo-artifact-check dev-script-check`、diagnosis/Prometheus/Runtime/evidence/API/Worker 的 race 均通过，调整预算用例后再次运行完整检查和 Worker race，通过。Kiri 临时 PostgreSQL 17 Alpine 无共享挂载，随机回环端口，`go test ./internal/store ./internal/api ./internal/worker ./migrations -count=1` 通过，专用容器已停止并自动删除。`git diff --check` 与 gitleaks 脱敏扫描通过。按 code-review 复核此次三个文件的 delta 和连接器规范化调用，规范与需求两轴未发现新增阻塞项，人工 Review 仍待完成。完整 Compose smoke 以本次修复后的远端最终 HEAD 取证。

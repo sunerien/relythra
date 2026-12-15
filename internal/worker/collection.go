@@ -386,7 +386,10 @@ func (processor *CollectionProcessor) collectRuntime(
 	if windowClipped {
 		runtimeStart = end.Add(-runtimeconnector.MaxQueryWindow)
 	}
-	maxSeries, maxPoints, err := runtimeconnector.BoundedQueryLimits(end.Sub(runtimeStart), collectionQueryStep)
+	// Use the connector's effective millisecond bounds for budgets and validation.
+	runtimeStart = runtimeStart.UTC().Round(time.Millisecond)
+	runtimeEnd := end.UTC().Round(time.Millisecond)
+	maxSeries, maxPoints, err := runtimeconnector.BoundedQueryLimits(runtimeEnd.Sub(runtimeStart), collectionQueryStep)
 	if err != nil {
 		return processor.persistRuntimeGaps(ctx, job, investigation, mapping, start, end, evidence.CollectionFailureRequestRejected)
 	}
@@ -394,7 +397,7 @@ func (processor *CollectionProcessor) collectRuntime(
 		Runtime: mapping.RuntimeType, Action: "query", Service: investigation.Service.Slug, Environment: *investigation.Environment,
 		HostID: mapping.PublicSettings.RuntimeLabels["host_id"], MappingVersion: mapping.Version,
 		ContainerMappings: append([]datasource.RuntimeContainerMapping(nil), mapping.PublicSettings.ContainerMappings...),
-		Start:             runtimeStart, End: end, Step: collectionQueryStep, MaxSeries: maxSeries,
+		Start:             runtimeStart, End: runtimeEnd, Step: collectionQueryStep, MaxSeries: maxSeries,
 		MaxPoints: maxPoints, MaxLogLines: collectionRuntimeLines,
 	}
 	result, err := processor.runtimeConnector.Query(ctx, runtimeconnector.Target{
@@ -409,7 +412,7 @@ func (processor *CollectionProcessor) collectRuntime(
 	}
 	if result.Runtime != request.Runtime || result.Service != request.Service || result.Environment != request.Environment ||
 		result.HostID != request.HostID || result.MappingVersion != request.MappingVersion ||
-		!result.Start.Equal(runtimeStart.UTC()) || !result.End.Equal(end.UTC()) || result.Duration < 0 {
+		!result.Start.Equal(request.Start) || !result.End.Equal(request.End) || result.Duration < 0 {
 		return processor.persistRuntimeGaps(ctx, job, investigation, mapping, start, end, evidence.CollectionFailureInvalidResponse)
 	}
 	if windowClipped {
