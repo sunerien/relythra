@@ -296,8 +296,15 @@ func (processor *CollectionProcessor) analyzeInvestigation(
 				IndependenceGroup: item.IndependenceGroup,
 			})
 		}
+		var scope *diagnosis.ServiceScope
+		if investigation.MappingStatus == "MATCHED" && investigation.Service != nil && investigation.Environment != nil {
+			scope = &diagnosis.ServiceScope{
+				InvestigationID: investigation.InvestigationID, ProjectID: investigation.Project.ID, ServiceID: investigation.Service.ID,
+				ServiceSlug: investigation.Service.Slug, Environment: *investigation.Environment,
+			}
+		}
 		analysis, err = diagnosis.Analyze(ctx, diagnosis.AnalysisInput{
-			InvestigationID: investigation.InvestigationID, Evidence: evidenceItems,
+			InvestigationID: investigation.InvestigationID, Evidence: evidenceItems, Scope: scope,
 		})
 		if err != nil {
 			return domain.InvestigationFailed, err

@@ -21,7 +21,7 @@ import (
 )
 
 const (
-	RuleSetVersion               = "v0.8.1"
+	RuleSetVersion               = "v0.9.0"
 	RuleSlowQueryLatency         = "slow-query-latency-correlation.v1"
 	RuleContainerMemoryGrowth    = "container-memory-growth-trend.v1"
 	RuleConfigurationErrorSignal = "configuration-error-log-signal.v1"
@@ -64,9 +64,20 @@ type Evidence struct {
 	IndependenceGroup string          `json:"independence_group"`
 }
 
+// ServiceScope is trusted registration context supplied by the caller. It must
+// never be constructed from external Evidence or request parameters.
+type ServiceScope struct {
+	InvestigationID string
+	ProjectID       string
+	ServiceID       string
+	ServiceSlug     string
+	Environment     string
+}
+
 type AnalysisInput struct {
 	InvestigationID string
 	Evidence        []Evidence
+	Scope           *ServiceScope
 }
 
 type AnalysisResult struct {
@@ -930,7 +941,7 @@ func Analyze(ctx context.Context, input AnalysisInput) (AnalysisResult, error) {
 		return result.Candidates[left].RuleID < result.Candidates[right].RuleID
 	})
 	for index := range result.Candidates {
-		if err := attachCandidateProof(&result.Candidates[index], input.Evidence, serviceLatencyEvidence, input.InvestigationID); err != nil {
+		if err := attachCandidateProof(&result.Candidates[index], input.Evidence, serviceLatencyEvidence, input.InvestigationID, input.Scope); err != nil {
 			return AnalysisResult{}, err
 		}
 	}
@@ -941,7 +952,7 @@ func Analyze(ctx context.Context, input AnalysisInput) (AnalysisResult, error) {
 	return result, nil
 }
 
-func attachCandidateProof(candidate *Candidate, evidence []Evidence, serviceLatencyEvidence []matchedEvidence, investigationID string) error {
+func attachCandidateProof(candidate *Candidate, evidence []Evidence, serviceLatencyEvidence []matchedEvidence, investigationID string, scope *ServiceScope) error {
 	policy, supported := LookupProofPolicy(candidate.FaultType)
 	if !supported {
 		return nil
@@ -986,6 +997,11 @@ func attachCandidateProof(candidate *Candidate, evidence []Evidence, serviceLate
 			if err != nil {
 				return err
 			}
+			candidate.SupportEvidenceIDs = appendUnique(candidate.SupportEvidenceIDs, proofIDs...)
+			sort.Strings(candidate.SupportEvidenceIDs)
+		}
+		if candidate.FaultType == ProofFaultMemoryLeak && id == "growth_started_after_deployment" {
+			proofIDs = memoryDeploymentProofEvidenceIDs(*candidate, evidenceByID, scope, investigationID)
 			candidate.SupportEvidenceIDs = appendUnique(candidate.SupportEvidenceIDs, proofIDs...)
 			sort.Strings(candidate.SupportEvidenceIDs)
 		}
