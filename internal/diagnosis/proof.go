@@ -9,7 +9,7 @@ import (
 )
 
 const (
-	ProofPolicyVersion = "v1.6.0"
+	ProofPolicyVersion = "v1.7.0"
 
 	ProofFaultSlowSQL         = "DATABASE_PERFORMANCE"
 	ProofFaultMemoryLeak      = "CONTAINER_MEMORY_GROWTH_SIGNAL"
@@ -120,7 +120,7 @@ var proofPolicies = map[string]ProofPolicy{
 		},
 		ExpectedSourceFamilies: map[string][]string{
 			"same_container_memory_growth":    {"prometheus"},
-			"growth_started_after_deployment": {"deployment", "github"},
+			"growth_started_after_deployment": {"deployment", "github", "prometheus"},
 			"oom_or_restart_after_growth":     {"prometheus", "loki"},
 			"healthy_peer_or_host_comparison": {"prometheus", "loki"},
 			"traffic_spike_checked":           {"prometheus", "grafana"},

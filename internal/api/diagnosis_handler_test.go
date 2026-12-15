@@ -47,7 +47,7 @@ func TestDiagnosisReturnsTraceableCandidatesFromOneUnfilteredSnapshot(t *testing
 	if envelope.RequestID == "" || envelope.RequestID != response.Header().Get("X-Request-ID") {
 		t.Fatalf("request ID = %q, header = %q", envelope.RequestID, response.Header().Get("X-Request-ID"))
 	}
-	if reader.calls != 1 || reader.timelineID != reportID || reader.limit != 100 || reader.offset != 0 || reader.filter != (store.InvestigationTimelineFilter{}) {
+	if reader.calls != 2 || reader.contextID != reportID || reader.timelineID != reportID || reader.limit != 100 || reader.offset != 0 || reader.filter != (store.InvestigationTimelineFilter{}) {
 		t.Fatalf("unexpected store read: %+v", reader)
 	}
 	for _, forbidden := range []string{"private-query", "private-log", "secret-ref", "raw_reference", "query_parameters", "value_summary", "relations"} {

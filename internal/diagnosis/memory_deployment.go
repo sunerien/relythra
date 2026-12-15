@@ -1,0 +1,214 @@
+package diagnosis
+
+import (
+	"encoding/json"
+	"math"
+	"sort"
+	"time"
+
+	prometheusconnector "github.com/Weiki886/relythra/internal/connector/prometheus"
+	"github.com/Weiki886/relythra/internal/datasource"
+	"github.com/Weiki886/relythra/internal/domain"
+)
+
+type memoryDeploymentSummary struct {
+	ProjectID         string   `json:"project_id"`
+	Environment       string   `json:"environment"`
+	Status            string   `json:"status"`
+	Finished          bool     `json:"finished"`
+	SourceConsistency string   `json:"source_consistency"`
+	SourceConflicts   []string `json:"source_conflicts"`
+}
+
+// Require one whole witness. Multiple snapshots are left unresolved because the
+// current input does not specify an authoritative correction/version ordering.
+func memoryDeploymentProofEvidenceIDs(candidate Candidate, items map[string]Evidence, scope *ServiceScope, investigationID string) []string {
+	if scope == nil || scope.InvestigationID != investigationID || !domain.IsID(scope.ProjectID) ||
+		!domain.IsID(scope.ServiceID) || scope.ServiceSlug == "" || scope.Environment == "" ||
+		candidate.EntityType != "CONTAINER" || len(candidate.SupportEvidenceIDs) != 1 {
+		return nil
+	}
+	memory := items[candidate.SupportEvidenceIDs[0]]
+	var metadata queryMetadata
+	if json.Unmarshal(memory.QueryParameters, &metadata) != nil || metadata.Service != scope.ServiceSlug || metadata.Environment != scope.Environment ||
+		metadata.Runtime != string(datasource.RuntimeDockerCompose) || metadata.MappingVersion < 1 || !validHostID(metadata.HostID) || metadata.UnderlyingSource != "PROMETHEUS" {
+		return nil
+	}
+	observation, ok := memoryDeploymentObservation(memory, metadata, candidate.EntityID, "prometheus.runtime.container.memory.v1")
+	if !ok {
+		return nil
+	}
+	samples, ok := orderedMemoryDeploymentSamples(memory, observation.Measurement.Samples)
+	if !ok {
+		return nil
+	}
+	deployment, ok := uniqueMemoryDeployment(items, *scope)
+	if !ok || !memoryGrowthAfterDeployment(samples, deployment) {
+		return nil
+	}
+	starts := []Evidence{}
+	memorySnapshots := 0
+	for _, item := range items {
+		var other queryMetadata
+		if item.SourceType != "RUNTIME" || json.Unmarshal(item.QueryParameters, &other) != nil {
+			continue
+		}
+		if other == metadata {
+			memorySnapshots++
+		}
+		expected := metadata
+		expected.TemplateID = containerStartTimeTemplateID
+		if other == expected {
+			starts = append(starts, item)
+		}
+	}
+	if len(starts) != 1 || memorySnapshots != 1 {
+		return nil
+	}
+	startObservation, ok := memoryDeploymentObservation(starts[0], metadata, candidate.EntityID, containerStartTimeTemplateID)
+	if !ok {
+		return nil
+	}
+	startSamples, ok := orderedMemoryDeploymentSamples(starts[0], startObservation.Measurement.Samples)
+	if !ok || !constantContainerIncarnation(samples, startSamples) {
+		return nil
+	}
+	return uniqueSorted([]string{memory.ID, starts[0].ID, deployment.ID})
+}
+
+func memoryDeploymentObservation(item Evidence, metadata queryMetadata, containerID, templateID string) (runtimeMeasurementObservation, bool) {
+	if item.SourceType != "RUNTIME" || item.EntityType != "HOST" || item.EntityID == nil || *item.EntityID != metadata.HostID ||
+		item.Completeness != "COMPLETE" || item.IndependenceGroup != "prometheus:"+templateID+":v1" {
+		return runtimeMeasurementObservation{}, false
+	}
+	var actual queryMetadata
+	expected := metadata
+	expected.TemplateID = templateID
+	expected.TemplateVersion = 1
+	if json.Unmarshal(item.QueryParameters, &actual) != nil || actual != expected {
+		return runtimeMeasurementObservation{}, false
+	}
+	var summary runtimeSummary
+	if json.Unmarshal(item.ValueSummary, &summary) != nil || summary.Partial || len(summary.Gaps) > 0 {
+		return runtimeMeasurementObservation{}, false
+	}
+	matches := []runtimeMeasurementObservation{}
+	for _, observation := range summary.Measurements {
+		if observation.EntityID == containerID {
+			matches = append(matches, observation)
+		}
+	}
+	if len(matches) != 1 {
+		return runtimeMeasurementObservation{}, false
+	}
+	observation := matches[0]
+	usable := observation.EntityType == "CONTAINER" && observation.HostID == metadata.HostID && observation.Service == metadata.Service &&
+		observation.MappingVersion == metadata.MappingVersion && observation.MappingStatus == "explicit_mapping" && observation.State == "observed" &&
+		observation.Stale != nil && !*observation.Stale && !observation.ClockSkew && !observation.Measurement.Empty && !observation.Measurement.Stale && !observation.Measurement.Partial
+	return observation, usable
+}
+
+func orderedMemoryDeploymentSamples(item Evidence, input []prometheusconnector.Sample) ([]prometheusconnector.Sample, bool) {
+	samples := append([]prometheusconnector.Sample(nil), input...)
+	sort.Slice(samples, func(i, j int) bool { return samples[i].Timestamp.Before(samples[j].Timestamp) })
+	for index, sample := range samples {
+		if sample.Timestamp.IsZero() || sample.Timestamp.Before(item.ObservedStart) || sample.Timestamp.After(item.ObservedEnd) ||
+			sample.Value < 0 || math.IsNaN(sample.Value) || math.IsInf(sample.Value, 0) ||
+			index > 0 && sample.Timestamp.Equal(samples[index-1].Timestamp) {
+			return nil, false
+		}
+	}
+	return samples, len(samples) > 0
+}
+
+func uniqueMemoryDeployment(items map[string]Evidence, scope ServiceScope) (Evidence, bool) {
+	events := map[string][]Evidence{}
+	summaries := map[string]memoryDeploymentSummary{}
+	for _, item := range items {
+		if item.SourceType != "DEPLOYMENT" || item.EntityType != "SERVICE" || item.EntityID == nil || *item.EntityID != scope.ServiceID {
+			continue
+		}
+		var parameters configurationDeploymentQueryParameters
+		var summary memoryDeploymentSummary
+		if json.Unmarshal(item.QueryParameters, &parameters) != nil || !domain.IsID(parameters.DeploymentEventID) ||
+			json.Unmarshal(item.ValueSummary, &summary) != nil || summary.ProjectID == "" || summary.Environment == "" {
+			return Evidence{}, false
+		}
+		events[parameters.DeploymentEventID] = append(events[parameters.DeploymentEventID], item)
+		summaries[item.ID] = summary
+	}
+	candidates := []Evidence{}
+	for eventID, snapshots := range events {
+		relevant := false
+		for _, item := range snapshots {
+			summary := summaries[item.ID]
+			if summary.ProjectID == scope.ProjectID && summary.Environment == scope.Environment {
+				relevant = true
+			}
+		}
+		if !relevant {
+			continue
+		}
+		if len(snapshots) != 1 {
+			return Evidence{}, false
+		}
+		item := snapshots[0]
+		summary := summaries[item.ID]
+		if item.Completeness != "COMPLETE" || item.IndependenceGroup != "deployment:"+eventID || summary.Status != "SUCCEEDED" ||
+			!summary.Finished || summary.SourceConsistency != "MATCHED" || summary.SourceConflicts == nil || len(summary.SourceConflicts) != 0 {
+			return Evidence{}, false
+		}
+		candidates = append(candidates, item)
+	}
+	if len(candidates) != 1 {
+		return Evidence{}, false
+	}
+	return candidates[0], true
+}
+
+// The first post-release sample must still be at the flat pre-release baseline.
+// This establishes observed ordering while leaving gaps between samples unknown.
+func memoryGrowthAfterDeployment(samples []prometheusconnector.Sample, deployment Evidence) bool {
+	if len(samples) < 6 {
+		return false
+	}
+	baseline := samples[0].Value
+	before, after := 0, 0
+	previous := baseline
+	for _, sample := range samples {
+		if !sample.Timestamp.After(deployment.ObservedEnd) {
+			if sample.Value != baseline {
+				return false
+			}
+			if sample.Timestamp.Before(deployment.ObservedStart) {
+				before++
+			}
+			continue
+		}
+		if after == 0 && sample.Value != baseline || after > 0 && sample.Value <= previous {
+			return false
+		}
+		previous = sample.Value
+		after++
+	}
+	return before >= 3 && after >= 3
+}
+
+func constantContainerIncarnation(memory, starts []prometheusconnector.Sample) bool {
+	if len(starts) == 0 || starts[0].Value <= 0 || starts[0].Value > float64(memory[0].Timestamp.Unix()) {
+		return false
+	}
+	byTime := make(map[time.Time]float64, len(starts))
+	for _, sample := range starts {
+		if sample.Value != starts[0].Value {
+			return false
+		}
+		byTime[sample.Timestamp.UTC()] = sample.Value
+	}
+	for _, sample := range memory {
+		if _, exists := byTime[sample.Timestamp.UTC()]; !exists {
+			return false
+		}
+	}
+	return true
+}

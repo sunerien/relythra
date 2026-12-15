@@ -52,6 +52,18 @@ func (handler *handler) getInvestigationDiagnosis(w http.ResponseWriter, r *http
 		handler.writeData(w, r, http.StatusOK, response)
 		return
 	}
+	registration, err := handler.reader.GetInvestigationContext(r.Context(), id)
+	if err != nil {
+		handler.writeStoreError(w, r, err)
+		return
+	}
+	var scope *diagnosis.ServiceScope
+	if registration.InvestigationID == id && registration.MappingStatus == "MATCHED" && registration.Service != nil && registration.Environment != nil {
+		scope = &diagnosis.ServiceScope{
+			InvestigationID: id, ProjectID: registration.Project.ID, ServiceID: registration.Service.ID,
+			ServiceSlug: registration.Service.Slug, Environment: *registration.Environment,
+		}
+	}
 	items := make([]diagnosis.Evidence, 0, len(timeline.Items))
 	for _, item := range timeline.Items {
 		items = append(items, diagnosis.Evidence{
@@ -62,7 +74,7 @@ func (handler *handler) getInvestigationDiagnosis(w http.ResponseWriter, r *http
 			Completeness: item.Completeness, IndependenceGroup: item.IndependenceGroup,
 		})
 	}
-	response.AnalysisResult, err = diagnosis.Analyze(r.Context(), diagnosis.AnalysisInput{InvestigationID: id, Evidence: items})
+	response.AnalysisResult, err = diagnosis.Analyze(r.Context(), diagnosis.AnalysisInput{InvestigationID: id, Evidence: items, Scope: scope})
 	if err != nil {
 		// Invalid stored input is a server failure, not a malformed client request.
 		handler.writeStoreError(w, r, fmt.Errorf("analyze persisted investigation evidence: %w", err))

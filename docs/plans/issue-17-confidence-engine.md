@@ -218,3 +218,27 @@ Diff 支持 `.env`、`.env.*`、`.yaml`、`.yml`、`.toml`、`.ini`、`.conf`、
 - Go 1.26.5 下 `make fmt-check vet test build case-check demo-artifact-check dev-script-check` 通过，包含一条评测案例、94 条 Python 测试与本地启动脚本检查。前端 `npm ci` 和 `make web-check` 通过，57 条 Vitest 用例及生产构建成功，Vite 保留现有的大分块提示。`git diff --check` 与 `gitleaks dir --redact --no-banner .` 通过。
 - 本地本轮未配置集成测试数据库，也未运行完整 Compose smoke。远端 Backend 的数据库验证和 Compose smoke 按最终 PR HEAD 单独取证，人工 Review 仍需维护者完成。
 - 按 code-review 的规范与需求两轴自查，冻结范围仅为 `rules_test.go` 与本计划。模板身份、时间窗、指标方向、全部排列与正常对照符合本切片验收，未发现需要扩大修复范围的问题。该自查不构成人工批准。
+
+
+## 内存增长与部署时序证明切片
+
+本轮从 PR #138 合并后的 main 继续 Issue #17，交付 `growth_started_after_deployment` 的保守证明。复用既有 Runtime 内存与启动时间固定模板、Deployment Evidence 和 Investigation 注册上下文，通过诊断共享层实现，无新增依赖、迁移、查询或外部写能力。
+
+1. 在 `internal/diagnosis/rules.go` 定义可选的可信服务作用域输入，包含 Investigation、项目与服务 UUID、服务 slug 和环境。API 与 Worker 只能从 MATCHED 的注册上下文构造它。历史调用缺省该输入时继续生成原有候选，本项证明保持 missing。
+2. 新增 `internal/diagnosis/memory_deployment_test.go`，通过 Analyze 验证正向证明包含完整见证，反向覆盖缺基线、发布前增长、跨发布增长、启动时间变化、重复时间点、错误作用域、PARTIAL、重复部署快照与多部署，并验证输入顺序稳定性。先运行正向用例，确认因证明仍 missing 失败。
+3. 新增 `internal/diagnosis/memory_deployment.go`。仅接受单一完整 Runtime 内存见证和同作用域完整启动时间见证，同一容器在每个内存采样点都有相同且早于基线的启动时间采样。发布前至少三个内存样本必须相等，发布期间所有样本保持该基线；发布完成后至少三个样本，首个仍为基线，随后严格增长。这里证明采样中观察到的增长顺序，采样间隙与代码因果继续作为未知项。容器替换导致缺少同容器基线时保持 missing。
+4. Deployment Evidence 通过可信 UUID 关联服务，并验证项目、环境、COMPLETE、已完成 SUCCEEDED、MATCHED、无来源冲突和正确独立组。同服务快照先按事件归组，包含 PARTIAL/EXPIRED 更正后再检查唯一性；同项目环境存在多个部署事件时保持 missing，避免随意选择最近发布。缺少作用域字段的历史部署数据不能建立此证明。内存和启动时间来源都校验固定模板、映射版本、宿主机、Runtime 和底层来源。
+5. 在 `internal/api/diagnosis_handler.go` 和 `internal/worker/collection.go` 传递可信注册作用域，API 读上下文失败时返回稳定服务端错误；截断时间线保持提前返回。补充 API 正向及缺少/冲突上下文回归。调整 `proof.go` 的证明来源允许 prometheus，并升级策略版本至 v1.7.0，规则版本升至 v0.9.0。
+6. 运行诊断包红绿与 race、Go 1.26.5 全量检查、前端、脚本/评测、diff 和脱敏凭据扫描，按可用环境执行数据库集成。按 code-review 复查实际 diff。普通 PR 使用 Refs #17、M3、type:feature、high、area:backend、area:agent，回读远端元数据并分别报告 CI 和人工 Review 状态。
+
+本切片满足的是时序关联义务。健康对照、流量替代解释和内存泄漏代码机制仍待后续实现，HIGH 保持不可达，Issue #17 保持开放。无配置或 schema 变更，回滚为 revert 本次提交。
+
+### 本切片执行与验证记录
+
+- 正向 Analyze 用例在实现前因时序证明 missing、候选 LOW 失败，实现后证明引用内存、启动时间与 Deployment 三份 Evidence，并达到 MEDIUM。反转 Evidence 顺序后完整结果一致。API 用例使用真实 Runtime 与 Deployment 归一化器构建输入，先因未传可信上下文失败，接入后通过。
+- 反向覆盖缺上下文、错误作用域、缺基线、既有增长、发布期间增长、重复时间点、容器重启、启动时间覆盖缺口、未知 Runtime、零启动时间、映射/容器不匹配、重复观测、失败/未完成/冲突部署、多部署与不完整更正。对重复内存快照及缺作用域的第二次部署实施临时变异，移除相应唯一性保护后两个回归用例均失败，恢复后通过。
+- Go 1.26.5 下 `make fmt-check vet test build case-check demo-artifact-check dev-script-check` 通过，包含一条评测案例、94 条 Python 测试和启动脚本检查。诊断/API/Worker 的 race 检查通过。`make web-check` 通过，包含 57 条 Vitest 用例、lint、类型检查与生产构建，保留既有 Vite 大分块提示。
+- 在 Kiri 中创建独立、随机回环端口的 PostgreSQL 17 容器，配置 `RELYTHRA_TEST_DATABASE_URL` 后执行 `go test ./internal/store ./internal/api ./migrations -count=1`，均通过。测试后容器已停止并自动删除，未使用共享数据库或数据卷。
+- `git diff --check` 与 `gitleaks dir --redact --no-banner .` 通过。按 code-review 自查规范与需求两轴，范围为本计划、共享诊断规则、API/Worker 传参及对应测试。可信作用域仅取注册上下文，完整/唯一见证和固定模板限制符合本切片范围。
+- 发布前基线采用样本精确相等，发布后增长采用严格递增。有噪声的曲线仍可能保持 missing。要求同一容器跨发布的启动时间历史，新建或替换容器缺基线时同样保持 missing。采样间隙和发布代码因果继续未知。
+- 本地本轮未运行完整 Compose smoke。远程 Backend、Frontend、Compose smoke 和人工 Review 按最终 PR HEAD 单独取证。本切片保持 Refs #17，Issue 整体仍有四类完整证明、反证和健康/流量替代解释等待交付。
