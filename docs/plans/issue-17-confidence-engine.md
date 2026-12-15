@@ -180,3 +180,22 @@ Diff 支持 `.env`、`.env.*`、`.yaml`、`.yml`、`.toml`、`.ini`、`.conf`、
 - `make web-check` 成功，57 个 Vitest 用例通过。Vite 仍提示已有的大于 500 kB 的图表分块。
 - `git diff --check` 和 `gitleaks dir --redact --no-banner internal/diagnosis` 成功。远端三项必需 CI 与人工 Review 按 PR 最终 HEAD 单独核验。
 - 本地 `docker info` 找不到默认 socket；`make compose-config` 因 Docker CLI 未加载 Compose 插件而失败。当前环境未执行本地 Compose smoke，相关端到端结果须依据远端 CI。
+
+## 宿主机资源作用域隔离与确定性选择切片
+
+本轮继续 Issue #17。宿主机 CPU、可用内存和负载 Evidence 目前按 `host_id` 与模板各保留一条记录，可能把不同服务、环境、Runtime、映射版本或底层来源的观测拼成一个三指标见证，并且结果依赖输入顺序。该行为会把跨作用域的相关性误报为宿主机资源压力。
+
+1. 在 `internal/diagnosis/rules_test.go` 增加带 Runtime、服务、环境、映射版本和底层来源的作用域回归，先验证不同作用域不能混合、同一作用域的输入排列保持相同结果、完整三指标见证优先于部分见证，以及旧的仅模板元数据仍保持兼容。
+2. 修改 `internal/diagnosis/rules.go`。用宿主机、Runtime、服务、环境、映射版本和底层来源组成作用域键。每个作用域和模板保留所有趋势候选，不再按输入顺序覆盖。对同一作用域枚举三指标组合，重新检查共同时间窗口，按完整度、证据 ID 和时间边界进行稳定排序，选出一个最佳一致见证；宿主机最多生成一个候选，不能跨作用域拼接。保留现有 LOW 置信度和缺失义务，不把元数据一致性当作高置信证明。
+3. 运行诊断包红绿回归、race、Go 1.26.5 全量检查、脚本/评测检查、差异检查和脱敏 gitleaks。无迁移、依赖、配置或外部写能力，回滚为撤销本次提交。Issue #17 的其他故障矩阵、反证和领域评审继续保持未完成。
+
+本切片将 `RuleSetVersion` 从 `v0.8.0` 升至 `v0.8.1`，用于标识宿主机资源候选选择语义变化；证明目录版本保持不变。
+
+### 执行记录
+
+- 计划阶段确认旧 Evidence 仅含 `template_id` 与 `template_version`，其作用域字段缺省时归入统一 legacy 作用域，保证已有测试和历史数据兼容。
+- 计划阶段确认实际 Runtime 归一化会写入完整作用域元数据，因此新逻辑可以在诊断共享层隔离服务、环境、Runtime、映射版本和底层来源。
+- 新增五组作用域回归，分别覆盖 Runtime、服务、环境、映射版本和底层来源不一致。新增重复见证回归验证 COMPLETE 三指标优先于 PARTIAL 三指标，反转 Evidence 输入后候选和支持 Evidence ID 保持一致。
+- 旧实现先在新增回归中错误生成跨作用域候选，并在反转输入时选择不同完整度的支持 Evidence。作用域分组与确定性见证选择实现后，诊断全包和 race 均通过。
+- 本地验证：`GOCACHE=/tmp/relythra-go126-cache go test ./internal/diagnosis -count=1` 与 `go test -race ./internal/diagnosis -count=1` 通过，`git diff --check` 和 `gitleaks dir --redact --no-banner .` 通过。
+- `make vet test build case-check demo-artifact-check dev-script-check` 在当前受限环境中未完成。部分 Go 测试因 `httptest` 绑定 IPv6 loopback 被环境拒绝，失败发生在未修改的连接器、Probe 和 Demo 测试；诊断包本身通过。`make fmt-check` 还会报告两个既有未修改文件 `internal/evidence/loki_test.go` 与 `internal/store/loki_evidence_integration_test.go` 的格式差异。

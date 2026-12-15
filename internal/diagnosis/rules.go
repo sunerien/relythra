@@ -21,7 +21,7 @@ import (
 )
 
 const (
-	RuleSetVersion               = "v0.8.0"
+	RuleSetVersion               = "v0.8.1"
 	RuleSlowQueryLatency         = "slow-query-latency-correlation.v1"
 	RuleContainerMemoryGrowth    = "container-memory-growth-trend.v1"
 	RuleConfigurationErrorSignal = "configuration-error-log-signal.v1"
@@ -179,6 +179,141 @@ type matchedEvidence struct {
 	complete bool
 }
 
+type hostResourceScope struct {
+	runtime          string
+	service          string
+	environment      string
+	mappingVersion   int
+	underlyingSource string
+}
+
+type hostResourceWitness struct {
+	items       [3]matchedEvidence
+	windowStart time.Time
+	windowEnd   time.Time
+	complete    int
+}
+
+func hostResourceScopeFor(metadata queryMetadata) hostResourceScope {
+	return hostResourceScope{
+		runtime:          metadata.Runtime,
+		service:          metadata.Service,
+		environment:      metadata.Environment,
+		mappingVersion:   metadata.MappingVersion,
+		underlyingSource: metadata.UnderlyingSource,
+	}
+}
+
+func hostResourceScopeLess(left, right hostResourceScope) bool {
+	if left.runtime != right.runtime {
+		return left.runtime < right.runtime
+	}
+	if left.service != right.service {
+		return left.service < right.service
+	}
+	if left.environment != right.environment {
+		return left.environment < right.environment
+	}
+	if left.mappingVersion != right.mappingVersion {
+		return left.mappingVersion < right.mappingVersion
+	}
+	return left.underlyingSource < right.underlyingSource
+}
+
+type hostResourceWitnessSelection struct {
+	witness *hostResourceWitness
+	missing []string
+}
+
+type hostResourceTrendCache struct {
+	summary runtimeSummary
+	trends  map[string]bool
+}
+
+func selectHostResourceWitness(hostID string, trends map[string][]matchedEvidence) (hostResourceWitnessSelection, error) {
+	selection := hostResourceWitnessSelection{}
+	missing := make(map[string]struct{})
+	parsed := make(map[string]*hostResourceTrendCache)
+	trendFor := func(item matchedEvidence, windowStart, windowEnd time.Time, templateID string) (bool, error) {
+		cache := parsed[item.evidence.ID]
+		if cache == nil {
+			var summary runtimeSummary
+			if err := json.Unmarshal(item.evidence.ValueSummary, &summary); err != nil {
+				return false, fmt.Errorf("%w: decode host runtime Evidence summary", ErrInvalidInput)
+			}
+			cache = &hostResourceTrendCache{summary: summary, trends: make(map[string]bool)}
+			parsed[item.evidence.ID] = cache
+		}
+		key := templateID + "\x00" + windowStart.UTC().Format(time.RFC3339Nano) + "\x00" + windowEnd.UTC().Format(time.RFC3339Nano)
+		if trend, ok := cache.trends[key]; ok {
+			return trend, nil
+		}
+		trend, err := hasHostResourceTrendSummary(cache.summary, hostID, item.evidence.ObservedStart, item.evidence.ObservedEnd, windowStart, windowEnd, templateID)
+		if err != nil {
+			return false, err
+		}
+		cache.trends[key] = trend
+		return trend, nil
+	}
+
+	for _, cpu := range trends[hostCPUtemplateID] {
+		for _, memory := range trends[hostMemoryTemplateID] {
+			for _, load := range trends[hostLoadTemplateID] {
+				items := [3]matchedEvidence{cpu, memory, load}
+				windowStart := items[0].evidence.ObservedStart
+				windowEnd := items[0].evidence.ObservedEnd
+				complete := 0
+				for _, item := range items {
+					windowStart = maxTime(windowStart, item.evidence.ObservedStart)
+					windowEnd = minTime(windowEnd, item.evidence.ObservedEnd)
+					if item.complete {
+						complete++
+					}
+				}
+				if windowEnd.Before(windowStart) {
+					missing["host_resource_observation_overlap"] = struct{}{}
+					continue
+				}
+				validOverlap := true
+				for index, templateID := range []string{hostCPUtemplateID, hostMemoryTemplateID, hostLoadTemplateID} {
+					trend, err := trendFor(items[index], windowStart, windowEnd, templateID)
+					if err != nil {
+						return hostResourceWitnessSelection{}, err
+					}
+					if !trend {
+						validOverlap = false
+						missing[hostMetricRequirement(templateID)+"_trend_in_overlap"] = struct{}{}
+					}
+				}
+				if !validOverlap {
+					continue
+				}
+				candidate := hostResourceWitness{items: items, windowStart: windowStart, windowEnd: windowEnd, complete: complete}
+				if selection.witness == nil || hostResourceWitnessLess(candidate, *selection.witness) {
+					selection.witness = &candidate
+				}
+			}
+		}
+	}
+	selection.missing = sortedKeys(missing)
+	return selection, nil
+}
+
+func hostResourceWitnessLess(left, right hostResourceWitness) bool {
+	if left.complete != right.complete {
+		return left.complete > right.complete
+	}
+	for index := range left.items {
+		if left.items[index].evidence.ID != right.items[index].evidence.ID {
+			return left.items[index].evidence.ID < right.items[index].evidence.ID
+		}
+	}
+	if !left.windowStart.Equal(right.windowStart) {
+		return left.windowStart.Before(right.windowStart)
+	}
+	return left.windowEnd.Before(right.windowEnd)
+}
+
 type containerRestartScope struct {
 	hostID         string
 	service        string
@@ -233,8 +368,8 @@ func Analyze(ctx context.Context, input AnalysisInput) (AnalysisResult, error) {
 	hostSourcePresent := map[string]bool{}
 	hostUsableSourcePresent := map[string]bool{}
 	hostTrendPresent := map[string]bool{}
-	hostTrendByHost := make(map[string]map[string]matchedEvidence)
-	hostIndependenceMismatch := make(map[string]bool)
+	hostTrendByHost := make(map[string]map[hostResourceScope]map[string][]matchedEvidence)
+	hostIndependenceMismatch := make(map[string]map[hostResourceScope]bool)
 	containerStartChanges := make([]containerStartChange, 0)
 	containerRestartEvents := make([]containerRestartEvent, 0)
 	independenceMismatch := false
@@ -312,8 +447,12 @@ func Analyze(ctx context.Context, input AnalysisInput) (AnalysisResult, error) {
 					continue
 				}
 				hostUsableSourcePresent[templateID] = true
+				scope := hostResourceScopeFor(metadata)
 				if item.IndependenceGroup != "prometheus:"+templateID+":v1" {
-					hostIndependenceMismatch[*item.EntityID] = true
+					if hostIndependenceMismatch[*item.EntityID] == nil {
+						hostIndependenceMismatch[*item.EntityID] = make(map[hostResourceScope]bool)
+					}
+					hostIndependenceMismatch[*item.EntityID][scope] = true
 					independenceMismatch = true
 					continue
 				}
@@ -324,9 +463,12 @@ func Analyze(ctx context.Context, input AnalysisInput) (AnalysisResult, error) {
 				if trend {
 					hostTrendPresent[templateID] = true
 					if hostTrendByHost[*item.EntityID] == nil {
-						hostTrendByHost[*item.EntityID] = make(map[string]matchedEvidence)
+						hostTrendByHost[*item.EntityID] = make(map[hostResourceScope]map[string][]matchedEvidence)
 					}
-					hostTrendByHost[*item.EntityID][templateID] = matchedEvidence{evidence: item, complete: item.Completeness == "COMPLETE"}
+					if hostTrendByHost[*item.EntityID][scope] == nil {
+						hostTrendByHost[*item.EntityID][scope] = make(map[string][]matchedEvidence)
+					}
+					hostTrendByHost[*item.EntityID][scope][templateID] = append(hostTrendByHost[*item.EntityID][scope][templateID], matchedEvidence{evidence: item, complete: item.Completeness == "COMPLETE"})
 				}
 				continue
 			}
@@ -669,33 +811,34 @@ func Analyze(ctx context.Context, input AnalysisInput) (AnalysisResult, error) {
 	}
 	sort.Strings(hostIDs)
 	for _, hostID := range hostIDs {
-		trends := hostTrendByHost[hostID]
-		if hostIndependenceMismatch[hostID] || len(trends) != 3 {
-			continue
+		scopes := make([]hostResourceScope, 0, len(hostTrendByHost[hostID]))
+		for scope := range hostTrendByHost[hostID] {
+			scopes = append(scopes, scope)
 		}
-		items := []matchedEvidence{trends[hostCPUtemplateID], trends[hostMemoryTemplateID], trends[hostLoadTemplateID]}
-		windowStart := items[0].evidence.ObservedStart
-		windowEnd := items[0].evidence.ObservedEnd
-		for _, item := range items[1:] {
-			windowStart = maxTime(windowStart, item.evidence.ObservedStart)
-			windowEnd = minTime(windowEnd, item.evidence.ObservedEnd)
-		}
-		if windowEnd.Before(windowStart) {
-			missing["host_resource_observation_overlap"] = struct{}{}
-			continue
-		}
-		validOverlap := true
-		for index, templateID := range []string{hostCPUtemplateID, hostMemoryTemplateID, hostLoadTemplateID} {
-			trend, err := hasHostResourceTrend(items[index].evidence.ValueSummary, hostID, items[index].evidence.ObservedStart, items[index].evidence.ObservedEnd, windowStart, windowEnd, templateID)
+		sort.Slice(scopes, func(left, right int) bool { return hostResourceScopeLess(scopes[left], scopes[right]) })
+		var selected *hostResourceWitness
+		hostMissing := make(map[string]struct{})
+		for _, scope := range scopes {
+			if hostIndependenceMismatch[hostID][scope] {
+				continue
+			}
+			selection, err := selectHostResourceWitness(hostID, hostTrendByHost[hostID][scope])
 			if err != nil {
 				return AnalysisResult{}, err
 			}
-			if !trend {
-				validOverlap = false
-				missing[hostMetricRequirement(templateID)+"_trend_in_overlap"] = struct{}{}
+			for _, requirement := range selection.missing {
+				hostMissing[requirement] = struct{}{}
+			}
+			if selection.witness != nil {
+				if selected == nil || hostResourceWitnessLess(*selection.witness, *selected) {
+					selected = selection.witness
+				}
 			}
 		}
-		if !validOverlap {
+		if selected == nil {
+			for requirement := range hostMissing {
+				missing[requirement] = struct{}{}
+			}
 			continue
 		}
 		candidate := &Candidate{
@@ -703,7 +846,7 @@ func Analyze(ctx context.Context, input AnalysisInput) (AnalysisResult, error) {
 			SupportEvidenceIDs: []string{}, ContradictEvidenceIDs: []string{},
 			MissingRequirements: []string{"independent_resource_corroboration", "host_pressure_causality_unproven"},
 		}
-		for _, item := range items {
+		for _, item := range selected.items {
 			candidate.SupportEvidenceIDs = append(candidate.SupportEvidenceIDs, item.evidence.ID)
 			if !item.complete {
 				candidate.MissingRequirements = append(candidate.MissingRequirements, "complete_host_resource_evidence")
@@ -1730,6 +1873,10 @@ func hasHostResourceTrend(raw json.RawMessage, hostID string, evidenceStart, evi
 	if err := json.Unmarshal(raw, &summary); err != nil {
 		return false, fmt.Errorf("%w: decode host runtime Evidence summary", ErrInvalidInput)
 	}
+	return hasHostResourceTrendSummary(summary, hostID, evidenceStart, evidenceEnd, windowStart, windowEnd, templateID)
+}
+
+func hasHostResourceTrendSummary(summary runtimeSummary, hostID string, evidenceStart, evidenceEnd, windowStart, windowEnd time.Time, templateID string) (bool, error) {
 	for _, observation := range summary.Measurements {
 		if observation.EntityType != "HOST" || observation.EntityID != hostID || observation.HostID != hostID {
 			continue
