@@ -199,3 +199,22 @@ Diff 支持 `.env`、`.env.*`、`.yaml`、`.yml`、`.toml`、`.ini`、`.conf`、
 - 旧实现先在新增回归中错误生成跨作用域候选，并在反转输入时选择不同完整度的支持 Evidence。作用域分组与确定性见证选择实现后，诊断全包和 race 均通过。
 - 本地验证：`GOCACHE=/tmp/relythra-go126-cache go test ./internal/diagnosis -count=1` 与 `go test -race ./internal/diagnosis -count=1` 通过，`git diff --check` 和 `gitleaks dir --redact --no-banner .` 通过。
 - `make vet test build case-check demo-artifact-check dev-script-check` 在当前受限环境中未完成。部分 Go 测试因 `httptest` 绑定 IPv6 loopback 被环境拒绝，失败发生在未修改的连接器、Probe 和 Demo 测试；诊断包本身通过。`make fmt-check` 还会报告两个既有未修改文件 `internal/evidence/loki_test.go` 与 `internal/store/loki_evidence_integration_test.go` 的格式差异。
+
+## 宿主机共同窗口测试稳定性修复切片
+
+2026-12-15 从已合并 PR #137 的 `adf15e7` 开始基线验证时，诊断包出现间歇失败。`ruleHostResourceEvidence` 遍历 Go map 生成 Evidence，`TestAnalyzeHostResourcePressureReportsTrendsMissingInCommonWindow` 却按 `index == 0` 决定哪份证据包含窗口外增长。只有第一份恰好为 CPU 时，其输入才与断言一致。基线单次运行失败，随后对该用例执行 `-count=20` 再次复现多次失败。
+
+本轮裁决先交付这个测试缺陷修复，内存增长与部署关联证明继续保留为 Issue #17 的后续范围。实现复用已有模板元数据与夹具，业务规则、证明目录、公共 API 和数据库的变更不在本切片范围。
+
+1. 修改 `internal/diagnosis/rules_test.go` 中的共同窗口趋势用例。按固定模板识别被测指标，为 CPU、可用内存、负载分别构造只在共同窗口外存在趋势的输入；每种输入枚举三份 Evidence 的全部六种排列，断言 `INCONCLUSIVE`、无候选及对应指标的共同窗口缺口。增加共同窗口内趋势成立的正向对照，并比较所有排列的完整结果。
+2. 检查同一夹具的其他调用。仅在需要按指标选取时使用模板元数据，保留与指标身份无关的数组操作。夹具保持 map 的无序性，避免通过固定顺序掩盖依赖。
+3. 执行诊断包及 race、Go 1.26.5 的格式/vet/test/build、脚本/评测检查和前端检查，运行差异与脱敏凭据扫描。对新用例实施临时变异验证，确认取消共同窗口趋势检查时三个负例都会失败，恢复后重新检查。
+4. 普通 PR 使用 `Refs #17`、M3、`type:fix`、`low`、`area:qa`。风险为 low，因为改动仅涉及测试与本计划；父 Issue 的 high 风险涵盖完整置信引擎。最终回读远端元数据与 CI。回滚点为撤销本次提交。
+
+### 执行与验证记录
+
+- 旧用例在基线全包与随后 20 次指定运行中均出现失败。修复后指定用例连续运行 100 次通过，四组场景各执行六种排列，共验证 2400 次 Analyze 调用。完整结果在每种排列之间一致。
+- 临时把共同窗口检查改为检查各自原始窗口，CPU、可用内存和负载三个缺口回归分别失败，正常对照通过。随后恢复生产文件并确认与基线无差异，再运行上述 100 次检查、完整诊断包及 race，均通过。该变异仅用于本地验证。
+- Go 1.26.5 下 `make fmt-check vet test build case-check demo-artifact-check dev-script-check` 通过，包含一条评测案例、94 条 Python 测试与本地启动脚本检查。前端 `npm ci` 和 `make web-check` 通过，57 条 Vitest 用例及生产构建成功，Vite 保留现有的大分块提示。`git diff --check` 与 `gitleaks dir --redact --no-banner .` 通过。
+- 本地本轮未配置集成测试数据库，也未运行完整 Compose smoke。远端 Backend 的数据库验证和 Compose smoke 按最终 PR HEAD 单独取证，人工 Review 仍需维护者完成。
+- 按 code-review 的规范与需求两轴自查，冻结范围仅为 `rules_test.go` 与本计划。模板身份、时间窗、指标方向、全部排列与正常对照符合本切片验收，未发现需要扩大修复范围的问题。该自查不构成人工批准。
