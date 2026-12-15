@@ -1067,33 +1067,66 @@ func TestAnalyzeHostResourcePressureReportsMissingCommonWindow(t *testing.T) {
 
 func TestAnalyzeHostResourcePressureReportsTrendsMissingInCommonWindow(t *testing.T) {
 	start := time.Date(2026, 12, 15, 4, 0, 0, 0, time.UTC)
-	items := ruleHostResourceEvidence(t, "COMPLETE", start, start.Add(4*time.Minute), map[string][]float64{
-		hostCPUtemplateID:    {0.4, 0.7, 0.8, 0.6, 0.5},
-		hostMemoryTemplateID: {1024, 900, 700, 600, 500},
-		hostLoadTemplateID:   {1, 2, 4, 5, 6},
-	})
-	for index := range items {
-		items[index].ObservedStart = start.Add(2 * time.Minute)
-		if index == 0 {
-			items[index].ObservedStart = start
-		}
-		items[index].ObservedEnd = items[index].ObservedStart.Add(4 * time.Minute)
-		var summary runtimeSummary
-		if err := json.Unmarshal(items[index].ValueSummary, &summary); err != nil {
-			t.Fatal(err)
-		}
-		for sampleIndex := range summary.Measurements[0].Measurement.Samples {
-			summary.Measurements[0].Measurement.Samples[sampleIndex].Timestamp = items[index].ObservedStart.Add(time.Duration(sampleIndex) * time.Minute)
-		}
-		items[index].ValueSummary, _ = json.Marshal(summary)
-	}
+	for _, test := range []struct {
+		name       string
+		templateID string
+		missing    string
+		values     []float64
+	}{
+		{"cpu", hostCPUtemplateID, "host_cpu_metric_trend_in_overlap", []float64{0.4, 0.7, 0.8, 0.6, 0.5}},
+		{"memory", hostMemoryTemplateID, "host_memory_available_metric_trend_in_overlap", []float64{1024, 900, 700, 800, 850}},
+		{"load", hostLoadTemplateID, "host_load_metric_trend_in_overlap", []float64{1, 2, 4, 3, 2}},
+		{"all_trends_in_overlap", hostCPUtemplateID, "", []float64{0.4, 0.5, 0.6, 0.7, 0.8}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			values := map[string][]float64{
+				hostCPUtemplateID:    {0.4, 0.5, 0.6, 0.7, 0.8},
+				hostMemoryTemplateID: {1024, 900, 700, 600, 500},
+				hostLoadTemplateID:   {1, 2, 4, 5, 6},
+			}
+			values[test.templateID] = test.values
+			items := ruleHostResourceEvidence(t, "COMPLETE", start, start.Add(4*time.Minute), values)
+			for index := range items {
+				var metadata queryMetadata
+				if err := json.Unmarshal(items[index].QueryParameters, &metadata); err != nil {
+					t.Fatal(err)
+				}
+				items[index].ObservedStart = start.Add(2 * time.Minute)
+				if metadata.TemplateID == test.templateID {
+					items[index].ObservedStart = start
+				}
+				items[index].ObservedEnd = items[index].ObservedStart.Add(4 * time.Minute)
+				var summary runtimeSummary
+				if err := json.Unmarshal(items[index].ValueSummary, &summary); err != nil {
+					t.Fatal(err)
+				}
+				for sampleIndex := range summary.Measurements[0].Measurement.Samples {
+					summary.Measurements[0].Measurement.Samples[sampleIndex].Timestamp = items[index].ObservedStart.Add(time.Duration(sampleIndex) * time.Minute)
+				}
+				items[index].ValueSummary = marshalMemoryRestart(t, summary)
+			}
 
-	result, err := Analyze(context.Background(), AnalysisInput{InvestigationID: ruleTestInvestigationID, Evidence: items})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(result.Candidates) != 0 || !contains(result.MissingRequirements, "host_cpu_metric_trend_in_overlap") {
-		t.Fatalf("missing common-window CPU trend was not reported: %+v", result)
+			var firstResult AnalysisResult
+			for index, order := range [][3]int{{0, 1, 2}, {0, 2, 1}, {1, 0, 2}, {1, 2, 0}, {2, 0, 1}, {2, 1, 0}} {
+				input := []Evidence{items[order[0]], items[order[1]], items[order[2]]}
+				result, err := Analyze(context.Background(), AnalysisInput{InvestigationID: ruleTestInvestigationID, Evidence: input})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if test.missing != "" {
+					if result.Status != StatusInconclusive || len(result.Candidates) != 0 || !contains(result.MissingRequirements, test.missing) {
+						t.Fatalf("order %v: missing common-window trend was not reported: %+v", order, result)
+					}
+				} else if result.Status != StatusCandidatesFound || len(result.Candidates) != 1 || result.Candidates[0].RuleID != RuleHostResourcePressure {
+					t.Fatalf("order %v: valid common-window host trend was lost: %+v", order, result)
+				}
+				if index == 0 {
+					firstResult = result
+				} else if !reflect.DeepEqual(firstResult, result) {
+					t.Fatalf("order %v changed analysis: first=%+v result=%+v", order, firstResult, result)
+				}
+			}
+		})
 	}
 }
 
