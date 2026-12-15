@@ -21,7 +21,7 @@ import (
 )
 
 const (
-	RuleSetVersion               = "v0.7.0"
+	RuleSetVersion               = "v0.8.0"
 	RuleSlowQueryLatency         = "slow-query-latency-correlation.v1"
 	RuleContainerMemoryGrowth    = "container-memory-growth-trend.v1"
 	RuleConfigurationErrorSignal = "configuration-error-log-signal.v1"
@@ -1732,6 +1732,9 @@ func hasHostResourceTrend(raw json.RawMessage, hostID string, evidenceStart, evi
 	}
 	for _, observation := range summary.Measurements {
 		if observation.EntityType != "HOST" || observation.EntityID != hostID || observation.HostID != hostID {
+			continue
+		}
+		if observation.ClockSkew || observation.Measurement.Empty || observation.Measurement.Stale || observation.Measurement.Partial {
 			continue
 		}
 		samples := make([]prometheusconnector.Sample, 0, len(observation.Measurement.Samples))

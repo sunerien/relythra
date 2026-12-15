@@ -160,3 +160,23 @@ Diff 支持 `.env`、`.env.*`、`.yaml`、`.yml`、`.toml`、`.ini`、`.conf`、
 独立复查发现真实 Git 将普通文件转符号链接拆成同路径的删除与新增两个区块，逐区块收集会残留普通文件删除的键。新增真实双区块及反向顺序回归，两者修复前均错误升至 MEDIUM。裁决改为先按文件路径暂存键和非普通模式拒绝标记，结束后仅合并全路径合格的键，保留其他普通配置文件的贡献。回滚仍为撤销本轮独立提交。
 
 双区块修复后再次运行完整诊断包、上述 Go 全量检查与诊断 race 检查全部通过，94 条演示产物测试及 diff/gitleaks 检查通过。独立 code-review 复查路径聚合、YAML 与部署快照变更，四组针对性回归通过，未发现新增 blocking。远端 CI 对最终提交另行核验。
+
+## 宿主机资源证据质量修复切片
+
+本轮从已合并 PR #135 的 `2c409c1` 继续 Issue #17 的部分失败与时间冲突边界。`hasHostResourceTrend` 目前仅检查实体和样本趋势，忽略宿主机观测的 `clock_skew` 与 Measurement 的 `empty/stale/partial` 标记，使不完整或过期观测仍能满足最低资源压力义务。修复复用已有字段和共享趋势入口，无需新增抽象或依赖。
+
+1. 新增 `internal/diagnosis/host_resource_quality_test.go`，通过正常 `Analyze` 入口对 CPU、可用内存和负载逐一注入上述四种质量问题，覆盖 COMPLETE/PARTIAL Evidence，并断言不生成资源候选且存在对应趋势缺口。加入有效与无效多观测对照、旧数据缺省字段兼容，以及 `evidence.FromRuntimeResult → Analyze` 的实际归一化回归。先运行新增测试，确认失败来自错误生成候选。
+2. 修改 `internal/diagnosis/rules.go` 的共享宿主机趋势函数，在读取样本前跳过带上述质量标记的观测。Evidence 自身 PARTIAL 仍可承载可用的单项观测，保留其 LOW 限制。候选识别行为变化，将 `RuleSetVersion` 升至 `v0.8.0`，证明目录和 `ProofPolicyVersion` 保持现有版本。
+3. 运行 diagnosis 全包与 race、Go 1.26.5 的格式/vet/test/build、脚本/评测和前端检查、diff/gitleaks，再交独立 code-review。提交 Draft PR，使用 `Refs #17`、M3、`type:fix`、`high`、`area:backend`、`area:agent`，回读元数据并核验最终 HEAD 远端必需 CI。
+
+本切片只收紧宿主机证据可用性，不新增证明项。JSON、数据库、部署配置和外部只读查询契约兼容，无迁移。回滚点为撤销本切片 Commit。四类故障的全部高置信证明、反证接入与领域评审仍待交付，Issue #17 保持开放。
+
+分支记录显示 PR #135 来源分支已由远端删除，main 树与本地旧分支完全一致。该 PR 使用 squash 合并，本地 `git branch -d` 因缺少祖先关系拒绝删除。按仓库禁止 `-D` 的规定保留该本地引用，后续由维护者确认 squash 分支清理方式。
+
+2026-12-15 验证记录如下。
+
+- RED 在旧实现上复现 24 个模板/质量标记/完整度组合和 3 个实际 Runtime 归一化场景错误生成候选，日志保存在本地 `/tmp/relythra-host-quality-red.log`。GREEN 已通过 diagnosis 全包与 race。测试预期的内存缺口名称经现有契约核对为 `host_memory_available_metric_trend`。
+- 使用 Go 1.26.5 执行 `make fmt-check vet test build case-check demo-artifact-check dev-script-check` 成功，包含 1 个评测案例与 94 个 Python 测试。本地未设置集成测试数据库 URL，PostgreSQL 集成验证由远端 Backend CI 执行。
+- `make web-check` 成功，57 个 Vitest 用例通过。Vite 仍提示已有的大于 500 kB 的图表分块。
+- `git diff --check` 和 `gitleaks dir --redact --no-banner internal/diagnosis` 成功。远端三项必需 CI 与人工 Review 按 PR 最终 HEAD 单独核验。
+- 本地 `docker info` 找不到默认 socket；`make compose-config` 因 Docker CLI 未加载 Compose 插件而失败。当前环境未执行本地 Compose smoke，相关端到端结果须依据远端 CI。
