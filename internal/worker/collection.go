@@ -412,6 +412,7 @@ func (processor *CollectionProcessor) collectRuntime(
 	}
 	if result.Runtime != request.Runtime || result.Service != request.Service || result.Environment != request.Environment ||
 		result.HostID != request.HostID || result.MappingVersion != request.MappingVersion ||
+		result.Step != 0 && result.Step != request.Step ||
 		!result.Start.Equal(request.Start) || !result.End.Equal(request.End) || result.Duration < 0 {
 		return processor.persistRuntimeGaps(ctx, job, investigation, mapping, start, end, evidence.CollectionFailureInvalidResponse)
 	}
