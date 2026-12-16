@@ -21,7 +21,7 @@ import (
 )
 
 const (
-	RuleSetVersion               = "v0.12.0"
+	RuleSetVersion               = "v0.13.0"
 	RuleSlowQueryLatency         = "slow-query-latency-correlation.v1"
 	RuleContainerMemoryGrowth    = "container-memory-growth-trend.v1"
 	RuleConfigurationErrorSignal = "configuration-error-log-signal.v1"
@@ -179,10 +179,10 @@ type runtimeSummary struct {
 }
 
 type runtimeMemoryObservation struct {
-	Observation runtimeMeasurementObservation
-	Increasing  bool
-	Usable      bool
-	Comparable  bool
+	Observation  runtimeMeasurementObservation
+	Increasing   bool
+	CompleteGrid bool
+	PeerLinks    map[string]int
 }
 
 type matchedEvidence struct {
@@ -747,16 +747,17 @@ func Analyze(ctx context.Context, input AnalysisInput) (AnalysisResult, error) {
 			byContainer[observation.Observation.EntityID] = observation
 		}
 		for _, observation := range observations {
-			if !observation.Usable || !observation.Comparable || !observation.Increasing {
+			if !observation.Increasing {
 				continue
 			}
 			comparison := PeerMemorySnapshot{EvidenceID: memory.evidence.ID,
 				ObservedStart: memory.evidence.ObservedStart, ObservedEnd: memory.evidence.ObservedEnd,
 				ObservedContainerIDs: []string{}, IncreasingContainerIDs: []string{},
 				NoIncreasingTrendContainerIDs: []string{}, UnavailableContainerIDs: []string{}}
-			for _, peerID := range observation.Observation.PeerContainerIDs {
+			for peerID, links := range observation.PeerLinks {
 				peer, exists := byContainer[peerID]
-				if !exists || !peer.Usable || !peer.Comparable {
+				if !exists || !observation.CompleteGrid || !peer.CompleteGrid ||
+					links != 1 || peer.PeerLinks[observation.Observation.EntityID] != 1 {
 					comparison.UnavailableContainerIDs = append(comparison.UnavailableContainerIDs, peerID)
 					continue
 				}
@@ -789,7 +790,7 @@ func Analyze(ctx context.Context, input AnalysisInput) (AnalysisResult, error) {
 			if !memory.complete {
 				candidate.MissingRequirements = appendUnique(candidate.MissingRequirements, "complete_memory_source_evidence")
 			}
-			if len(observation.Observation.PeerContainerIDs) == 0 || len(comparison.UnavailableContainerIDs) > 0 {
+			if len(observation.PeerLinks) == 0 || len(comparison.UnavailableContainerIDs) > 0 {
 				candidate.MissingRequirements = appendUnique(candidate.MissingRequirements, "healthy_peer_evidence_unavailable")
 			}
 			candidate.PeerComparison.Snapshots = append(candidate.PeerComparison.Snapshots, comparison)
@@ -1665,24 +1666,38 @@ func findRuntimeContainerMemoryTrends(item Evidence, metadata queryMetadata) ([]
 	if err := json.Unmarshal(item.ValueSummary, &summary); err != nil {
 		return nil, fmt.Errorf("%w: decode runtime container memory Evidence", ErrInvalidInput)
 	}
+	// Count before quality filtering so a stale duplicate cannot silently
+	// select the other record as the authoritative observation.
+	counts := make(map[string]int, len(summary.Measurements))
+	for _, observation := range summary.Measurements {
+		counts[observation.EntityID]++
+	}
+	step := runtimeMetricStep(item)
 	observations := make([]runtimeMemoryObservation, 0)
 	for _, observation := range summary.Measurements {
-		if observation.EntityType != "CONTAINER" || observation.HostID != metadata.HostID ||
+		if counts[observation.EntityID] != 1 || observation.EntityType != "CONTAINER" || observation.HostID != metadata.HostID ||
 			observation.MappingStatus != "explicit_mapping" || observation.MappingVersion != metadata.MappingVersion ||
 			observation.Service != metadata.Service || !validContainerEvidenceID(observation.EntityID) {
 			continue
 		}
 		usable := observation.Stale != nil && !*observation.Stale && !observation.ClockSkew && observation.State == "observed" &&
 			!observation.Measurement.Empty && !observation.Measurement.Stale && !observation.Measurement.Partial
-		trend, comparable := false, false
-		if usable {
-			var err error
-			trend, comparable, err = analyzeMemorySamples(observation.Measurement.Samples, item.ObservedStart, item.ObservedEnd)
-			if err != nil {
-				return nil, err
+		if !usable {
+			continue
+		}
+		trend, complete, err := analyzeMemorySamples(observation.Measurement.Samples, item, step)
+		if err != nil {
+			return nil, err
+		}
+		links := make(map[string]int)
+		for _, id := range observation.PeerContainerIDs {
+			if id != observation.EntityID && validContainerEvidenceID(id) {
+				links[id]++
 			}
 		}
-		observations = append(observations, runtimeMemoryObservation{Observation: observation, Increasing: trend, Usable: usable, Comparable: comparable})
+		observations = append(observations, runtimeMemoryObservation{
+			Observation: observation, Increasing: trend, CompleteGrid: complete, PeerLinks: links,
+		})
 	}
 	sort.Slice(observations, func(left, right int) bool {
 		return observations[left].Observation.EntityID < observations[right].Observation.EntityID
@@ -1747,26 +1762,27 @@ func memoryRestartProofEvidenceIDs(witnesses []memoryRestartWitness) []string {
 	return uniqueSorted(partialIDs)
 }
 
-func analyzeMemorySamples(input []prometheusconnector.Sample, start, end time.Time) (bool, bool, error) {
+func analyzeMemorySamples(input []prometheusconnector.Sample, item Evidence, step time.Duration) (bool, bool, error) {
 	samples := append([]prometheusconnector.Sample(nil), input...)
 	for _, sample := range samples {
-		if sample.Timestamp.IsZero() || sample.Timestamp.Before(start) || sample.Timestamp.After(end) ||
+		if sample.Timestamp.IsZero() || sample.Timestamp.Before(item.ObservedStart) || sample.Timestamp.After(item.ObservedEnd) ||
 			math.IsNaN(sample.Value) || math.IsInf(sample.Value, 0) || sample.Value < 0 {
 			return false, false, fmt.Errorf("%w: invalid container memory sample", ErrInvalidInput)
 		}
 	}
 	sort.SliceStable(samples, func(left, right int) bool { return samples[left].Timestamp.Before(samples[right].Timestamp) })
-	comparable := false
+	// Three observed points can still signal growth when the full window
+	// cannot be used for a comparison against another container.
+	complete := len(samples) >= 3 && completeRuntimeGrid(item, step, samples)
 	for index := 2; index < len(samples); index++ {
 		first, second, third := samples[index-2], samples[index-1], samples[index]
 		if first.Timestamp.Before(second.Timestamp) && second.Timestamp.Before(third.Timestamp) {
-			comparable = true
 			if first.Value < second.Value && second.Value < third.Value {
-				return true, true, nil
+				return true, complete, nil
 			}
 		}
 	}
-	return false, comparable, nil
+	return false, complete, nil
 }
 
 func validHostID(value string) bool {

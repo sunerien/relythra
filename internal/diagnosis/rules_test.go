@@ -569,7 +569,7 @@ func TestAnalyzeRuntimeMemoryGrowthIsPerExplicitlyMappedContainer(t *testing.T) 
 	makeObservation := func(id string, values []float64, peers []string, mapping string) map[string]any {
 		samples := make([]map[string]any, 0, len(values))
 		for index, value := range values {
-			samples = append(samples, map[string]any{"timestamp": start.Add(time.Duration(index+1) * time.Minute), "value": value})
+			samples = append(samples, map[string]any{"timestamp": start.Add(time.Duration(index) * time.Minute), "value": value})
 		}
 		return map[string]any{
 			"entity_type": "CONTAINER", "entity_id": id, "host_id": "host-a", "service": "checkout-api",
@@ -588,12 +588,12 @@ func TestAnalyzeRuntimeMemoryGrowthIsPerExplicitlyMappedContainer(t *testing.T) 
 	}
 	query, err := json.Marshal(map[string]any{"template_id": "prometheus.runtime.container.memory.v1", "template_version": 1,
 		"runtime": "docker-compose", "service": "checkout-api", "environment": "prod", "host_id": "host-a",
-		"mapping_version": 3, "underlying_source": "PROMETHEUS"})
+		"mapping_version": 3, "underlying_source": "PROMETHEUS", "step": "1m"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	item := Evidence{ID: memoryEvidenceID, InvestigationID: ruleTestInvestigationID, SourceType: "RUNTIME", EntityType: "HOST",
-		EntityID: stringPointer("host-a"), ObservedStart: start, ObservedEnd: start.Add(4 * time.Minute),
+		EntityID: stringPointer("host-a"), ObservedStart: start, ObservedEnd: start.Add(2 * time.Minute),
 		QueryParameters: query, ValueSummary: summary, Completeness: "COMPLETE",
 		IndependenceGroup: "prometheus:prometheus.runtime.container.memory.v1:v1"}
 	result, err := Analyze(context.Background(), AnalysisInput{InvestigationID: ruleTestInvestigationID, Evidence: []Evidence{item}})
@@ -624,7 +624,7 @@ func TestAnalyzeRuntimeMemoryGrowthIsPerExplicitlyMappedContainer(t *testing.T) 
 	secondSnapshot := item
 	secondSnapshot.ID = secondMemoryEvidenceID
 	secondSnapshot.ObservedStart = start.Add(9 * time.Minute)
-	secondSnapshot.ObservedEnd = start.Add(13 * time.Minute)
+	secondSnapshot.ObservedEnd = start.Add(11 * time.Minute)
 	var secondSummary runtimeSummary
 	if err := json.Unmarshal(item.ValueSummary, &secondSummary); err != nil {
 		t.Fatal(err)
@@ -632,7 +632,7 @@ func TestAnalyzeRuntimeMemoryGrowthIsPerExplicitlyMappedContainer(t *testing.T) 
 	for index := range secondSummary.Measurements {
 		for sampleIndex := range secondSummary.Measurements[index].Measurement.Samples {
 			sample := &secondSummary.Measurements[index].Measurement.Samples[sampleIndex]
-			sample.Timestamp = secondSnapshot.ObservedStart.Add(time.Duration(sampleIndex+1) * time.Minute)
+			sample.Timestamp = secondSnapshot.ObservedStart.Add(time.Duration(sampleIndex) * time.Minute)
 			if secondSummary.Measurements[index].EntityID == "fedcba9876543210" {
 				sample.Value = float64(200 + (sampleIndex * 20))
 			}
