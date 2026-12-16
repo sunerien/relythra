@@ -180,7 +180,7 @@ class DemoAlertRuleTests(unittest.TestCase):
     def test_requires_health_and_inventory_latency_rules(self):
         rules = [
             {"uid": "demo-target-down"},
-            {"uid": "demo-inventory-latency", "for": "2m", "labels": {"project": "relythra-demo", "service": "inventory", "env": "demo"}},
+            {"uid": "demo-inventory-latency", "for": "2m", "labels": {"project": "relythra-demo", "service": "inventory", "env": "demo", "smoke_run_id": "demo-manual"}},
         ]
         assert_demo_alert_rules(rules)
         for invalid in (rules[:1], [rules[0], {**rules[1], "labels": {"service": "orders"}}], [rules[0], {**rules[1], "for": "10s"}]):

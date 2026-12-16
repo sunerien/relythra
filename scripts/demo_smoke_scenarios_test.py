@@ -1,5 +1,6 @@
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -21,11 +22,18 @@ class DemoSmokeScenarioTests(unittest.TestCase):
             trace = root / 'trace.jsonl'
             driver = bin_dir / 'driver'
             driver.write_text(f'#!{sys.executable}\n' + '''
-import json, os, sys
+import json, os, sys, uuid
 from pathlib import Path
 command = Path(sys.argv[0]).name
 args = sys.argv[1:]
 record = {'command': command, 'args': args}
+if command == 'docker' and 'config' in args:
+    alerting_dir = os.environ.get('DEMO_GRAFANA_ALERTING_DIR', '')
+    record['grafana_alerting_dir'] = alerting_dir
+    if alerting_dir:
+        source = Path(alerting_dir) / 'demo.yaml'
+        if source.exists():
+            record['rendered_alerting'] = source.read_text()
 if command == 'docker' and 'psql' in args and '-Atc' not in args and '-c' not in args:
     record['sql'] = sys.stdin.read()
 with open(os.environ['TRACE'], 'a') as output:
@@ -33,6 +41,9 @@ with open(os.environ['TRACE'], 'a') as output:
 if command == 'git' and args[0] == 'rev-parse':
     print('a' * 40)
 elif command == 'python3':
+    if len(args) > 1 and args[0] == '-c' and 'uuid.uuid4' in args[1]:
+        print(uuid.uuid4())
+        sys.exit(0)
     mode = args[1] if len(args) > 1 else ''
     if mode == os.environ['FAIL_MODE']:
         sys.exit(29)
@@ -112,7 +123,27 @@ elif command == 'docker':
                 self.assertEqual(reports[0][-1], scenario)
                 self.assertEqual(reports[0][7], RUNTIME_ID if scenario != 'slow-sql' else '')
                 self.assertEqual(reports[0][8], SLOW_ID if scenario != 'runtime' else '')
+                config = next(item for item in records if item['command'] == 'docker' and 'config' in item['args'])
+                rendered = config['rendered_alerting']
+                run_ids = re.findall(r'smoke_run_id: ([0-9a-f-]{36})', rendered)
+                self.assertEqual(len(run_ids), 1)
+                self.assertRegex(run_ids[0], r'^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$')
+                self.assertNotEqual(run_ids[0], '00000000-0000-0000-0000-000000000000')
+                self.assertTrue(config['grafana_alerting_dir'])
+                self.assertTrue(config['grafana_alerting_dir'].endswith('/grafana-alerting'))
                 self.assertTrue(any(item['command'] == 'docker' and 'down' in item['args'] for item in records))
+
+    def test_repeated_smoke_runs_use_distinct_grafana_alert_identities(self):
+        first, first_records = self.run_smoke('slow-sql')
+        second, second_records = self.run_smoke('slow-sql', persisted=True)
+        self.assertEqual(first.returncode, 0, first.stderr)
+        self.assertEqual(second.returncode, 0, second.stderr)
+        rendered = []
+        for records in (first_records, second_records):
+            config = next(item for item in records if item['command'] == 'docker' and 'config' in item['args'])
+            rendered.append(config['rendered_alerting'])
+        ids = [re.search(r'smoke_run_id: ([0-9a-f-]{36})', text).group(1) for text in rendered]
+        self.assertNotEqual(ids[0], ids[1])
 
     def test_invalid_scenario_rejected_before_external_commands(self):
         result, records = self.run_smoke('unknown')

@@ -56,6 +56,17 @@ else
   done
   preserve_volume=false
 fi
+smoke_run_id="$(python3 -c 'import uuid; print(uuid.uuid4())')"
+demo_alerting_dir="$temp_dir/grafana-alerting"
+mkdir -m 700 "$demo_alerting_dir"
+cp -R deploy/demo/grafana/alerting/. "$demo_alerting_dir/"
+sed "s/smoke_run_id: demo-manual/smoke_run_id: $smoke_run_id/" \
+  deploy/demo/grafana/alerting/demo.yaml > "$demo_alerting_dir/demo.yaml"
+if grep -q 'smoke_run_id: demo-manual' "$demo_alerting_dir/demo.yaml"; then
+  printf 'Could not render a unique Grafana smoke alert identity.\n' >&2
+  exit 1
+fi
+export DEMO_GRAFANA_ALERTING_DIR="$demo_alerting_dir"
 export RELYTHRA_POSTGRES_PASSWORD_FILE="$temp_dir/postgres_password"
 export RELYTHRA_MANAGEMENT_TOKEN_FILE="$temp_dir/management_token"
 export DEMO_OWNER_PASSWORD_FILE="$temp_dir/demo_owner_password"

@@ -191,6 +191,9 @@ def assert_demo_alert_rules(rules):
     labels = latency.get("labels", {})
     for key, expected in {"project": "relythra-demo", "service": "inventory", "env": "demo"}.items():
         assert labels.get(key) == expected, ("Grafana latency rule label", key, labels.get(key))
+    assert isinstance(labels.get("smoke_run_id"), str) and labels["smoke_run_id"], (
+        "Grafana latency rule smoke run identity is missing"
+    )
 
 
 def assert_deployment_evidence_timeline(timeline, investigation_id, event):
