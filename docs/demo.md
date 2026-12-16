@@ -136,6 +136,10 @@ smoke 失败时，脚本会在系统临时目录（`$TMPDIR`，未设置时为 `
 
 三轮 `make demo-smoke-repeat` 生成三份报告，卷模式依次为 `clean`、`persistent-first`、`existing-volume`。第一轮初始化独立空卷，第二轮初始化持久项目并保留卷，第三轮复用第二轮的项目、卷和凭据，报告附上复跑前已核验的历史 Investigation ID。历史证据和指标保留、容器重建导致的 cgroup 短暂重叠属于已有卷场景的预期差异；每轮继续执行相同的故障、恢复和证据断言。
 
+CI 在 Backend、Frontend 成功后，使用两个独立 runner 并行执行演示验收。`Compose clean environment` 执行 `make smoke` 和 `make demo-smoke`；`Compose persistent volumes` 执行 `./scripts/demo-repeat-smoke.sh --persistent-only`，在同一 runner 顺序完成持久卷初始化与既有卷复跑。默认 `make demo-smoke-repeat` 仍在本地顺序执行全部三轮。两条链使用各自的专用项目、临时凭据和卷，每轮继续执行完整断言，包括 Runtime 历史窗口、内存增长采样等待与真实告警恢复。
+
+必需检查 `Compose smoke` 汇总 Backend、Frontend 和两条验收链，只有四项全部成功才通过。失败、取消或跳过会导致汇总失败；整次工作流被取消时，检查可能保持取消状态，需要完成新一轮验收。并行会使用更多同时运行的 runner，排队和冷启动会影响实际耗时，性能收益以远程 CI 日志为准。
+
 快照通过固定 API 路径限时读取，每个文件最多 1 MiB，复用现有脱敏器，目录权限为 `0700`，文件为 `0600`。API 不可用、非成功响应、JSON 不完整、调查归属不符或时间线被截断时，报告阶段返回失败并触发现有故障诊断采集。上下文、时间线和诊断分别读取，时间线分页快照与诊断证据上限继续生效。报告记录各请求读取时的真实状态，`smoke_assertions_passed` 表示报告生成前的脚本断言通过。当前 Worker 仅完成采集任务，Investigation 终态、Agent、截图和 Issue #16 整体验收继续追踪。
 
-GitHub 仍使用隔离的 API 兼容 fixture。CI 在演示步骤成功或失败后上传 `demo-smoke-artifacts-<run_id>-<attempt>`，保留三天。报告生成失败时目录内可能仅有用于排查的部分快照，只有存在 `report.json` 才表示该轮成功报告已写出。日志及报告按公开数据处理，下载与分享前核对内容。
+GitHub 仍使用隔离的 API 兼容 fixture。CI 在各自演示步骤成功或失败后分别上传 `demo-smoke-artifacts-clean-<run_id>-<attempt>` 和 `demo-smoke-artifacts-persistent-<run_id>-<attempt>`，保留三天。干净环境产物包含一轮报告，持久卷产物包含两轮报告。报告生成失败时目录内可能仅有用于排查的部分快照，只有存在 `report.json` 才表示该轮成功报告已写出。日志及报告按公开数据处理，下载与分享前核对内容。
