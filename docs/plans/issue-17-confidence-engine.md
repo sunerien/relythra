@@ -309,3 +309,20 @@ Go 1.26.5 下 `make fmt-check vet test build case-check demo-artifact-check dev-
 - Kiri 复用现有 PostgreSQL 17 Alpine 镜像创建专用容器，随机回环端口且无共享挂载。配置 `RELYTHRA_TEST_DATABASE_URL` 执行 `go test ./internal/store ./internal/api ./internal/worker ./migrations -count=1` 通过。新集成用例验证旧零值、30 秒和 1 分钟查询的持久化与重放，得到 21 份不同指标记录和一份共享生命周期记录，时间线和详情保留正确参数及原始采集时间。容器已停止并自动删除，清理后容器查询为空。
 - `git diff --check` 与 `gitleaks dir --redact --no-banner .` 通过。以 `edbad5f` 为基线按 code-review 复查规范与需求两轴，检查可选字段兼容、零值未知、合法范围、冲突拒绝、来源独立组和重放身份，自查未发现阻塞项，人工 Review 仍待完成。
 - 本轮本地未执行完整 Compose smoke。远程 Backend、Frontend、Compose smoke 按最终 PR HEAD 单独报告，遵循用户要求只读取当时状态。该交付为 Issue #17 的前置切片，继续使用 `Refs #17`。
+
+## 发布前后内存与启动时间采样完整性
+
+基线为 #144 合并后的 `c556a29`。Issue #17 要求关键数据缺失时降级。原规则只检查内存样本是否都有启动时间对应值。两份指标同时漏采时仍会通过，例如按分钟查询却只有第 0、1、2、5、6、7 分钟的观测。#141 已保留实际查询步长，本次仅消费存量字段。
+
+1. 在 `internal/diagnosis/memory_deployment_test.go` 和 `internal/api/memory_deployment_test.go` 明确完整的正向样本与查询步长。先用 Analyze 和真实归一化到诊断接口的测试复现缺步长、同时漏采等场景误判。检查发布时序与流量证明、候选支持引用、置信等级及输入顺序稳定性。
+2. 在 `internal/diagnosis/memory_deployment.go` 按固定查询边界与合法步长核对每个应有时间点，要求同一窗口内存与启动时间完整对齐。复用 Runtime 预算，允许末尾不足一个步长。先检查快照唯一性，步长不参与作用域区分。将验证后的内存样本传给 `memory_traffic.go`，由 `rules.go` 只计算一次部署见证。更新规则集与 `proof.go` 策略版本，并在 README 记录历史证据重算影响。
+3. 执行诊断与 API 回归、race、Go 全量检查、评测和演示脚本测试、前端检查、独立 PostgreSQL 集成、diff 和脱敏扫描。按最终提交分别报告远端 CI 与人工评审。
+
+风险 high，旧数据缺步长时保留增长信号，发布时序和流量证明缺失，可能降级。无迁移、外部调用或部署变化，回滚为撤销本次提交。仍需健康对照、版本差异和其他故障类型的完整证明，继续 Refs #17。
+
+### 本地验证记录
+
+- 修复前已复现两份指标同时漏掉第 3、4 分钟仍满足两项证明。修复后，缺点、时间偏移、步长不合法、窗口不一致和冲突快照均不能提供这两项证明。完整网格允许末尾不足一步，反转证据顺序不改变结果。
+- Go 1.26.5 下 `make fmt-check vet test build case-check demo-artifact-check dev-script-check`、诊断与 API 包测试及 race 检查通过。提交前复跑 `go test -count=1 ./internal/diagnosis ./internal/api -run 'Memory(Deployment|Traffic)'` 通过。
+- Kiri 隔离 PostgreSQL 17 环境下 API、store、worker、migrations 集成测试通过，临时容器已清理。`make web-check` 通过，57 项 Vitest 通过，构建仍有既有分块大小提示。
+- `git diff --check` 和 `gitleaks dir --redact --no-banner .` 通过。自查已核对 Runtime 查询点数上限、毫秒时间边界、快照唯一性和两项证明的证据引用。本地未运行完整 Compose smoke，远程检查与人工评审以 PR 记录为准。

@@ -7,6 +7,7 @@ import (
 	"time"
 
 	prometheusconnector "github.com/Weiki886/relythra/internal/connector/prometheus"
+	runtimeconnector "github.com/Weiki886/relythra/internal/connector/runtime"
 	"github.com/Weiki886/relythra/internal/datasource"
 	"github.com/Weiki886/relythra/internal/domain"
 )
@@ -20,9 +21,14 @@ type memoryDeploymentSummary struct {
 	SourceConflicts   []string `json:"source_conflicts"`
 }
 
+type memoryDeploymentWitness struct {
+	evidenceIDs []string
+	samples     []prometheusconnector.Sample
+}
+
 // Require one whole witness. Multiple snapshots are left unresolved because the
 // current input does not specify an authoritative correction/version ordering.
-func memoryDeploymentProofEvidenceIDs(candidate Candidate, items map[string]Evidence, scope *ServiceScope, investigationID string) []string {
+func findMemoryDeploymentWitness(candidate Candidate, items map[string]Evidence, scope *ServiceScope, investigationID string) *memoryDeploymentWitness {
 	if scope == nil || scope.InvestigationID != investigationID || !domain.IsID(scope.ProjectID) ||
 		!domain.IsID(scope.ServiceID) || scope.ServiceSlug == "" || scope.Environment == "" ||
 		candidate.EntityType != "CONTAINER" || len(candidate.SupportEvidenceIDs) != 1 {
@@ -70,10 +76,13 @@ func memoryDeploymentProofEvidenceIDs(candidate Candidate, items map[string]Evid
 		return nil
 	}
 	startSamples, ok := orderedMemoryDeploymentSamples(starts[0], startObservation.Measurement.Samples)
-	if !ok || !constantContainerIncarnation(samples, startSamples) {
+	if !ok || !continuousContainerIncarnation(memory, starts[0], samples, startSamples) {
 		return nil
 	}
-	return uniqueSorted([]string{memory.ID, starts[0].ID, deployment.ID})
+	return &memoryDeploymentWitness{
+		evidenceIDs: uniqueSorted([]string{memory.ID, starts[0].ID, deployment.ID}),
+		samples:     samples,
+	}
 }
 
 func memoryDeploymentObservation(item Evidence, metadata queryMetadata, containerID, templateID string) (runtimeMeasurementObservation, bool) {
@@ -194,19 +203,41 @@ func memoryGrowthAfterDeployment(samples []prometheusconnector.Sample, deploymen
 	return before >= 3 && after >= 3
 }
 
-func constantContainerIncarnation(memory, starts []prometheusconnector.Sample) bool {
-	if len(starts) == 0 || starts[0].Value <= 0 || starts[0].Value > float64(memory[0].Timestamp.Unix()) {
+// Read step separately from queryMetadata. A correction at a different
+// resolution must still count towards snapshot ambiguity in the same scope.
+func runtimeMetricStep(item Evidence) time.Duration {
+	var params struct {
+		Step string `json:"step"`
+	}
+	if json.Unmarshal(item.QueryParameters, &params) != nil {
+		return 0
+	}
+	step, err := time.ParseDuration(params.Step)
+	if err != nil || step < datasource.MinQueryStep || step > datasource.MaxQueryStep || step%time.Second != 0 {
+		return 0
+	}
+	return step
+}
+
+// Both metrics come from one Runtime collection window. Matching the samples
+// to each other alone would hide simultaneous gaps during a deployment.
+func continuousContainerIncarnation(memory, start Evidence, samples, starts []prometheusconnector.Sample) bool {
+	step := runtimeMetricStep(memory)
+	if step == 0 || step != runtimeMetricStep(start) ||
+		!memory.ObservedStart.Equal(start.ObservedStart) || !memory.ObservedEnd.Equal(start.ObservedEnd) {
 		return false
 	}
-	byTime := make(map[time.Time]float64, len(starts))
-	for _, sample := range starts {
-		if sample.Value != starts[0].Value {
-			return false
-		}
-		byTime[sample.Timestamp.UTC()] = sample.Value
+	_, points, err := runtimeconnector.BoundedQueryLimits(memory.ObservedEnd.Sub(memory.ObservedStart), step)
+	if err != nil || len(samples) != points || len(starts) != points {
+		return false
 	}
-	for _, sample := range memory {
-		if _, exists := byTime[sample.Timestamp.UTC()]; !exists {
+	startedAt := starts[0].Value
+	if startedAt <= 0 || startedAt > float64(memory.ObservedStart.Unix()) {
+		return false
+	}
+	for i, sample := range samples {
+		expected := memory.ObservedStart.Add(time.Duration(i) * step)
+		if !sample.Timestamp.Equal(expected) || !starts[i].Timestamp.Equal(expected) || starts[i].Value != startedAt {
 			return false
 		}
 	}
