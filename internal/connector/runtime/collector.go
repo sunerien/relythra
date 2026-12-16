@@ -378,8 +378,12 @@ func normalizeRequest(request Request) (Request, error) {
 	if request.Start.IsZero() || request.End.IsZero() || !request.End.After(request.Start) || request.End.Sub(request.Start) > MaxQueryWindow {
 		return Request{}, errors.New("time window must be positive and no longer than two hours")
 	}
-	request.Start = request.Start.UTC()
-	request.End = request.End.UTC()
+	// Match the effective bounds of the underlying Prometheus queries.
+	request.Start = request.Start.UTC().Round(time.Millisecond)
+	request.End = request.End.UTC().Round(time.Millisecond)
+	if !request.End.After(request.Start) || request.End.Sub(request.Start) > MaxQueryWindow {
+		return Request{}, errors.New("millisecond time window must be positive and no longer than two hours")
+	}
 	if request.Step == 0 {
 		request.Step = 30 * time.Second
 	}

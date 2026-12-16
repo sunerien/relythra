@@ -90,6 +90,68 @@ func TestQuerySupportsOnlyRegisteredPrometheusTemplates(t *testing.T) {
 	}
 }
 
+func TestRequestRateResultRetainsValidatedQueryScope(t *testing.T) {
+	// Aggregation retains only route. Response labels cannot supply query scope.
+	response := strings.ReplaceAll(prometheusResponse, `"service":"checkout-api","env":"prod"`, `"route":"/checkout"`)
+	server, _ := newCountingServer(t, response)
+	connector := newTestConnector(t, server, nil)
+	query := validQuery("prometheus.service.request_rate.v1")
+	result, err := connector.Query(context.Background(), Target{Endpoint: server.URL}, query)
+	if err != nil {
+		t.Fatal(err)
+	}
+	encoded, err := json.Marshal(result)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var scope struct {
+		Service     string `json:"service"`
+		Environment string `json:"environment"`
+	}
+	if err := json.Unmarshal(encoded, &scope); err != nil {
+		t.Fatal(err)
+	}
+	if scope.Service != query.Service || scope.Environment != query.Environment {
+		t.Fatalf("query scope = %+v, want %s/%s", scope, query.Service, query.Environment)
+	}
+}
+
+func TestQueryPreservesMillisecondSampleGrid(t *testing.T) {
+	for _, offset := range []time.Duration{2 * time.Millisecond, 2700 * time.Microsecond, 123456789 * time.Nanosecond, 999500 * time.Microsecond} {
+		t.Run(offset.String(), func(t *testing.T) {
+			query := validQuery("prometheus.service.request_rate.v1")
+			query.Start = query.Start.Add(offset)
+			query.End = query.End.Add(offset)
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				// Echo the serialized query bounds as Prometheus evaluation times.
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = fmt.Fprintf(w, `{"status":"success","data":{"resultType":"matrix","result":[{"metric":{"route":"/checkout"},"values":[[%s,"10"],[%s,"10"]]}]}}`, r.URL.Query().Get("start"), r.URL.Query().Get("end"))
+			}))
+			defer server.Close()
+			result, err := newTestConnector(t, server, nil).Query(context.Background(), Target{Endpoint: server.URL}, query)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !result.Start.Equal(query.Start.Round(time.Millisecond)) || !result.End.Equal(query.End.Round(time.Millisecond)) ||
+				len(result.Series) != 1 || len(result.Series[0].Samples) != 2 ||
+				!result.Series[0].Samples[0].Timestamp.Equal(query.Start.Round(time.Millisecond)) ||
+				!result.Series[0].Samples[1].Timestamp.Equal(query.End.Round(time.Millisecond)) {
+				t.Fatalf("fractional query grid changed: %+v", result.Series)
+			}
+		})
+	}
+}
+
+func TestQueryRejectsWindowCollapsedByMillisecondPrecision(t *testing.T) {
+	server, called := newCountingServer(t, prometheusResponse)
+	query := validQuery("prometheus.service.request_rate.v1")
+	query.Start = query.End.Add(-100 * time.Microsecond)
+	_, err := newTestConnector(t, server, nil).Query(context.Background(), Target{Endpoint: server.URL}, query)
+	if !IsErrorCategory(err, ErrorInvalidQuery) || *called != 0 {
+		t.Fatalf("collapsed window reached source: err=%v calls=%d", err, *called)
+	}
+}
+
 func TestRegisteredTemplatesBuildExpectedPromQLAndUnits(t *testing.T) {
 	tests := []struct {
 		templateID string

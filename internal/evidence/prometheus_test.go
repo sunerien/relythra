@@ -93,6 +93,27 @@ func TestFromPrometheusResultPreservesSourceTimeZone(t *testing.T) {
 	}
 }
 
+func TestFromPrometheusResultPreservesQueryScope(t *testing.T) {
+	filter, _ := redact.NewFilter()
+	result := validPrometheusResult()
+	result.Service = "checkout-api"
+	result.Environment = "prod"
+	record, err := FromPrometheusResult(context.Background(), result, validPrometheusEvidenceContext(), filter)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var scope struct {
+		Service     string `json:"service"`
+		Environment string `json:"environment"`
+	}
+	if err := json.Unmarshal(record.QueryParameters, &scope); err != nil {
+		t.Fatal(err)
+	}
+	if scope.Service != "checkout-api" || scope.Environment != "prod" {
+		t.Fatalf("persisted query scope = %+v", scope)
+	}
+}
+
 func TestFromPrometheusResultPreservesQueryQualityState(t *testing.T) {
 	filter, _ := redact.NewFilter()
 	base := validPrometheusResult()

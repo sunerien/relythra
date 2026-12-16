@@ -65,6 +65,37 @@ func TestQueryRejectsKubernetesAndMutationBeforeSourceCalls(t *testing.T) {
 	}
 }
 
+func TestQueryUsesMillisecondObservationBounds(t *testing.T) {
+	request := validRequest(nil)
+	request.Start = request.Start.Add(2700 * time.Microsecond)
+	request.End = request.End.Add(2700 * time.Microsecond)
+	collector, err := NewCollector(&fakeMetrics{}, &fakeLogs{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	result, err := collector.Query(context.Background(), Target{}, request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !result.Start.Equal(request.Start.Round(time.Millisecond)) || !result.End.Equal(request.End.Round(time.Millisecond)) {
+		t.Fatalf("runtime bounds differ from metric query precision: %s to %s", result.Start, result.End)
+	}
+}
+
+func TestQueryRejectsWindowCollapsedByMillisecondPrecision(t *testing.T) {
+	metrics, logs := &fakeMetrics{}, &fakeLogs{}
+	collector, err := NewCollector(metrics, logs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request := validRequest(nil)
+	request.Start = request.End.Add(-100 * time.Microsecond)
+	_, err = collector.Query(context.Background(), Target{}, request)
+	if !errors.Is(err, ErrInvalidQuery) || metrics.calls != 0 || logs.calls != 0 {
+		t.Fatalf("collapsed window reached sources: err=%v metrics=%d logs=%d", err, metrics.calls, logs.calls)
+	}
+}
+
 func TestQueryKeepsContainerInstancesSeparateAndMarksUnmappedEvidence(t *testing.T) {
 	metrics := &fakeMetrics{series: map[string][]prometheus.Series{
 		"prometheus.runtime.container.cpu.v1": {

@@ -21,7 +21,7 @@ import (
 )
 
 const (
-	RuleSetVersion               = "v0.9.0"
+	RuleSetVersion               = "v0.10.0"
 	RuleSlowQueryLatency         = "slow-query-latency-correlation.v1"
 	RuleContainerMemoryGrowth    = "container-memory-growth-trend.v1"
 	RuleConfigurationErrorSignal = "configuration-error-log-signal.v1"
@@ -971,6 +971,10 @@ func attachCandidateProof(candidate *Candidate, evidence []Evidence, serviceLate
 		Assessments:     []ProofAssessment{},
 	}
 	proofEvidenceSeen := make(map[string]struct{}, len(candidate.SupportEvidenceIDs))
+	var memoryTrafficIDs []string
+	if candidate.FaultType == ProofFaultMemoryLeak {
+		memoryTrafficIDs = memoryTrafficProofEvidenceIDs(*candidate, evidenceByID, scope, investigationID)
+	}
 	for _, id := range append(append([]string(nil), policy.MinimumObligationIDs...), policy.HighConfidenceObligationIDs...) {
 		var proofIDs []string
 		if isMinimumProofObligation(policy, id) {
@@ -1007,6 +1011,11 @@ func attachCandidateProof(candidate *Candidate, evidence []Evidence, serviceLate
 		}
 		if candidate.FaultType == ProofFaultMemoryLeak && id == "oom_or_restart_after_growth" {
 			proofIDs = memoryRestartProofEvidenceIDs(candidate.memoryRestartWitnesses)
+			candidate.SupportEvidenceIDs = appendUnique(candidate.SupportEvidenceIDs, proofIDs...)
+			sort.Strings(candidate.SupportEvidenceIDs)
+		}
+		if candidate.FaultType == ProofFaultMemoryLeak && id == "traffic_spike_checked" {
+			proofIDs = memoryTrafficIDs
 			candidate.SupportEvidenceIDs = appendUnique(candidate.SupportEvidenceIDs, proofIDs...)
 			sort.Strings(candidate.SupportEvidenceIDs)
 		}

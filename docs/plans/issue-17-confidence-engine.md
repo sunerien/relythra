@@ -242,3 +242,49 @@ Diff 支持 `.env`、`.env.*`、`.yaml`、`.yml`、`.toml`、`.ini`、`.conf`、
 - `git diff --check` 与 `gitleaks dir --redact --no-banner .` 通过。按 code-review 自查规范与需求两轴，范围为本计划、共享诊断规则、API/Worker 传参及对应测试。可信作用域仅取注册上下文，完整/唯一见证和固定模板限制符合本切片范围。
 - 发布前基线采用样本精确相等，发布后增长采用严格递增。有噪声的曲线仍可能保持 missing。要求同一容器跨发布的启动时间历史，新建或替换容器缺基线时同样保持 missing。采样间隙和发布代码因果继续未知。
 - 本地本轮未运行完整 Compose smoke。远程 Backend、Frontend、Compose smoke 和人工 Review 按最终 PR HEAD 单独取证。本切片保持 Refs #17，Issue 整体仍有四类完整证明、反证和健康/流量替代解释等待交付。
+
+## 内存候选的服务流量替代解释检查切片
+
+本轮从 PR #139 合并后的 `3fd388a` 继续 Issue #17。基线诊断包通过。现有请求速率固定模板按路由聚合，会丢掉响应标签中的服务和环境；证据目前也未保存这两个查询参数。本轮先补齐由已校验查询产生的作用域元数据，再接入 `traffic_spike_checked`，复用已有标准库、固定模板和部署时序见证。
+
+1. 修改 `internal/connector/prometheus/client_test.go`，通过实际受控 HTTP 查询验证路由聚合结果仍携带来自请求的服务和环境；修改 `internal/evidence/prometheus_test.go` 验证归一化保留作用域，旧 Result 缺字段仍可读取。先执行新增测试观察元数据缺失失败，再在 `client.go` Result 与 `internal/evidence/prometheus.go` 的查询元数据中增加可选 `service/environment`。字段来自已校验查询，不从响应标签或任意查询文本推断。
+2. 新增 `internal/diagnosis/memory_traffic_test.go`，通过 Analyze 先验证完整稳定流量应满足证明项而当前返回 missing。覆盖缺失可信作用域、旧元数据、错误服务/环境/实体/来源/模板/单位/查询类型、部分或过期证据、警告、重复快照、重复路由/时间戳、非均匀网格、缺采样、范围不覆盖、基线变化与增长期间流量上升。正向验证零流量、下降流量、多路由、乱序样本与 Evidence 排列的稳定性。
+3. 新增 `internal/diagnosis/memory_traffic.go`。本切片仅在原始内存候选已经具备唯一完整的部署时序见证时检查流量，沿用该见证的容器身份、平坦基线、增长起点与可信注册作用域。要求唯一同服务 UUID、服务 slug、环境的 COMPLETE 请求速率 range 证据，固定模板 v1、正确单位/独立组且无警告。每条路由在整个内存采样范围具备相同、等间隔且无缺点的网格，步长不大于内存样本最小间隔，时间范围覆盖全部内存样本；每个内存时间点必须落在网格中。内存开始上升前，各路由至少三个流量样本精确相等，之后每个样本不高于该基线。新路由缺基线、任一路由上升、重复更正或数据缺口保持 missing。
+4. 修改 `rules.go` 在证明装配前保留原始内存候选，用它计算流量见证，随后把请求速率 Evidence ID 加入证明和候选支持引用。其他 Prometheus 指标仍只计同一来源族。`RuleSetVersion` 升至 v0.10.0，`ProofPolicyVersion` 升至 v1.8.0。新增 `internal/api/memory_traffic_test.go` 使用真实 Prometheus/Runtime/Deployment 归一化与正常诊断 API 验证证明和深链引用，Worker 现有持久化测试验证作用域端到端保留。
+5. 使用 Go 1.26.5 执行红绿、diagnosis/API/Worker/连接器/归一化测试与 race、`make fmt-check vet test build case-check demo-artifact-check dev-script-check`、`make web-check`、diff 与脱敏 gitleaks。按可用 Kiri 环境执行独立 PostgreSQL 集成；完整 Compose smoke 与远端三项必需 CI 分别记录。按 code-review 对冻结 diff 做规范与需求双轴复查。普通 PR 使用 `Refs #17`、M3、`type:feature`、`high`、`area:backend`、`area:agent`、`area:connector`。
+
+裁决采用无容差的保守采样规则，避免未经产品确认引入突增百分比阈值。该义务描述同服务各路由已观察的五分钟平均请求速率，采样间短峰、请求成本变化和容器间负载倾斜仍是未知项。流量上升作为尚未排除的替代解释保留 missing，不直接判定内存泄漏被反证。健康对照等高置信条件仍待交付，Issue #17 保持开放。
+
+本切片风险 high，因为新增诊断证明并扩展持久化 JSON 元数据。现有证据缺作用域时保守缺失，现有消费者忽略新增可选字段；无 schema 迁移、依赖、配置、查询授权或部署拓扑变更。回滚为撤销本切片提交，新增元数据可留存，旧版消费者继续忽略它。
+
+### 本切片执行与复查记录
+
+- 连接器、归一化和 Analyze 正向测试在实现前分别因查询作用域为空、持久化作用域缺失和流量证明 missing 失败。重复快照中同 UUID、同环境、冲突服务名的回归也先观察到误判 satisfied，修正后通过。正反向用例反转 Evidence 顺序后完整结果一致，API 验证支持引用可通过 Evidence 详情端点核验。
+- 临时移除流量上升拒绝条件后，`TestAnalyzeMemoryTrafficRequiresCompleteScopedCoverage/traffic_increases_with_memory` 失败，显示不应成立的 satisfied；恢复条件后全部 `TestAnalyzeMemoryTraffic` 通过。临时变异已恢复。
+- Go 1.26.5 下 `make fmt-check vet test build case-check demo-artifact-check dev-script-check` 通过，包含一条评测案例、94 条 Python 测试与启动脚本检查。`make web-check` 通过，包含 57 条 Vitest、lint、类型检查和生产构建，仍有既有 Vite 大分块提示。diagnosis、Prometheus 连接器、evidence、API、Worker 的 race 检查通过。补充输入乱序和 Evidence 深链断言后，API 与 diagnosis 包再次通过。
+- 在 Kiri 中创建独立 PostgreSQL 17 容器，使用随机回环端口且没有共享挂载。配置 `RELYTHRA_TEST_DATABASE_URL` 执行 `go test ./internal/store ./internal/api ./internal/worker ./migrations -count=1` 通过。容器已停止并自动删除，清理后容器查询为空。本轮本地未执行完整 Compose smoke。
+- 按 code-review 自查规范与需求两轴，基线为 `3fd388a`，包含所有新增未跟踪文件。规范轴检查固定模板、可信作用域、JSON 兼容性、结果有界、独立性计数和只读边界；需求轴核对 Issue #17 的替代解释、引用、部分失败和确定性范围，自查未发现阻塞项。该自查仍需人类 Reviewer 复核。
+- `git diff --check` 与脱敏 gitleaks 扫描通过。远程 Backend、Frontend、Compose smoke 与人工 Review 按最终 PR HEAD 分别取证。继续使用 `Refs #17`，四类完整证明、显著反证和健康对照等整体范围保持开放。
+
+### PR #140 时间精度复查计划
+
+自动评审指出三位小数的 Prometheus 查询边界与 float 秒解析生成的纳秒时间不一致。先通过受控 HTTP 响应回显小数秒查询边界，复现 128ns 等偏差，并对 Runtime 结果边界补失败回归。修改 `internal/connector/prometheus/client.go`，让传输边界、Result 边界及响应样本统一为毫秒精度。修改 `internal/connector/runtime/collector.go`，在校验原始有效窗口后采用相同的毫秒边界并再次确认窗口有效，保证 Runtime Evidence 窗口与底层指标一致。在现有诊断流量测试补小数秒网格，验证连接器规范化后的采样输入。验证 Prometheus/Runtime/diagnosis/evidence/API/Worker 包、race、全量 Go 检查与远端 CI。回滚仍为撤销本 PR，历史 Evidence 保留原值，缺少完整有效见证时继续保守处理。
+
+Prometheus HTTP 回显回归分别复现 `.002Z` 产生 128ns、`.003Z` 产生 64ns、`.123Z` 产生 -192ns 偏差，Runtime 结果边界回归也失败。补充毫秒取整后折叠窗口用例，修复前两个连接器均错误发出查询。修复后查询以整数毫秒序列化、样本按毫秒恢复、结果和 Runtime 窗口同步规范化，原始与有效窗口均执行校验。2ms、2.7ms、123.456789ms 和 999.5ms 跨秒边界的受控 HTTP 回归及 Runtime/diagnosis 目标用例通过。诊断只消费规范化的新样本，历史 Evidence 不修改，原始异常网格仍按证据不足处理。Runtime 底层 Loki 查询同步使用新的毫秒窗口，因此该边界也可能产生小于一毫秒的变化。
+
+
+精度修复后，Go 1.26.5 下 `make fmt-check vet test build case-check demo-artifact-check dev-script-check`、`go test -race ./internal/diagnosis ./internal/connector/prometheus ./internal/connector/runtime ./internal/evidence ./internal/api ./internal/worker -count=1` 全部通过。Kiri 复用已有 PostgreSQL 17 Alpine 镜像创建随机回环端口且无共享挂载的临时数据库，`go test ./internal/store ./internal/api ./internal/worker ./migrations -count=1` 全部通过，专用容器已停止并自动删除。`git diff --check` 和 gitleaks 脱敏扫描通过。按 code-review 复查精度 delta 的查询校验、窗口折叠、只读与范围约束，保留实际采样缺口拒绝。远端必需检查按修复后的最终 HEAD 继续取证，人工 Review 待完成。
+
+### PR #140 Worker 窗口校验修复计划
+
+CI 运行 `49503162179` 的 Runtime 时间线断言失败，产物显示三份 `invalid_response` 缺口。新评审指出 Worker 以原始纳秒窗口校验已规范化的 Runtime 结果。
+
+1. 在 `internal/worker/collection_test.go` 通过 Process 入口固定小数秒告警和时钟，模拟连接器返回毫秒窗口，断言八份 Runtime Evidence 在完成租约前持久化。覆盖向下取整、跨秒进位、两小时裁剪及取整后跨采样点的预算边界，同时确认真正偏移的结果仍写缺口。先运行回归观察失败。
+2. 在 `internal/worker/collection.go` 的 Runtime 请求边界统一采用 UTC 毫秒时间，先裁剪原始窗口，再按有效窗口计算固定模板预算，并使用请求边界严格校验结果。复用标准库时间操作和既有预算函数。
+3. 运行 Worker 回归、受影响包与 race、Go/脚本检查、隔离 PostgreSQL 集成与凭据扫描。提交到现有 PR，逐条回复两条评审意见，更新验证记录，等待最终 HEAD 三项必需 CI 的终态。
+
+此修复沿用本 PR 的 high 风险，历史 Evidence 保留原值。回滚可单独 revert 本次修复提交，整项回滚撤销本 PR 全部提交。
+
+新增 Process 回归先复现四组有效窗口均丢失全部八份 Runtime Evidence，转成三份缺口。实现后小数秒、跨秒进位、两小时裁剪和有效采样预算用例通过，偏移 1ms 的结果仍记录三份 `invalid_response` 缺口。将预算计算临时改回原始窗口后，预算用例因 4 个点不等于有效窗口所需的 5 个点失败，恢复实现后通过。
+
+Go 1.26.5 下 `make fmt-check vet test build case-check demo-artifact-check dev-script-check`、diagnosis/Prometheus/Runtime/evidence/API/Worker 的 race 均通过，调整预算用例后再次运行完整检查和 Worker race，通过。Kiri 临时 PostgreSQL 17 Alpine 无共享挂载，随机回环端口，`go test ./internal/store ./internal/api ./internal/worker ./migrations -count=1` 通过，专用容器已停止并自动删除。`git diff --check` 与 gitleaks 脱敏扫描通过。按 code-review 复核此次三个文件的 delta 和连接器规范化调用，规范与需求两轴未发现新增阻塞项，人工 Review 仍待完成。完整 Compose smoke 以本次修复后的远端最终 HEAD 取证。

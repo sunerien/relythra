@@ -102,6 +102,8 @@ type Series struct {
 type Result struct {
 	TemplateID      string        `json:"template_id"`
 	TemplateVersion int           `json:"template_version"`
+	Service         string        `json:"service,omitempty"`
+	Environment     string        `json:"environment,omitempty"`
 	QueryType       string        `json:"query_type"`
 	Query           string        `json:"query"`
 	Unit            string        `json:"unit"`
@@ -180,6 +182,13 @@ func (connector *Connector) Query(ctx context.Context, target Target, query data
 	if err := validateNormalizedQuery(query); err != nil {
 		return Result{}, queryError(ErrorInvalidQuery, err)
 	}
+	// Prometheus evaluation timestamps use millisecond precision. Keep the
+	// requested window and persisted result aligned with the wire parameters.
+	query.Start = query.Start.UTC().Round(time.Millisecond)
+	query.End = query.End.UTC().Round(time.Millisecond)
+	if err := validateNormalizedQuery(query); err != nil {
+		return Result{}, queryError(ErrorInvalidQuery, err)
+	}
 	queryType := query.QueryType
 	if queryType == "" {
 		queryType = datasource.QueryTypeRange
@@ -199,10 +208,10 @@ func (connector *Connector) Query(ctx context.Context, target Target, query data
 	}
 	values := url.Values{"query": []string{expression}}
 	if queryType == datasource.QueryTypeInstant {
-		values.Set("time", strconv.FormatFloat(float64(query.End.UnixNano())/float64(time.Second), 'f', 3, 64))
+		values.Set("time", formatQueryTimestamp(query.End))
 	} else {
-		values.Set("start", strconv.FormatFloat(float64(query.Start.UnixNano())/float64(time.Second), 'f', 3, 64))
-		values.Set("end", strconv.FormatFloat(float64(query.End.UnixNano())/float64(time.Second), 'f', 3, 64))
+		values.Set("start", formatQueryTimestamp(query.Start))
+		values.Set("end", formatQueryTimestamp(query.End))
 		values.Set("step", query.Step.String())
 	}
 	// Every registered query is read-only and bounded, and the demo gateway
@@ -258,6 +267,7 @@ func (connector *Connector) Query(ctx context.Context, target Target, query data
 	digest := sha256.Sum256(body)
 	result := Result{
 		TemplateID: query.TemplateID, TemplateVersion: query.Version, QueryType: queryType, Query: expression, Unit: unit,
+		Service: query.Service, Environment: query.Environment,
 		Start: query.Start, End: query.End, Step: query.Step, Duration: time.Since(started),
 		SourceReference: requestURL, ResponseSHA256: hex.EncodeToString(digest[:]),
 		Series:   make([]Series, 0, min(len(parsed.Data.Result), query.MaxSeries)),
@@ -355,6 +365,18 @@ func parseResponse(body []byte, queryType string) (responseEnvelope, error) {
 	return response, nil
 }
 
+// formatQueryTimestamp preserves exact milliseconds without floating-point
+// rounding at half-millisecond boundaries, including times before the epoch.
+func formatQueryTimestamp(timestamp time.Time) string {
+	milliseconds := timestamp.UnixMilli()
+	sign := ""
+	if milliseconds < 0 {
+		sign = "-"
+		milliseconds = -milliseconds
+	}
+	return fmt.Sprintf("%s%d.%03d", sign, milliseconds/1000, milliseconds%1000)
+}
+
 func parseSeries(raw rawSeries, maxPoints int) (Series, error) {
 	if len(raw.Metric) == 0 || len(raw.Metric) > MaxMetricLabels {
 		return Series{}, errors.New("metric labels are outside bounds")
@@ -387,8 +409,11 @@ func parseSeries(raw rawSeries, maxPoints int) (Series, error) {
 		if err != nil || math.IsNaN(value) || math.IsInf(value, 0) {
 			continue
 		}
-		nanoseconds := int64(timestamp * float64(time.Second))
-		series.Samples = append(series.Samples, Sample{Timestamp: time.Unix(0, nanoseconds).UTC(), Value: value})
+		milliseconds := math.Round(timestamp * 1000)
+		if milliseconds < math.MinInt64 || milliseconds >= math.MaxInt64 {
+			continue
+		}
+		series.Samples = append(series.Samples, Sample{Timestamp: time.UnixMilli(int64(milliseconds)).UTC(), Value: value})
 	}
 	sort.Slice(series.Samples, func(left, right int) bool {
 		return series.Samples[left].Timestamp.Before(series.Samples[right].Timestamp)
