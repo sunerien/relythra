@@ -3,6 +3,13 @@
 set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT_DIR"
+scenario="${RELYTHRA_DEMO_SMOKE_SCENARIO:-all}"
+case "$scenario" in
+  all|runtime|slow-sql) ;;
+  *) printf 'RELYTHRA_DEMO_SMOKE_SCENARIO must be all, runtime or slow-sql.\n' >&2; exit 2 ;;
+esac
+runtime_investigation_id=""
+slow_sql_investigation_id=""
 build_commit="$(git rev-parse HEAD)"
 smoke_started_at="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 if [ -n "$(git status --porcelain --untracked-files=all -- cmd internal migrations go.mod go.sum deploy/docker)" ]; then
@@ -49,6 +56,18 @@ else
   done
   preserve_volume=false
 fi
+smoke_run_id="$(python3 -c 'import uuid; print(uuid.uuid4())')"
+demo_alerting_dir="$temp_dir/grafana-alerting"
+mkdir -m 700 -p "$demo_alerting_dir"
+chmod 755 "$demo_alerting_dir"
+cp -R deploy/demo/grafana/alerting/. "$demo_alerting_dir/"
+sed "s/smoke_run_id: demo-manual/smoke_run_id: $smoke_run_id/" \
+  deploy/demo/grafana/alerting/demo.yaml > "$demo_alerting_dir/demo.yaml"
+if grep -q 'smoke_run_id: demo-manual' "$demo_alerting_dir/demo.yaml"; then
+  printf 'Could not render a unique Grafana smoke alert identity.\n' >&2
+  exit 1
+fi
+export DEMO_GRAFANA_ALERTING_DIR="$demo_alerting_dir"
 export RELYTHRA_POSTGRES_PASSWORD_FILE="$temp_dir/postgres_password"
 export RELYTHRA_MANAGEMENT_TOKEN_FILE="$temp_dir/management_token"
 export DEMO_OWNER_PASSWORD_FILE="$temp_dir/demo_owner_password"
@@ -112,8 +131,14 @@ SELECT id, 'orders', 'Orders demo service' FROM projects WHERE slug = 'relythra-
 ON CONFLICT (project_id, slug) DO NOTHING;
 SQL
 if [ "${RELYTHRA_DEMO_SMOKE_EXPECT_PERSISTED:-false}" = true ]; then
-  stage="verify prior completed collection and five source types survived volume restart"
-  persisted_investigation_id="$("${COMPOSE[@]}" exec -T postgres psql -U relythra -d relythra -At -v ON_ERROR_STOP=1 <<'SQL'
+  stage="verify prior completed collection and required scenario sources survived volume restart"
+  persisted_sources="'DEPLOYMENT', 'GITHUB', 'PROMETHEUS', 'LOKI', 'RUNTIME'"
+  persisted_source_count=5
+  if [ "$scenario" = runtime ]; then
+    persisted_sources="'PROMETHEUS', 'LOKI', 'RUNTIME'"
+    persisted_source_count=3
+  fi
+  persisted_investigation_id="$("${COMPOSE[@]}" exec -T postgres psql -U relythra -d relythra -At -v ON_ERROR_STOP=1 <<SQL
 SELECT i.id
 FROM investigations i
 JOIN incidents n ON n.id = i.incident_id
@@ -127,17 +152,17 @@ WHERE p.slug = 'relythra-demo'
   AND j.status = 'COMPLETED'
   AND a.status = 'RESOLVED'
 GROUP BY i.id, j.updated_at
-HAVING COUNT(DISTINCT e.source_type) FILTER (WHERE e.source_type IN ('DEPLOYMENT', 'GITHUB', 'PROMETHEUS', 'LOKI', 'RUNTIME')) = 5
+HAVING COUNT(DISTINCT e.source_type) FILTER (WHERE e.source_type IN ($persisted_sources)) = $persisted_source_count
    AND COUNT(*) FILTER (WHERE e.source_type = 'RUNTIME') >= 8
 ORDER BY j.updated_at DESC, i.id
 LIMIT 1;
 SQL
 )"
   if [ -z "$persisted_investigation_id" ]; then
-    printf 'Persisted-state check failed: no Inventory Investigation with completed collection, resolved alert, deployment, GitHub, Prometheus, Loki, and at least eight Runtime Evidence records.\n' >&2
+    printf 'Persisted-state check failed: no Inventory Investigation with completed collection, resolved alert, required scenario sources and at least eight Runtime Evidence records.\n' >&2
     exit 1
   fi
-  printf 'Persisted Investigation %s retains completed collection, a resolved alert, all five sources and at least eight Runtime Evidence records.\n' "$persisted_investigation_id"
+  printf 'Persisted Investigation %s retains completed collection, a resolved alert, required scenario sources and at least eight Runtime Evidence records.\n' "$persisted_investigation_id"
 fi
 stage="create isolated Inventory Prometheus mapping"
 project_id="$("${COMPOSE[@]}" exec -T postgres psql -U relythra -d relythra -Atc "SELECT id FROM projects WHERE slug='relythra-demo'")"
@@ -152,58 +177,61 @@ stage="baseline telemetry assertions"
 python3 scripts/demo-assert.py healthy
 stage="prime Inventory latency on the Worker range-query grid before memory injection"
 python3 scripts/demo-assert.py prime-prometheus-latency
-stage="warm Runtime memory history on the Worker query grid and capture the baseline"
-python3 scripts/demo-assert.py runtime-memory-baseline "$temp_dir/runtime-memory-before.json"
-stage="inject bounded Inventory memory growth and verify the hard cap"
-for _ in $(seq 1 8); do
-  "${COMPOSE[@]}" exec -T inventory wget -q -O /dev/null --post-data='' http://127.0.0.1:8080/internal/test/memory-growth
-done
-if "${COMPOSE[@]}" exec -T inventory wget -q -O /dev/null --post-data='' http://127.0.0.1:8080/internal/test/memory-growth; then
-  printf 'Runtime memory injector accepted a request beyond its configured cap.\n' >&2
-  exit 1
+if [ "$scenario" != slow-sql ]; then
+  stage="warm Runtime memory history on the Worker query grid and capture the baseline"
+  python3 scripts/demo-assert.py runtime-memory-baseline "$temp_dir/runtime-memory-before.json"
+  stage="inject bounded Inventory memory growth and verify the hard cap"
+  for _ in $(seq 1 8); do
+    "${COMPOSE[@]}" exec -T inventory wget -q -O /dev/null --post-data='' http://127.0.0.1:8080/internal/test/memory-growth
+  done
+  if "${COMPOSE[@]}" exec -T inventory wget -q -O /dev/null --post-data='' http://127.0.0.1:8080/internal/test/memory-growth; then
+    printf 'Runtime memory injector accepted a request beyond its configured cap.\n' >&2
+    exit 1
+  fi
+  stage="verify bounded Inventory memory growth in Prometheus"
+  python3 scripts/demo-assert.py runtime-memory-growth "$temp_dir/runtime-memory-before.json"
+  # Keep the baseline inside the five-minute lookback while ensuring the alert-relative point at StartsAt-60s follows injection.
+  stage="age Runtime growth within the Worker collection lookback before triggering the alert"
+  sleep 90
+  stage="refresh Inventory stock request logs after Runtime waits"
+  python3 scripts/demo-assert.py healthy
+  stage="recheck Runtime memory serialized capacity before triggering the alert"
+  python3 scripts/demo-assert.py runtime-memory-capacity
+  stage="Grafana HMAC webhook delivery assertions"
+  webhook_started_at="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  "${COMPOSE[@]}" stop inventory
+  investigation_id=""
+  for attempt in $(seq 1 60); do
+    investigation_id="$("${COMPOSE[@]}" exec -T postgres psql -U relythra -d relythra -Atc "SELECT i.id FROM alert_deliveries d JOIN alerts a ON a.id=d.alert_id JOIN projects p ON p.id=a.project_id JOIN services s ON s.id=a.service_id JOIN incidents n ON n.alert_id=a.id JOIN investigations i ON i.incident_id=n.id WHERE p.slug='relythra-demo' AND s.slug='inventory' AND d.delivery_status='FIRING' AND d.mapping_status='MATCHED' AND d.received_at >= '$webhook_started_at'::timestamptz ORDER BY d.received_at LIMIT 1")"
+    if [ -n "$investigation_id" ]; then break; fi
+    sleep 2
+  done
+  test -n "$investigation_id" || { printf 'Grafana alert did not reach Relythra via signed webhook.\n' >&2; exit 1; }
+  python3 scripts/demo-assert.py grafana-delivery "$investigation_id" FIRING
+  runtime_investigation_id="$investigation_id"
+  stage="Worker Prometheus Evidence timeline assertion"
+  python3 scripts/demo-assert.py prometheus-evidence "$investigation_id"
+  stage="Worker Loki Evidence timeline assertion"
+  python3 scripts/demo-assert.py loki-evidence "$investigation_id" "$service_id"
+  stage="Worker Runtime Evidence timeline assertion"
+  python3 scripts/demo-assert.py runtime-evidence "$investigation_id" demo-host "$temp_dir/runtime-memory-before.json"
+  python3 scripts/demo-assert.py investigation-terminal "$investigation_id"
+  "${COMPOSE[@]}" start --wait inventory
+  stage="Grafana resolved webhook and evidence assertions"
+  python3 scripts/demo-assert.py grafana-delivery "$investigation_id" RESOLVED
+  python3 scripts/demo-assert.py healthy
 fi
-stage="verify bounded Inventory memory growth in Prometheus"
-python3 scripts/demo-assert.py runtime-memory-growth "$temp_dir/runtime-memory-before.json"
-# Keep the baseline inside the five-minute lookback while ensuring the alert-relative point at StartsAt-60s follows injection.
-stage="age Runtime growth within the Worker collection lookback before triggering the alert"
-sleep 90
-stage="refresh Inventory stock request logs after Runtime waits"
-python3 scripts/demo-assert.py healthy
-stage="recheck Runtime memory serialized capacity before triggering the alert"
-python3 scripts/demo-assert.py runtime-memory-capacity
-stage="Grafana HMAC webhook delivery assertions"
-webhook_started_at="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-"${COMPOSE[@]}" stop inventory
-investigation_id=""
-for attempt in $(seq 1 60); do
-  investigation_id="$("${COMPOSE[@]}" exec -T postgres psql -U relythra -d relythra -Atc "SELECT i.id FROM alert_deliveries d JOIN alerts a ON a.id=d.alert_id JOIN projects p ON p.id=a.project_id JOIN services s ON s.id=a.service_id JOIN incidents n ON n.alert_id=a.id JOIN investigations i ON i.incident_id=n.id WHERE p.slug='relythra-demo' AND s.slug='inventory' AND d.delivery_status='FIRING' AND d.mapping_status='MATCHED' AND d.received_at >= '$webhook_started_at'::timestamptz ORDER BY d.received_at LIMIT 1")"
-  if [ -n "$investigation_id" ]; then break; fi
-  sleep 2
-done
-test -n "$investigation_id" || { printf 'Grafana alert did not reach Relythra via signed webhook.\n' >&2; exit 1; }
-python3 scripts/demo-assert.py grafana-delivery "$investigation_id" FIRING
-runtime_investigation_id="$investigation_id"
-stage="Worker Prometheus Evidence timeline assertion"
-python3 scripts/demo-assert.py prometheus-evidence "$investigation_id"
-stage="Worker Loki Evidence timeline assertion"
-python3 scripts/demo-assert.py loki-evidence "$investigation_id" "$service_id"
-stage="Worker Runtime Evidence timeline assertion"
-python3 scripts/demo-assert.py runtime-evidence "$investigation_id" demo-host "$temp_dir/runtime-memory-before.json"
-python3 scripts/demo-assert.py investigation-terminal "$investigation_id"
-"${COMPOSE[@]}" start --wait inventory
-stage="Grafana resolved webhook and evidence assertions"
-python3 scripts/demo-assert.py grafana-delivery "$investigation_id" RESOLVED
-python3 scripts/demo-assert.py healthy
-stage="deploy slow SQL fault fixture"
-python3 scripts/demo-assert.py configure-github-mapping "$project_id" "$service_id"
-slow_alert_started_at="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-investigation_id=""
-DEMO_ENABLE_FAULTS=true \
-  DEMO_INVENTORY_RELEASE=slow-sql-fault \
-  "${COMPOSE[@]}" up --force-recreate --no-build --no-deps --wait --wait-timeout 120 inventory
-deployment_finished_at="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-stage="register slow SQL release configuration and actual deployment"
-release_id="$("${COMPOSE[@]}" exec -T postgres psql -U relythra -d relythra -qAt -v ON_ERROR_STOP=1 \
+if [ "$scenario" != runtime ]; then
+  stage="deploy slow SQL fault fixture"
+  python3 scripts/demo-assert.py configure-github-mapping "$project_id" "$service_id"
+  slow_alert_started_at="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  investigation_id=""
+  DEMO_ENABLE_FAULTS=true \
+    DEMO_INVENTORY_RELEASE=slow-sql-fault \
+    "${COMPOSE[@]}" up --force-recreate --no-build --no-deps --wait --wait-timeout 120 inventory
+  deployment_finished_at="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  stage="register slow SQL release configuration and actual deployment"
+  release_id="$("${COMPOSE[@]}" exec -T postgres psql -U relythra -d relythra -qAt -v ON_ERROR_STOP=1 \
   -v project_id="$project_id" -v service_id="$service_id" -v commit_sha="$build_commit" <<'SQL'
 INSERT INTO releases (project_id, service_id, version, commit_sha)
 VALUES (:'project_id', :'service_id', 'slow-sql-fault', :'commit_sha')
@@ -213,32 +241,34 @@ ON CONFLICT (service_id, version) DO UPDATE SET
 RETURNING id;
 SQL
 )"
-test -n "$release_id"
-python3 scripts/demo-assert.py register-deployment "$project_id" "$service_id" "$release_id" \
-  "$build_commit" "$slow_alert_started_at" "$deployment_finished_at" > "$temp_dir/deployment.json"
-stage="slow SQL fault telemetry assertions"
-python3 scripts/demo-assert.py slow-sql-fault
-stage="wait for slow SQL latency alert"
-investigation_id="$(python3 scripts/demo-assert.py wait-slow-sql-alert "$project" "$slow_alert_started_at")"
-test -n "$investigation_id"
-python3 scripts/demo-assert.py grafana-delivery "$investigation_id" FIRING
-stage="slow SQL actual deployment Evidence timeline assertion"
-python3 scripts/demo-assert.py deployment-evidence "$investigation_id" "$temp_dir/deployment.json"
-stage="slow SQL GitHub Commit and code change Evidence timeline assertion"
-python3 scripts/demo-assert.py github-evidence "$investigation_id" "$service_id" "$temp_dir/deployment.json"
-stage="slow SQL collected database metric, query log and rule candidate assertion"
-python3 scripts/demo-assert.py slow-sql-diagnosis "$investigation_id" "$service_id" "$deployment_finished_at"
-python3 scripts/demo-assert.py investigation-terminal "$investigation_id"
-stage="slow SQL Runtime Evidence timeline assertion"
-python3 scripts/demo-assert.py runtime-evidence "$investigation_id" demo-host
-stage="restore baseline inventory fixture"
-DEMO_ENABLE_FAULTS=false \
-  DEMO_INVENTORY_RELEASE=baseline \
-  "${COMPOSE[@]}" up --force-recreate --no-deps --wait --wait-timeout 120 inventory
-stage="slow SQL recovery telemetry assertions"
-python3 scripts/demo-assert.py slow-sql-recovered
-stage="verify slow SQL latency alert recovery"
-python3 scripts/demo-assert.py grafana-delivery "$investigation_id" RESOLVED
+  test -n "$release_id"
+  python3 scripts/demo-assert.py register-deployment "$project_id" "$service_id" "$release_id" \
+    "$build_commit" "$slow_alert_started_at" "$deployment_finished_at" > "$temp_dir/deployment.json"
+  stage="slow SQL fault telemetry assertions"
+  python3 scripts/demo-assert.py slow-sql-fault
+  stage="wait for slow SQL latency alert"
+  investigation_id="$(python3 scripts/demo-assert.py wait-slow-sql-alert "$project" "$slow_alert_started_at")"
+  test -n "$investigation_id"
+  python3 scripts/demo-assert.py grafana-delivery "$investigation_id" FIRING
+  stage="slow SQL actual deployment Evidence timeline assertion"
+  python3 scripts/demo-assert.py deployment-evidence "$investigation_id" "$temp_dir/deployment.json"
+  stage="slow SQL GitHub Commit and code change Evidence timeline assertion"
+  python3 scripts/demo-assert.py github-evidence "$investigation_id" "$service_id" "$temp_dir/deployment.json"
+  stage="slow SQL collected database metric, query log and rule candidate assertion"
+  python3 scripts/demo-assert.py slow-sql-diagnosis "$investigation_id" "$service_id" "$deployment_finished_at"
+  python3 scripts/demo-assert.py investigation-terminal "$investigation_id"
+  stage="slow SQL Runtime Evidence timeline assertion"
+  python3 scripts/demo-assert.py runtime-evidence "$investigation_id" demo-host
+  stage="restore baseline inventory fixture"
+  DEMO_ENABLE_FAULTS=false \
+    DEMO_INVENTORY_RELEASE=baseline \
+    "${COMPOSE[@]}" up --force-recreate --no-deps --wait --wait-timeout 120 inventory
+  stage="slow SQL recovery telemetry assertions"
+  python3 scripts/demo-assert.py slow-sql-recovered
+  stage="verify slow SQL latency alert recovery"
+  python3 scripts/demo-assert.py grafana-delivery "$investigation_id" RESOLVED
+  slow_sql_investigation_id="$investigation_id"
+fi
 stage="container identity and database isolation assertions"
 for service in api inventory orders; do
   test "$("${COMPOSE[@]}" exec -T "$service" awk '$1 == "Uid:" { print $2 }' /proc/1/status)" = "10001"
@@ -286,5 +316,5 @@ if [ "${RELYTHRA_DEMO_SMOKE_EXPECT_PERSISTED:-false}" = true ]; then volume_mode
 artifact_root="${RELYTHRA_DEMO_ARTIFACT_DIR:-${TMPDIR:-/tmp}/relythra-demo-smoke-artifacts}"
 report_dir="$artifact_root/$(date -u +%Y%m%dT%H%M%SZ)-$$-$RANDOM-$volume_mode"
 (umask 077; python3 scripts/demo_report.py "$project" "$report_dir" "$temp_dir" "$build_commit" \
-  "$smoke_started_at" "$volume_mode" "$runtime_investigation_id" "$investigation_id" "${persisted_investigation_id:-}")
+  "$smoke_started_at" "$volume_mode" "$runtime_investigation_id" "$slow_sql_investigation_id" "${persisted_investigation_id:-}" --scenario "$scenario")
 printf 'Demo smoke passed: real call chain, telemetry, read-only access, isolation, restart and recovery.\n'

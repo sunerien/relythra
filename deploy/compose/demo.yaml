@@ -220,7 +220,7 @@ services:
       - grafana-data:/var/lib/grafana
       - ../demo/grafana-entrypoint.sh:/etc/grafana/demo-entrypoint.sh:ro
       - ../demo/grafana/datasources:/etc/grafana/provisioning/datasources:ro
-      - ../demo/grafana/alerting:/etc/grafana/provisioning/alerting:ro
+      - ${DEMO_GRAFANA_ALERTING_DIR:-../demo/grafana/alerting}:/etc/grafana/provisioning/alerting:ro
       - ../demo/grafana/dashboards/provider.yaml:/etc/grafana/provisioning/dashboards/demo.yaml:ro
       - ../demo/grafana/dashboards/demo.json:/etc/grafana/dashboards/demo.json:ro
     networks: [diagnosis]

@@ -71,14 +71,22 @@ def save_report_files(output, report_markdown, report_json, secrets):
 
 
 def collect_report(project, output_dir, secret_dir, commit, started_at, mode,
-                   runtime_id, slow_sql_id, previous_id=""):
+                   runtime_id, slow_sql_id, previous_id="", scenario="all"):
     if mode not in VOLUME_EXPECTATIONS or not re.fullmatch(r"[0-9a-f]{40}", commit):
         raise ValueError("invalid acceptance report version or volume mode")
-    if not valid_id(runtime_id) or not valid_id(slow_sql_id) or runtime_id == slow_sql_id:
+    if scenario not in {"all", "runtime", "slow-sql"}:
+        raise ValueError("invalid acceptance report scenario")
+    scenario_ids = {"runtime": runtime_id, "slow-sql": slow_sql_id}
+    selected = {name: value for name, value in scenario_ids.items() if scenario in {"all", name}}
+    if any(not valid_id(value) for value in selected.values()):
         raise ValueError("invalid acceptance report Investigation IDs")
+    if len(set(selected.values())) != len(selected) or any(
+        value for name, value in scenario_ids.items() if name not in selected
+    ):
+        raise ValueError("acceptance report Investigation IDs do not match the scenario")
     if (mode == "existing-volume") != bool(previous_id) or (previous_id and not valid_id(previous_id)):
         raise ValueError("existing-volume report requires a prior persisted Investigation")
-    if previous_id in {runtime_id, slow_sql_id}:
+    if previous_id and previous_id in {runtime_id, slow_sql_id}:
         raise ValueError("prior Investigation must be distinct from current scenarios")
     if not re.fullmatch(r"relythra-demo-smoke-[a-z0-9-]+", project):
         raise ValueError("acceptance report requires an isolated demo project")
@@ -95,7 +103,7 @@ def collect_report(project, output_dir, secret_dir, commit, started_at, mode,
         raise ValueError("could not capture complete demo image IDs")
     write_capture(output / "images.txt", images.stdout, secrets)
     investigations = {}
-    for name, investigation_id in (("runtime", runtime_id), ("slow-sql", slow_sql_id)):
+    for name, investigation_id in selected.items():
         base = f"http://127.0.0.1:{port}/api/v1/investigations/{investigation_id}"
         context = snapshot(base, output, investigation_id, name + "-context", secrets)
         timeline = snapshot(base + "/timeline?limit=100", output, investigation_id, name + "-timeline", secrets)
@@ -139,6 +147,7 @@ def collect_report(project, output_dir, secret_dir, commit, started_at, mode,
         "started_at": started_at,
         "collection_finished_at": datetime.datetime.now(datetime.timezone.utc).isoformat(),
         "volume_mode": mode,
+        "scenario": scenario,
         "volume_expectation": VOLUME_EXPECTATIONS[mode],
         "previous_investigation_id": previous_id or None,
         "investigations": investigations,
@@ -148,7 +157,7 @@ def collect_report(project, output_dir, secret_dir, commit, started_at, mode,
         f"源 Commit `{commit}`，Compose 项目 `{project}`。", "",
         f"UTC 开始时间 `{started_at}`，数据采集结束时间 `{report['collection_finished_at']}`。", "",
         f"卷模式 `{mode}`。{VOLUME_EXPECTATIONS[mode]}", "",
-        "报告生成前，smoke 的故障、证据、候选、恢复、权限、隔离及重启断言已通过。",
+        f"本轮场景为 `{scenario}`。报告生成前，已执行场景的故障、证据、恢复以及公共权限、隔离和重启断言已通过。",
         "上下文、时间线与规则诊断由独立只读请求采集，文件记录各自读取时的状态。", "",
         "| 场景 | Investigation | 调查状态 | 告警状态 | Evidence 数量 | 规则诊断 |",
         "| --- | --- | --- | --- | --- | --- |",
@@ -159,7 +168,7 @@ def collect_report(project, output_dir, secret_dir, commit, started_at, mode,
         lines.extend(["", f"复跑前已核验的历史 Investigation 为 `{previous_id}`。"])
     lines.extend([
         "", "每个场景附有 `*-context.json`、`*-timeline.json`、`*-diagnosis.json`，原始来源链接和 Evidence 引用保存在这些快照中。`images.txt` 保存实际镜像 ID。", "",
-        "GitHub 使用隔离的 API 兼容 fixture。代码与故障的因果关系仍需依据证据判断。", "",
+        "慢 SQL 场景的 GitHub 使用隔离的 API 兼容 fixture。代码与故障的因果关系仍需依据证据判断。", "",
         "Investigation 终态、Agent、截图和 Issue #16 整体验收继续追踪。报告中的规则诊断状态来自 API，镜像 ID 用于复查本次构建。",
     ])
     save_report_files(output, "\n".join(lines) + "\n",
@@ -178,10 +187,11 @@ def main():
     parser.add_argument("runtime_id")
     parser.add_argument("slow_sql_id")
     parser.add_argument("previous_id", nargs="?", default="")
+    parser.add_argument("--scenario", choices=("all", "runtime", "slow-sql"), default="all")
     args = parser.parse_args()
     try:
         output = collect_report(args.project, args.output_dir, args.secret_dir, args.commit,
-                                args.started_at, args.mode, args.runtime_id, args.slow_sql_id, args.previous_id)
+                                args.started_at, args.mode, args.runtime_id, args.slow_sql_id, args.previous_id, args.scenario)
     except (OSError, ValueError, subprocess.SubprocessError) as error:
         # Remote bodies and arbitrary capture errors stay inside the redacted bundle.
         print(f"Could not save demo acceptance report ({type(error).__name__}).", file=sys.stderr)

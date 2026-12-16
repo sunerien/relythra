@@ -12,6 +12,13 @@ elif [ "$#" -ne 0 ]; then
   exit 2
 fi
 
+scenario="${RELYTHRA_DEMO_SMOKE_SCENARIO:-all}"
+case "$scenario" in
+  all|runtime|slow-sql) ;;
+  *) printf 'Invalid RELYTHRA_DEMO_SMOKE_SCENARIO. Use all, runtime or slow-sql.\n' >&2; exit 2 ;;
+esac
+export RELYTHRA_DEMO_SMOKE_SCENARIO="$scenario"
+
 secret_dir="$(mktemp -d "${TMPDIR:-/tmp}/relythra-demo-repeat.XXXXXX")"
 chmod 700 "$secret_dir"
 project="relythra-demo-smoke-reuse-$$-$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')"

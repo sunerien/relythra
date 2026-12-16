@@ -64,7 +64,7 @@ groups:
         execErrState: Error
         # Keep sustained fault traffic across the Worker two-minute query grid.
         for: 2m
-        labels: {project: relythra-demo, service: inventory, env: demo, severity: warning}
+        labels: {project: relythra-demo, service: inventory, env: demo, severity: warning, smoke_run_id: demo-manual}
         annotations:
           summary: Demo inventory request latency is elevated; inspect metrics and logs.
         isPaused: false
