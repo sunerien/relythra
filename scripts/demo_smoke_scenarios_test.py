@@ -23,6 +23,7 @@ class DemoSmokeScenarioTests(unittest.TestCase):
             driver = bin_dir / 'driver'
             driver.write_text(f'#!{sys.executable}\n' + '''
 import json, os, sys, uuid
+import stat
 from pathlib import Path
 command = Path(sys.argv[0]).name
 args = sys.argv[1:]
@@ -34,6 +35,7 @@ if command == 'docker' and 'config' in args:
         source = Path(alerting_dir) / 'demo.yaml'
         if source.exists():
             record['rendered_alerting'] = source.read_text()
+            record['grafana_alerting_mode'] = stat.S_IMODE(Path(alerting_dir).stat().st_mode)
 if command == 'docker' and 'psql' in args and '-Atc' not in args and '-c' not in args:
     record['sql'] = sys.stdin.read()
 with open(os.environ['TRACE'], 'a') as output:
@@ -131,6 +133,7 @@ elif command == 'docker':
                 self.assertNotEqual(run_ids[0], '00000000-0000-0000-0000-000000000000')
                 self.assertTrue(config['grafana_alerting_dir'])
                 self.assertTrue(config['grafana_alerting_dir'].endswith('/grafana-alerting'))
+                self.assertEqual(config['grafana_alerting_mode'], 0o755)
                 self.assertTrue(any(item['command'] == 'docker' and 'down' in item['args'] for item in records))
 
     def test_repeated_smoke_runs_use_distinct_grafana_alert_identities(self):

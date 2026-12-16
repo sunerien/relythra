@@ -59,6 +59,7 @@ fi
 smoke_run_id="$(python3 -c 'import uuid; print(uuid.uuid4())')"
 demo_alerting_dir="$temp_dir/grafana-alerting"
 mkdir -m 700 -p "$demo_alerting_dir"
+chmod 755 "$demo_alerting_dir"
 cp -R deploy/demo/grafana/alerting/. "$demo_alerting_dir/"
 sed "s/smoke_run_id: demo-manual/smoke_run_id: $smoke_run_id/" \
   deploy/demo/grafana/alerting/demo.yaml > "$demo_alerting_dir/demo.yaml"
