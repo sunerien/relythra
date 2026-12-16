@@ -86,7 +86,7 @@ def collect_report(project, output_dir, secret_dir, commit, started_at, mode,
         raise ValueError("acceptance report Investigation IDs do not match the scenario")
     if (mode == "existing-volume") != bool(previous_id) or (previous_id and not valid_id(previous_id)):
         raise ValueError("existing-volume report requires a prior persisted Investigation")
-    if previous_id in {runtime_id, slow_sql_id}:
+    if previous_id and previous_id in {runtime_id, slow_sql_id}:
         raise ValueError("prior Investigation must be distinct from current scenarios")
     if not re.fullmatch(r"relythra-demo-smoke-[a-z0-9-]+", project):
         raise ValueError("acceptance report requires an isolated demo project")

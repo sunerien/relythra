@@ -76,6 +76,27 @@ class DemoReportTests(unittest.TestCase):
                 self.assertEqual(set(report["investigations"]), {scenario})
                 self.assertEqual(http.call_count, 3)
 
+    def test_single_scenario_report_without_prior_id_is_valid_for_fresh_volumes(self):
+        for mode, scenario, runtime_id, slow_id in [
+            ('clean', 'runtime', RUNTIME_ID, ''),
+            ('clean', 'slow-sql', '', SLOW_ID),
+            ('persistent-first', 'runtime', RUNTIME_ID, ''),
+            ('persistent-first', 'slow-sql', '', SLOW_ID),
+        ]:
+            with self.subTest(mode=mode, scenario=scenario), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                with patch("demo_report.collect_http", side_effect=self.capture) as http, \
+                     patch("demo_report.compose_command", return_value=subprocess.CompletedProcess([], 0, b"images", b"")):
+                    output = collect_report(
+                        "relythra-demo-smoke-test", root / "report", root / "secrets", COMMIT,
+                        "2026-12-04T06:00:00Z", mode, runtime_id, slow_id, scenario=scenario,
+                    )
+                report = json.loads((output / "report.json").read_text())
+                self.assertEqual(report["scenario"], scenario)
+                self.assertEqual(report["volume_mode"], mode)
+                self.assertEqual(set(report["investigations"]), {scenario})
+                self.assertEqual(http.call_count, 3)
+
     def test_scenario_and_investigation_ids_must_match(self):
         for scenario, runtime_id, slow_id in [
             ('all', RUNTIME_ID, ''), ('runtime', '', SLOW_ID), ('runtime', RUNTIME_ID, SLOW_ID),
