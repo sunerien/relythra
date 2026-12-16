@@ -21,7 +21,7 @@ import (
 )
 
 const (
-	RuleSetVersion               = "v0.11.0"
+	RuleSetVersion               = "v0.12.0"
 	RuleSlowQueryLatency         = "slow-query-latency-correlation.v1"
 	RuleContainerMemoryGrowth    = "container-memory-growth-trend.v1"
 	RuleConfigurationErrorSignal = "configuration-error-log-signal.v1"
@@ -971,15 +971,17 @@ func attachCandidateProof(candidate *Candidate, evidence []Evidence, serviceLate
 		Assessments:     []ProofAssessment{},
 	}
 	proofEvidenceSeen := make(map[string]struct{}, len(candidate.SupportEvidenceIDs))
-	var memoryDeploymentIDs, memoryTrafficIDs []string
+	var deployment *memoryDeploymentWitness
+	var memoryTrafficIDs []string
 	if candidate.FaultType == ProofFaultMemoryLeak {
-		if witness := findMemoryDeploymentWitness(*candidate, evidenceByID, scope, investigationID); witness != nil {
-			memoryDeploymentIDs = witness.evidenceIDs
-			memoryTrafficIDs = memoryTrafficProofEvidenceIDs(witness, evidenceByID, *scope)
+		deployment = findMemoryDeploymentWitness(*candidate, evidenceByID, scope, investigationID)
+		if deployment != nil && deployment.status == ProofStatusSatisfied {
+			memoryTrafficIDs = memoryTrafficProofEvidenceIDs(deployment, evidenceByID, *scope)
 		}
 	}
 	for _, id := range append(append([]string(nil), policy.MinimumObligationIDs...), policy.HighConfidenceObligationIDs...) {
 		var proofIDs []string
+		status := ProofStatusSatisfied
 		if isMinimumProofObligation(policy, id) {
 			proofIDs = candidateMinimumProofEvidenceIDs(*candidate, id, evidenceByID, policy.ExpectedSourceFamilies[id])
 		} else if candidate.FaultType == ProofFaultConfiguration && id == "configuration_key_identified" {
@@ -1007,10 +1009,12 @@ func attachCandidateProof(candidate *Candidate, evidence []Evidence, serviceLate
 			candidate.SupportEvidenceIDs = appendUnique(candidate.SupportEvidenceIDs, proofIDs...)
 			sort.Strings(candidate.SupportEvidenceIDs)
 		}
-		if candidate.FaultType == ProofFaultMemoryLeak && id == "growth_started_after_deployment" {
-			proofIDs = memoryDeploymentIDs
-			candidate.SupportEvidenceIDs = appendUnique(candidate.SupportEvidenceIDs, proofIDs...)
-			sort.Strings(candidate.SupportEvidenceIDs)
+		if deployment != nil && id == "growth_started_after_deployment" {
+			status, proofIDs = deployment.status, deployment.evidenceIDs
+			if status == ProofStatusSatisfied {
+				candidate.SupportEvidenceIDs = appendUnique(candidate.SupportEvidenceIDs, proofIDs...)
+				sort.Strings(candidate.SupportEvidenceIDs)
+			}
 		}
 		if candidate.FaultType == ProofFaultMemoryLeak && id == "oom_or_restart_after_growth" {
 			proofIDs = memoryRestartProofEvidenceIDs(candidate.memoryRestartWitnesses)
@@ -1022,9 +1026,9 @@ func attachCandidateProof(candidate *Candidate, evidence []Evidence, serviceLate
 			candidate.SupportEvidenceIDs = appendUnique(candidate.SupportEvidenceIDs, proofIDs...)
 			sort.Strings(candidate.SupportEvidenceIDs)
 		}
-		status := ProofStatusMissing
-		if len(proofIDs) > 0 {
-			status = ProofStatusSatisfied
+		if len(proofIDs) == 0 {
+			status = ProofStatusMissing
+		} else {
 			for _, evidenceID := range proofIDs {
 				item, exists := evidenceByID[evidenceID]
 				if !exists {
@@ -1047,7 +1051,13 @@ func attachCandidateProof(candidate *Candidate, evidence []Evidence, serviceLate
 	if err != nil {
 		return err
 	}
+	if deployment != nil && deployment.status == ProofStatusContradicted {
+		proof.Reasons = append(proof.Reasons, "memory_growth_predates_deployment")
+		sort.Strings(proof.Reasons)
+		proof.Explanation += " Memory growth was already observable before deployment and continued across the release."
+	}
 	candidate.Confidence = proof.Confidence
+	candidate.ContradictEvidenceIDs = proof.ContradictEvidenceIDs
 	candidate.Proof = &proof
 	return nil
 }
