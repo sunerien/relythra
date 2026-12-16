@@ -1,10 +1,10 @@
 # Issue #142 并行 Compose 验收计划
 
-## 目标与边界
+## 首轮目标与边界
 
 从最新 `origin/main` 创建独立分支，保留 clean、persistent-first、existing-volume 三轮完整验收。CI 使用两个独立 runner，持久卷两轮顺序执行。保留 `Backend`、`Frontend`、`Compose smoke` 三项必需门禁。应用、数据模型、观测窗口与故障断言沿用现有实现。
 
-## 实现与验证
+## 首轮实现与验证
 
 1. `scripts/demo_repeat_smoke_test.py` 使用受控 make/docker 验证默认三轮、持久卷两轮、共享项目和凭据、各轮失败中止、清理失败传播与非法参数提前拒绝。
 2. `scripts/demo-repeat-smoke.sh` 增加 `--persistent-only`，默认执行三轮。创建资源前验证参数，初始化前清除继承的持久化期望。
@@ -19,7 +19,7 @@
 
 已完成的 CI run 49695320648 用时 33 分 50 秒，三轮演示用时 32 分 31 秒。约 22–25 分钟为日志推算，实测优化结果待新 CI 完成。
 
-## 执行记录
+## 首轮执行记录
 
 - 红灯验证确认旧脚本忽略非法参数，并在持久卷模式仍执行三轮，5 项测试中 3 个断言失败。
 - 增加模式选择后，5 项测试通过，包含默认三轮、持久卷复用、逐轮失败和清理失败子场景。
@@ -29,3 +29,24 @@
 - actionlint 1.7.7 验证通过。用系统 Ruby 解析实际 YAML，Python 标准库核对并行依赖、命令、产物名称、上传条件及四项 needs 到环境变量的映射。运行实际汇总 Bash 对 success/failure/cancelled/skipped/空值的 625 种组合，只有全 success 时返回 0。
 - `git diff --check` 与 `gitleaks dir --no-banner --redact` 通过。确认完整单轮脚本、断言、Prometheus 与 Grafana 配置无 diff，240 秒历史、90 秒等待与完整故障断言继续由相同入口执行。
 - 按 code-review 冻结 main 基线与当前 diff，分别复查规范与需求。Action SHA、最小权限、失败传播、独立 runner、持久卷顺序、临时资源清理与本地默认入口均符合本轮范围，人工评审及远程验收待维护者与最终 HEAD CI 完成。
+
+## 追加裁决与场景并行计划
+
+用户于 2026-12-16 要求继续增加并行度。run 49709642488 的 clean Job 为 12 分 32 秒，持久卷 Job 为 23 分 35 秒，后者成为关键路径。
+
+- 将完整演示的 Runtime 故障和慢 SQL 故障按场景拆分，CI 使用四个独立 runner，分别执行两种场景的 clean 和 persistent 验收。每个 persistent runner 内仍先初始化再复跑，保留各自项目、卷、凭据和同场景历史调查验证。基础冒烟独立运行。
+- `scripts/demo-smoke.sh` 增加严格的 `RELYTHRA_DEMO_SMOKE_SCENARIO=all|runtime|slow-sql`。默认 all 继续执行原有完整链路，两个场景各自执行原断言和公共权限、隔离、恢复与重启断言。Runtime 场景保留 240 秒历史与 90 秒等待。持久化检查按场景要求三种或五种来源，均要求至少八条 Runtime 证据和已恢复告警。
+- `scripts/demo_report.py` 增加显式场景元数据与对应 ID 校验，每份报告只声明实际运行的场景。默认 all 仍严格要求两个不同 ID。历史 ID 必须与本轮不同。
+- `scripts/demo_repeat_smoke_test.py` 与新增脚本测试先验证场景透传、场景选择、非法模式在资源创建前拒绝、报告参数及失败传播。`scripts/demo_report_test.py` 增加单场景报告及错误 ID 拒绝。先记录红灯，再实现。
+- `.github/workflows/ci.yml` 使用固定矩阵 runtime/slow-sql 和严格矩阵失败聚合。保留 Backend、Frontend、Compose smoke 名称，汇总还要求基础冒烟成功。矩阵 `fail-fast: false`，每个场景独立产物名并保留失败诊断。更新 README、AGENTS、demo 文档、Issue 和 PR。
+- 验证使用完整 Python 演示套件、Go 检查、前端检查、actionlint、实际 YAML 的矩阵与聚合脚本结果组合、gitleaks 和 diff 检查。真实 Compose 以当前 HEAD 的远程 CI 为证，本地现有 Alpine 索引 TLS 故障单独记录。
+- 风险 high，场景隔离改变验收拓扑。默认完整入口用于继续检查两个故障顺序执行的兼容性。回滚追加提交可恢复双链完整演示，回滚整个 PR 可恢复原串行验收。新的加速幅度待实际运行。
+
+## 场景并行执行记录
+
+- 实施期间回读发现 PR #143 已合并，`origin/main` 为 `ff8dd63`。确认旧 HEAD 与最新 main 文件树相同后，从最新 main 创建 `sunerien/ci/142-compose-scenario-matrix`，保留本轮未提交改动并单独创建普通 PR。
+- 场景路由与报告新增测试在实现前失败，复跑脚本新增非法场景测试也先出现预期失败。实现后完整 Python 演示套件 105 项测试通过，覆盖默认 all、单场景选择、两轮场景透传、非法模式、失败退出码、清理与报告 ID 边界。
+- Go 1.26.5 执行 `make fmt-check vet test build case-check demo-artifact-check dev-script-check` 通过。普通套件未设置集成数据库。另在 Kiri 复用已有 PostgreSQL 17 镜像启动独立临时容器，执行 `go test ./internal/store -run '^TestDemoSmokePersistedCollection$' -count=1 -v`，真实迁移和三种场景共 42 个查询子用例通过，包含缺来源、未恢复告警、未完成任务和 Runtime 数量不足等边界。
+- `make web-check` 通过，57 项 Vitest 及生产构建通过，保留已有大于 500 kB 的 chunk 提示。actionlint、gitleaks 和 diff 检查通过。
+- 解析实际 YAML，确认两套固定场景矩阵、独立基础冒烟、唯一产物名与三天保留期。执行汇总 Bash 遍历五项依赖各自 success/failure/cancelled/skipped/空值的 3125 种组合，仅全部 success 通过。
+- 按 code-review 复查场景路由前后调用、报告范围、持久卷历史查询、矩阵失败传播与默认 all 兼容性。慢 SQL 保留已有延迟样本预热和真实两分钟告警求值，Runtime 保留历史窗口和增长等待。完整 Compose E2E、本次加速幅度和人工评审待新 PR 最终 HEAD 验证。本地此前基础冒烟被 Alpine 镜像内 APK 索引 TLS 错误阻断。

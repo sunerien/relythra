@@ -59,10 +59,10 @@ jobs:
       - name: Lint, typecheck, test, and build
         run: make web-check
 
-  compose-smoke-clean:
-    name: Compose clean environment
+  compose-smoke-basic:
+    name: Compose basic smoke
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 15
     needs:
       - backend
       - frontend
@@ -73,22 +73,42 @@ jobs:
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - name: Validate Compose, migrate, and probe services
         run: make smoke
+
+  compose-smoke-clean:
+    name: Compose clean environment (${{ matrix.scenario }})
+    strategy:
+      fail-fast: false
+      matrix:
+        scenario: [runtime, slow-sql]
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    needs:
+      - backend
+      - frontend
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - name: Verify demo workload, telemetry, and isolation
         id: demo-smoke
         env:
+          RELYTHRA_DEMO_SMOKE_SCENARIO: ${{ matrix.scenario }}
           RELYTHRA_DEMO_ARTIFACT_DIR: ${{ runner.temp }}/relythra-demo-smoke-artifacts
         run: make demo-smoke
       - name: Preserve demo acceptance reports and failure diagnostics
         if: always() && (steps.demo-smoke.outcome == 'success' || steps.demo-smoke.outcome == 'failure')
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: demo-smoke-artifacts-clean-${{ github.run_id }}-${{ github.run_attempt }}
+          name: demo-smoke-artifacts-clean-${{ matrix.scenario }}-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/relythra-demo-smoke-artifacts/
           if-no-files-found: warn
           retention-days: 3
 
   compose-smoke-persistent:
-    name: Compose persistent volumes
+    name: Compose persistent volumes (${{ matrix.scenario }})
+    strategy:
+      fail-fast: false
+      matrix:
+        scenario: [runtime, slow-sql]
     runs-on: ubuntu-latest
     timeout-minutes: 45
     needs:
@@ -100,13 +120,14 @@ jobs:
       - name: Verify initialization and full existing-volume rerun
         id: demo-smoke
         env:
+          RELYTHRA_DEMO_SMOKE_SCENARIO: ${{ matrix.scenario }}
           RELYTHRA_DEMO_ARTIFACT_DIR: ${{ runner.temp }}/relythra-demo-smoke-artifacts
         run: ./scripts/demo-repeat-smoke.sh --persistent-only
       - name: Preserve demo acceptance reports and failure diagnostics
         if: always() && (steps.demo-smoke.outcome == 'success' || steps.demo-smoke.outcome == 'failure')
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: demo-smoke-artifacts-persistent-${{ github.run_id }}-${{ github.run_attempt }}
+          name: demo-smoke-artifacts-persistent-${{ matrix.scenario }}-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/relythra-demo-smoke-artifacts/
           if-no-files-found: warn
           retention-days: 3
@@ -119,6 +140,7 @@ jobs:
     needs:
       - backend
       - frontend
+      - compose-smoke-basic
       - compose-smoke-clean
       - compose-smoke-persistent
     steps:
@@ -126,12 +148,14 @@ jobs:
         env:
           BACKEND_RESULT: ${{ needs.backend.result }}
           FRONTEND_RESULT: ${{ needs.frontend.result }}
+          BASIC_RESULT: ${{ needs.compose-smoke-basic.result }}
           CLEAN_RESULT: ${{ needs.compose-smoke-clean.result }}
           PERSISTENT_RESULT: ${{ needs.compose-smoke-persistent.result }}
         run: |
-          printf 'Backend=%s Frontend=%s Clean=%s Persistent=%s\n' \
-            "$BACKEND_RESULT" "$FRONTEND_RESULT" "$CLEAN_RESULT" "$PERSISTENT_RESULT"
+          printf 'Backend=%s Frontend=%s Basic=%s Clean=%s Persistent=%s\n' \
+            "$BACKEND_RESULT" "$FRONTEND_RESULT" "$BASIC_RESULT" "$CLEAN_RESULT" "$PERSISTENT_RESULT"
           test "$BACKEND_RESULT" = success
           test "$FRONTEND_RESULT" = success
+          test "$BASIC_RESULT" = success
           test "$CLEAN_RESULT" = success
           test "$PERSISTENT_RESULT" = success

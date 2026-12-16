@@ -1,0 +1,146 @@
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+RUNTIME_ID = '11111111-1111-4111-8111-111111111111'
+SLOW_ID = '22222222-2222-4222-8222-222222222222'
+PRIOR_ID = '33333333-3333-4333-8333-333333333333'
+
+
+class DemoSmokeScenarioTests(unittest.TestCase):
+    def run_smoke(self, scenario, fail_mode='', persisted=False):
+        with tempfile.TemporaryDirectory(prefix='relythra-scenario-test-') as directory:
+            root = Path(directory)
+            bin_dir = root / 'bin'
+            bin_dir.mkdir()
+            trace = root / 'trace.jsonl'
+            driver = bin_dir / 'driver'
+            driver.write_text(f'#!{sys.executable}\n' + '''
+import json, os, sys
+from pathlib import Path
+command = Path(sys.argv[0]).name
+args = sys.argv[1:]
+record = {'command': command, 'args': args}
+if command == 'docker' and 'psql' in args and '-Atc' not in args and '-c' not in args:
+    record['sql'] = sys.stdin.read()
+with open(os.environ['TRACE'], 'a') as output:
+    output.write(json.dumps(record) + '\\n')
+if command == 'git' and args[0] == 'rev-parse':
+    print('a' * 40)
+elif command == 'python3':
+    mode = args[1] if len(args) > 1 else ''
+    if mode == os.environ['FAIL_MODE']:
+        sys.exit(29)
+    if mode == 'wait-slow-sql-alert':
+        print(os.environ['SLOW_ID'])
+    elif mode == 'register-deployment':
+        print('{}')
+elif command == 'docker':
+    text = ' '.join(args)
+    if 'config --format json' in text:
+        print('{}')
+    elif 'psql' in args:
+        if 'FROM investigations i' in record.get('sql', ''):
+            print(os.environ['PRIOR_ID'])
+        elif 'FROM alert_deliveries' in text:
+            print(os.environ['RUNTIME_ID'])
+        elif 'demo_reader' not in text and '-Atc' in args:
+            print(os.environ['SLOW_ID'])
+        elif 'RETURNING id' in record.get('sql', ''):
+            print(os.environ['SLOW_ID'])
+    elif 'internal/test/memory-growth' in text:
+        calls = [json.loads(line) for line in Path(os.environ['TRACE']).read_text().splitlines()]
+        count = sum(item['command'] == 'docker' and 'internal/test/memory-growth' in ' '.join(item['args']) for item in calls)
+        if count == 9:
+            sys.exit(1)
+    elif 'awk' in args:
+        print('472' if 'grafana' in args else '10001')
+    elif 'stat' in args:
+        print('440:10001:10001')
+''')
+            driver.chmod(0o755)
+            for name in ('git', 'docker', 'python3', 'sleep'):
+                (bin_dir / name).symlink_to(driver)
+            environment = os.environ.copy()
+            environment.update({
+                'PATH': str(bin_dir) + os.pathsep + environment['PATH'],
+                'TMPDIR': directory, 'TRACE': str(trace), 'FAIL_MODE': fail_mode,
+                'RUNTIME_ID': RUNTIME_ID, 'SLOW_ID': SLOW_ID, 'PRIOR_ID': PRIOR_ID,
+                'RELYTHRA_DEMO_SMOKE_SCENARIO': scenario,
+                'RELYTHRA_DEMO_SMOKE_REUSE': 'false',
+                'RELYTHRA_DEMO_SMOKE_EXPECT_PERSISTED': 'false',
+            })
+            environment.pop('RELYTHRA_DEMO_SMOKE_PROJECT_NAME', None)
+            environment.pop('RELYTHRA_DEMO_SMOKE_SECRET_DIR', None)
+            if persisted:
+                secret_dir = root / 'relythra-demo-repeat.test'
+                secret_dir.mkdir()
+                for name in ('postgres_password', 'management_token', 'demo_owner_password',
+                             'demo_reader_password', 'observability_token',
+                             'grafana_admin_password', 'grafana_webhook_secret'):
+                    (secret_dir / name).write_text('fixture-secret')
+                environment.update({
+                    'RELYTHRA_DEMO_SMOKE_REUSE': 'true',
+                    'RELYTHRA_DEMO_SMOKE_EXPECT_PERSISTED': 'true',
+                    'RELYTHRA_DEMO_SMOKE_PROJECT_NAME': 'relythra-demo-smoke-reuse-test',
+                    'RELYTHRA_DEMO_SMOKE_SECRET_DIR': str(secret_dir),
+                })
+            result = subprocess.run(['bash', str(ROOT / 'scripts/demo-smoke.sh')],
+                                    env=environment, capture_output=True, text=True, timeout=20)
+            records = [json.loads(line) for line in trace.read_text().splitlines()] if trace.exists() else []
+            return result, records
+
+    def test_each_scenario_runs_its_assertions_and_common_checks(self):
+        for scenario in ('all', 'runtime', 'slow-sql'):
+            with self.subTest(scenario=scenario):
+                result, records = self.run_smoke(scenario)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                python_calls = [item['args'] for item in records if item['command'] == 'python3']
+                modes = [args[1] for args in python_calls if args[0].endswith('demo-assert.py')]
+                self.assertEqual('runtime-memory-baseline' in modes, scenario in ('all', 'runtime'))
+                self.assertEqual('slow-sql-diagnosis' in modes, scenario in ('all', 'slow-sql'))
+                self.assertIn('dependency-down', modes)
+                self.assertIn('recovered', modes)
+                reports = [args for args in python_calls if args[0].endswith('demo_report.py')]
+                self.assertEqual(len(reports), 1)
+                self.assertIn('--scenario', reports[0])
+                self.assertEqual(reports[0][-1], scenario)
+                self.assertEqual(reports[0][7], RUNTIME_ID if scenario != 'slow-sql' else '')
+                self.assertEqual(reports[0][8], SLOW_ID if scenario != 'runtime' else '')
+                self.assertTrue(any(item['command'] == 'docker' and 'down' in item['args'] for item in records))
+
+    def test_invalid_scenario_rejected_before_external_commands(self):
+        result, records = self.run_smoke('unknown')
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertEqual(records, [])
+
+    def test_scenario_failure_preserves_status_and_cleans_up(self):
+        for scenario, mode in [('runtime', 'runtime-evidence'), ('slow-sql', 'slow-sql-diagnosis')]:
+            with self.subTest(scenario=scenario):
+                result, records = self.run_smoke(scenario, fail_mode=mode)
+                self.assertEqual(result.returncode, 29, result.stderr)
+                self.assertFalse(any(item['args'][0].endswith('demo_report.py') for item in records if item['command'] == 'python3'))
+                self.assertTrue(any(item['command'] == 'docker' and 'down' in item['args'] for item in records))
+
+    def test_persistence_checks_require_scenario_sources_and_completed_history(self):
+        for scenario, expected_count in [('runtime', '3'), ('slow-sql', '5'), ('all', '5')]:
+            with self.subTest(scenario=scenario):
+                result, records = self.run_smoke(scenario, persisted=True)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                queries = [item['sql'] for item in records if 'FROM investigations i' in item.get('sql', '')]
+                self.assertEqual(len(queries), 1)
+                query = queries[0]
+                self.assertIn("j.status = 'COMPLETED'", query)
+                self.assertIn("a.status = 'RESOLVED'", query)
+                self.assertIn('= ' + expected_count, query)
+                self.assertIn(">= 8", query)
+                self.assertEqual("'DEPLOYMENT'" in query, scenario != 'runtime')
+
+
+if __name__ == '__main__':
+    unittest.main()

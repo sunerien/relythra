@@ -18,7 +18,7 @@ SECRET_ENV = (
 
 
 class DemoRepeatSmokeTests(unittest.TestCase):
-    def run_script(self, *arguments, fail_run=0, cleanup_status=0):
+    def run_script(self, *arguments, fail_run=0, cleanup_status=0, scenario="all"):
         with tempfile.TemporaryDirectory(prefix="relythra-demo-repeat-test-") as directory:
             root = Path(directory)
             bin_dir = root / "bin"
@@ -32,6 +32,7 @@ class DemoRepeatSmokeTests(unittest.TestCase):
                 "names = " + repr(SECRET_ENV) + "\n"
                 "item = {'kind':'make','project':os.getenv('RELYTHRA_DEMO_SMOKE_PROJECT_NAME'),"
                 "'secret_dir':os.getenv('RELYTHRA_DEMO_SMOKE_SECRET_DIR'),"
+                "'scenario':os.getenv('RELYTHRA_DEMO_SMOKE_SCENARIO'),"
                 "'expect_persisted':os.getenv('RELYTHRA_DEMO_SMOKE_EXPECT_PERSISTED'),"
                 "'secret_hashes':[hashlib.sha256(open(os.environ[name], 'rb').read()).hexdigest() "
                 "for name in names if os.getenv('RELYTHRA_DEMO_SMOKE_REUSE') == 'true' and name in os.environ]}\n"
@@ -64,6 +65,7 @@ class DemoRepeatSmokeTests(unittest.TestCase):
                 "TMPDIR": directory,
                 "FAIL_RUN": str(fail_run),
                 "CLEANUP_STATUS": str(cleanup_status),
+                "RELYTHRA_DEMO_SMOKE_SCENARIO": scenario,
                 # Initialization must clear any inherited rerun expectation.
                 "RELYTHRA_DEMO_SMOKE_EXPECT_PERSISTED": "true",
             })
@@ -114,6 +116,20 @@ class DemoRepeatSmokeTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(len(cleanups), 1)
         self.assert_persistent_pair(runs, cleanups[0])
+
+    def test_selected_scenario_is_preserved_in_both_persistent_rounds(self):
+        for scenario in ("runtime", "slow-sql"):
+            with self.subTest(scenario=scenario):
+                result, runs, cleanups = self.run_script("--persistent-only", scenario=scenario)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assert_persistent_pair(runs, cleanups[0])
+                self.assertEqual([run["scenario"] for run in runs], [scenario, scenario])
+
+    def test_invalid_scenario_fails_before_creating_resources(self):
+        result, runs, cleanups = self.run_script("--persistent-only", scenario="unknown")
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertEqual(runs, [])
+        self.assertEqual(cleanups, [])
 
     def test_failed_round_stops_and_cleans_resources(self):
         for arguments, count in [((), 3), (("--persistent-only",), 2)]:
