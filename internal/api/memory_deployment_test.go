@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -21,17 +22,18 @@ import (
 
 func memoryDeploymentTimeline(t *testing.T, step time.Duration) (store.InvestigationTimeline, store.InvestigationContext) {
 	t.Helper()
+	return memoryDeploymentTimelineWithValues(t, step, [8]float64{100, 100, 100, 100, 100, 100, 120, 140})
+}
+
+func memoryDeploymentTimelineWithValues(t *testing.T, step time.Duration, values [8]float64) (store.InvestigationTimeline, store.InvestigationContext) {
+	t.Helper()
 	start := time.Date(2026, 12, 15, 1, 0, 0, 0, time.UTC)
 	environment := "prod"
 	registration := store.InvestigationContext{InvestigationID: reportID, MappingStatus: "MATCHED",
 		Project: store.ContextEntity{ID: reportID, Slug: "demo"}, Service: &store.ContextEntity{ID: evidenceID, Slug: "checkout"}, Environment: &environment}
 	samples := []prometheusconnector.Sample{}
 	startSamples := []prometheusconnector.Sample{}
-	for minute := 0; minute <= 7; minute++ {
-		value := float64(100)
-		if minute > 5 {
-			value += float64(minute-5) * 20
-		}
+	for minute, value := range values {
 		at := start.Add(time.Duration(minute) * time.Minute)
 		samples = append(samples, prometheusconnector.Sample{Timestamp: at, Value: value})
 		startSamples = append(startSamples, prometheusconnector.Sample{Timestamp: at, Value: float64(start.Add(-time.Hour).Unix())})
@@ -72,6 +74,40 @@ func memoryDeploymentTimeline(t *testing.T, step time.Duration) (store.Investiga
 		}})
 	}
 	return timeline, registration
+}
+
+func TestDiagnosisMemoryDeploymentReturnsCounterevidence(t *testing.T) {
+	timeline, registration := memoryDeploymentTimelineWithValues(t, time.Minute, [8]float64{10, 20, 30, 40, 50, 60, 70, 80})
+	var memoryID, startID, releaseID string
+	for _, item := range timeline.Items {
+		switch {
+		case item.SourceType == "DEPLOYMENT":
+			releaseID = item.ID
+		case item.IndependenceGroup == "prometheus:prometheus.runtime.container.memory.v1:v1":
+			memoryID = item.ID
+		case item.IndependenceGroup == "prometheus:prometheus.runtime.container.start_time.v1:v1":
+			startID = item.ID
+		}
+	}
+	if memoryID == "" || startID == "" || releaseID == "" {
+		t.Fatal("expected normalized memory, start time and deployment records")
+	}
+	reader := &fakeReader{timeline: timeline, context: registration}
+	response := serve(NewHandler(reader, discardLogger()), http.MethodGet, diagnosisPath)
+	var envelope struct {
+		Data investigationDiagnosis `json:"data"`
+	}
+	if response.Code != http.StatusOK || json.Unmarshal(response.Body.Bytes(), &envelope) != nil || len(envelope.Data.Candidates) != 1 {
+		t.Fatalf("response = %d %s", response.Code, response.Body.String())
+	}
+	candidate := envelope.Data.Candidates[0]
+	want := []string{startID, releaseID}
+	slices.Sort(want)
+	if !slices.Equal(candidate.SupportEvidenceIDs, []string{memoryID}) || !slices.Equal(candidate.ContradictEvidenceIDs, want) ||
+		candidate.Proof == nil || !slices.Equal(candidate.Proof.ContradictEvidenceIDs, want) ||
+		!slices.Contains(candidate.Proof.Reasons, "memory_growth_predates_deployment") {
+		t.Fatalf("unexpected candidate or proof: %+v %+v", candidate, candidate.Proof)
+	}
 }
 
 func TestDiagnosisMemoryDeploymentUsesTrustedRegistration(t *testing.T) {

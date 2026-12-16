@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -95,6 +96,108 @@ func TestAnalyzeMemoryDeploymentWitness(t *testing.T) {
 	reordered, err := Analyze(context.Background(), input)
 	if err != nil || !reflect.DeepEqual(result, reordered) {
 		t.Fatalf("unstable result: %+v, %v", reordered, err)
+	}
+}
+
+func TestAnalyzeMemoryDeploymentCounterevidence(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		edit func(*testing.T, *AnalysisInput)
+		want string
+	}{
+		{"continuous growth", nil, ProofStatusContradicted},
+		{"earlier flat baseline", func(t *testing.T, input *AnalysisInput) {
+			input.Evidence[2].ObservedStart = input.Evidence[2].ObservedStart.Add(30 * time.Second)
+			editMemoryRestartSummary(t, &input.Evidence[0], func(s *runtimeSummary) {
+				points := s.Measurements[0].Measurement.Samples
+				points[0].Value = points[1].Value
+			})
+		}, ProofStatusContradicted},
+		{"third point at deployment start", func(_ *testing.T, input *AnalysisInput) {
+			input.Evidence[2].ObservedStart = input.Evidence[2].ObservedStart.Add(-time.Minute)
+		}, ProofStatusMissing},
+		{"third from last at deployment end", func(_ *testing.T, input *AnalysisInput) {
+			input.Evidence[2].ObservedEnd = input.Evidence[2].ObservedEnd.Add(time.Minute)
+		}, ProofStatusMissing},
+		{"plateau during release", func(t *testing.T, input *AnalysisInput) {
+			editMemoryRestartSummary(t, &input.Evidence[0], func(s *runtimeSummary) {
+				points := s.Measurements[0].Measurement.Samples
+				points[4].Value = points[3].Value
+			})
+		}, ProofStatusMissing},
+		{"drop after release", func(t *testing.T, input *AnalysisInput) {
+			editMemoryRestartSummary(t, &input.Evidence[0], func(s *runtimeSummary) {
+				s.Measurements[0].Measurement.Samples[7].Value = 1
+			})
+		}, ProofStatusMissing},
+		{"shared sampling gap", func(t *testing.T, input *AnalysisInput) {
+			for i := range 2 {
+				editMemoryRestartSummary(t, &input.Evidence[i], func(s *runtimeSummary) {
+					m := &s.Measurements[0].Measurement
+					m.Samples = slices.Delete(m.Samples, 3, 5)
+				})
+			}
+		}, ProofStatusMissing},
+		{"container restart", func(t *testing.T, input *AnalysisInput) {
+			editMemoryRestartSummary(t, &input.Evidence[1], func(s *runtimeSummary) {
+				points := s.Measurements[0].Measurement.Samples
+				for i := 4; i < len(points); i++ {
+					points[i].Value = float64(points[4].Timestamp.Unix())
+				}
+			})
+		}, ProofStatusMissing},
+		{"ambiguous deployment", func(_ *testing.T, input *AnalysisInput) {
+			other := input.Evidence[2]
+			other.ID = memoryRestartLogID
+			input.Evidence = append(input.Evidence, other)
+		}, ProofStatusMissing},
+		{"foreign environment", func(_ *testing.T, input *AnalysisInput) {
+			input.Scope.Environment = "other"
+		}, ProofStatusMissing},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			input := memoryTrafficFixture(t)
+			editMemoryRestartSummary(t, &input.Evidence[0], func(s *runtimeSummary) {
+				points := s.Measurements[0].Measurement.Samples
+				for i := range points {
+					points[i].Value = float64(100 + i)
+				}
+			})
+			if tc.edit != nil {
+				tc.edit(t, &input)
+			}
+			result, err := Analyze(context.Background(), input)
+			if err != nil || len(result.Candidates) != 1 {
+				t.Fatalf("growth signal = %+v, %v", result.Candidates, err)
+			}
+			candidate := result.Candidates[0]
+			assessment := memoryRestartAssessment(t, candidate, "growth_started_after_deployment")
+			var wantIDs []string
+			if tc.want == ProofStatusContradicted {
+				wantIDs = []string{memoryRestartStartID, memoryDeploymentID}
+			}
+			proof := candidate.Proof
+			if assessment.Status != tc.want || !slices.Equal(assessment.EvidenceIDs, wantIDs) ||
+				!slices.Equal(candidate.ContradictEvidenceIDs, wantIDs) || !slices.Equal(proof.ContradictEvidenceIDs, wantIDs) {
+				t.Fatalf("deployment assessment = %+v, candidate and proof counterevidence = %v %v, want %s %v",
+					assessment, candidate.ContradictEvidenceIDs, proof.ContradictEvidenceIDs, tc.want, wantIDs)
+			}
+			if candidate.Confidence != ConfidenceLow || !slices.Equal(proof.IndependentSourceGroups, []string{"prometheus"}) ||
+				!slices.Equal(candidate.SupportEvidenceIDs, []string{memoryEvidenceID}) || !slices.Equal(proof.SupportEvidenceIDs, candidate.SupportEvidenceIDs) ||
+				memoryRestartAssessment(t, candidate, "traffic_spike_checked").Status != ProofStatusMissing {
+				t.Fatalf("unexpected memory proof = %+v", proof)
+			}
+			contradicted := tc.want == ProofStatusContradicted
+			if slices.Contains(proof.Reasons, "memory_growth_predates_deployment") != contradicted ||
+				strings.Contains(proof.Explanation, "before deployment") != contradicted {
+				t.Fatalf("reasons = %v, explanation = %s", proof.Reasons, proof.Explanation)
+			}
+			slices.Reverse(input.Evidence)
+			reversed, err := Analyze(context.Background(), input)
+			if err != nil || !reflect.DeepEqual(result, reversed) {
+				t.Fatalf("unstable result: %+v, %v", reversed, err)
+			}
+		})
 	}
 }
 

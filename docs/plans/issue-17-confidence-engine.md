@@ -326,3 +326,21 @@ Go 1.26.5 下 `make fmt-check vet test build case-check demo-artifact-check dev-
 - Go 1.26.5 下 `make fmt-check vet test build case-check demo-artifact-check dev-script-check`、诊断与 API 包测试及 race 检查通过。提交前复跑 `go test -count=1 ./internal/diagnosis ./internal/api -run 'Memory(Deployment|Traffic)'` 通过。
 - Kiri 隔离 PostgreSQL 17 环境下 API、store、worker、migrations 集成测试通过，临时容器已清理。`make web-check` 通过，57 项 Vitest 通过，构建仍有既有分块大小提示。
 - `git diff --check` 和 `gitleaks dir --redact --no-banner .` 通过。自查已核对 Runtime 查询点数上限、毫秒时间边界、快照唯一性和两项证明的证据引用。本地未运行完整 Compose smoke，远程检查与人工评审以 PR 记录为准。
+
+## 发布前已持续增长的时序反证
+
+基线为 #145 合并后的 `0e425b4`。Proposal 7.5 与 Issue #17 要求识别早于部署的增长。当前诊断把可核验的相反时序和观测缺失都标为 `missing`。本次只判断增长起点相对发布的顺序，保留内存增长信号，不推断泄漏或排除发布影响增长速率。
+
+1. 在 `internal/diagnosis/memory_deployment_test.go` 和 `internal/api/memory_deployment_test.go` 先复现跨部署持续增长未生成反证。验证正反引用、独立来源数、流量检查、顺序稳定性及归一化后的 API 输出。
+2. 在 `internal/diagnosis/memory_deployment.go` 复用唯一部署、同一容器连续性和完整采样校验。沿用两侧各至少三个样本的门槛。只有截至窗口末尾的严格递增序列从发布开始前至少三个点延续到发布结束后至少三个点，才认定为反证。边界时刻不计入两侧。中断、重启、歧义或缺采样保留未知。
+3. 在 `internal/diagnosis/rules.go` 和 `proof.go` 传递 `contradicted` 并给出解释。内存曲线仍支持增长，部署与启动时间共同构成时序反证，不重复充当支持来源。流量检查仅沿用正向时序。更新规则和证明版本及 README。
+4. 执行 Go 定向回归与 race、全量 Go 与脚本检查、前端检查、隔离 PostgreSQL 集成、diff 和脱敏扫描。提交普通 PR，核对 M3、标签和远端检查。
+
+风险 high，历史重算可能新增反证引用。无新字段、迁移或外部调用，回滚为撤销本次提交。健康对照、版本差异及其他故障证明仍需后续交付，保留 Refs #17。
+
+### 反证验证记录
+
+- 原实现对持续跨发布增长和较早平稳后持续增长均返回 `missing`，API 反证列表为空。实现后两种场景返回 `contradicted`，反转证据顺序结果一致，采样缺口、边界点不足、重启、平台期、回落及部署歧义用例保持缺失。
+- 自查发现仅凭通用证明状态生成具体时序解释会超出输入信息。通过 `TestEvaluateProofsDoesNotInferMemoryOnsetFromStatusAlone` 复现后，将解释限定在已核验实际样本的规则层。通用评估器保持既有分级与引用校验。
+- 本机默认 Go 1.27 的 gofmt 对两份既有 Loki 测试有缩进差异，未修改无关文件。切换 Go 和 gofmt 至 1.26.5 后，`make fmt-check vet test build case-check demo-artifact-check dev-script-check` 通过，含一条评测案例及 107 项脚本测试。诊断和 API 包定向回归及 race 检查均通过。
+- `make web-check` 通过，含 57 项 Vitest，保留既有 Vite 分块大小提示。Kiri 隔离 PostgreSQL 17 使用临时内存文件系统，store、API、worker 和 migrations 集成测试通过，容器已自动清理。本地未跑完整 Compose smoke，远程 CI 与人工评审在 PR 单独核验。

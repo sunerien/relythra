@@ -46,6 +46,25 @@ func TestProofEvaluationCanReadHistoricalVersionedJSON(t *testing.T) {
 	}
 }
 
+func TestEvaluateProofsDoesNotInferMemoryOnsetFromStatusAlone(t *testing.T) {
+	const memory = "10000000-0000-4000-8000-000000000001"
+	const release = "10000000-0000-4000-8000-000000000002"
+	result, err := EvaluateProofs(ProofEvaluationInput{
+		InvestigationID: proofTestInvestigationID, FaultType: ProofFaultMemoryLeak,
+		Assessments: []ProofAssessment{
+			proofSatisfied("same_container_memory_growth", memory),
+			proofContradicted("growth_started_after_deployment", release),
+		},
+		Evidence: []ProofEvidence{
+			proofEvidence(memory, "prometheus:memory", "COMPLETE"),
+			proofEvidence(release, "deployment:release", "COMPLETE"),
+		},
+	})
+	if err != nil || contains(result.Reasons, "memory_growth_predates_deployment") {
+		t.Fatalf("generic assessment without a sampled timeline: %+v, %v", result, err)
+	}
+}
+
 func TestEvaluateProofsConfidenceLevels(t *testing.T) {
 	tests := []struct {
 		name       string

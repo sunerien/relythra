@@ -22,6 +22,7 @@ type memoryDeploymentSummary struct {
 }
 
 type memoryDeploymentWitness struct {
+	status      string
 	evidenceIDs []string
 	samples     []prometheusconnector.Sample
 }
@@ -49,7 +50,7 @@ func findMemoryDeploymentWitness(candidate Candidate, items map[string]Evidence,
 		return nil
 	}
 	deployment, ok := uniqueMemoryDeployment(items, *scope)
-	if !ok || !memoryGrowthAfterDeployment(samples, deployment) {
+	if !ok {
 		return nil
 	}
 	starts := []Evidence{}
@@ -79,7 +80,19 @@ func findMemoryDeploymentWitness(candidate Candidate, items map[string]Evidence,
 	if !ok || !continuousContainerIncarnation(memory, starts[0], samples, startSamples) {
 		return nil
 	}
+	if memoryGrowthPredatesDeployment(samples, deployment) {
+		// The curve already supports same_container_memory_growth. Cite only
+		// the additional timing records against the proposed onset.
+		return &memoryDeploymentWitness{
+			status:      ProofStatusContradicted,
+			evidenceIDs: uniqueSorted([]string{starts[0].ID, deployment.ID}),
+		}
+	}
+	if !memoryGrowthAfterDeployment(samples, deployment) {
+		return nil
+	}
 	return &memoryDeploymentWitness{
+		status:      ProofStatusSatisfied,
 		evidenceIDs: uniqueSorted([]string{memory.ID, starts[0].ID, deployment.ID}),
 		samples:     samples,
 	}
@@ -173,6 +186,23 @@ func uniqueMemoryDeployment(items map[string]Evidence, scope ServiceScope) (Evid
 		return Evidence{}, false
 	}
 	return candidates[0], true
+}
+
+// Follow the current increasing run back from the end of the window. A
+// separate earlier rise cannot contradict the onset of a later trend.
+func memoryGrowthPredatesDeployment(samples []prometheusconnector.Sample, deployment Evidence) bool {
+	before, after := 0, 0
+	for i := len(samples) - 1; i >= 0; i-- {
+		if i+1 < len(samples) && samples[i].Value >= samples[i+1].Value {
+			break
+		}
+		if samples[i].Timestamp.Before(deployment.ObservedStart) {
+			before++
+		} else if samples[i].Timestamp.After(deployment.ObservedEnd) {
+			after++
+		}
+	}
+	return before >= 3 && after >= 3
 }
 
 // The first post-release sample must still be at the flat pre-release baseline.
