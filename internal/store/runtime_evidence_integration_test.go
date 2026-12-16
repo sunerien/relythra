@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"strings"
 	"testing"
@@ -58,6 +59,105 @@ func TestPersistRuntimeEvidenceValidatesOwnershipReplaysAndReadsTimeline(t *test
 	}
 	if timeline.Total != 8 || len(timeline.Items) != 8 {
 		t.Fatalf("runtime timeline = %d/%d, want 8/8", timeline.Total, len(timeline.Items))
+	}
+}
+
+func TestPersistRuntimeEvidenceRetainsStepAcrossReplayAndReads(t *testing.T) {
+	db := openStoreTestDB(t)
+	ctx := context.Background()
+	fixture := insertStoreFixture(t, ctx, db, "runtime-step-provenance")
+	repository := NewPostgres(db)
+	filter, err := redact.NewFilter()
+	if err != nil {
+		t.Fatal(err)
+	}
+	metadata := runtimeEvidencePersistenceContext(fixture)
+	expectedSteps := map[string]string{}
+	var lifecycleID string
+	for _, step := range []time.Duration{0, 30 * time.Second, time.Minute} {
+		result := storeRuntimeObservation(fixture)
+		result.Step = step
+		items, created, err := repository.PersistRuntimeEvidence(ctx, result, metadata, filter)
+		if err != nil || len(items) != 8 || len(created) != 8 {
+			t.Fatalf("persist step %s: records=%d created=%v err=%v", step, len(items), created, err)
+		}
+		metricCount, logCount := 0, 0
+		for index, item := range items {
+			var parameters struct {
+				UnderlyingSource string `json:"underlying_source"`
+			}
+			if err := json.Unmarshal(item.QueryParameters, &parameters); err != nil {
+				t.Fatal(err)
+			}
+			wantStep := ""
+			switch parameters.UnderlyingSource {
+			case evidence.SourcePrometheus:
+				metricCount++
+				if step != 0 {
+					wantStep = step.String()
+				}
+				if !created[index] {
+					t.Fatalf("different metric step reused an existing record: %s", item.ID)
+				}
+			case evidence.SourceLoki:
+				logCount++
+				if lifecycleID == "" {
+					lifecycleID = item.ID
+				} else if item.ID != lifecycleID || created[index] {
+					t.Fatal("metric step changed lifecycle Evidence identity")
+				}
+			default:
+				t.Fatalf("unexpected underlying source %q", parameters.UnderlyingSource)
+			}
+			expectedSteps[item.ID] = wantStep
+		}
+		if metricCount != 7 || logCount != 1 {
+			t.Fatalf("source counts = %d metrics/%d logs, want 7/1", metricCount, logCount)
+		}
+		replayMetadata := metadata
+		replayMetadata.CollectedAt = metadata.CollectedAt.Add(time.Hour)
+		replayed, inserted, err := repository.PersistRuntimeEvidence(ctx, result, replayMetadata, filter)
+		if err != nil || len(replayed) != len(items) || len(inserted) != len(items) {
+			t.Fatalf("replay step %s: records=%d inserted=%v err=%v", step, len(replayed), inserted, err)
+		}
+		for index, item := range replayed {
+			if inserted[index] || item.ID != items[index].ID || item.CollectedAt == nil || !item.CollectedAt.Equal(metadata.CollectedAt) {
+				t.Fatalf("replay changed original record: %+v", item)
+			}
+		}
+	}
+	timeline, err := repository.GetInvestigationTimeline(ctx, fixture.investigationID,
+		InvestigationTimelineFilter{SourceType: evidence.SourceRuntime}, 100, 0)
+	if err != nil || timeline.Total != 22 || len(timeline.Items) != 22 || len(expectedSteps) != 22 {
+		t.Fatalf("step timeline: total=%d items=%d expected=%d err=%v", timeline.Total, len(timeline.Items), len(expectedSteps), err)
+	}
+	for _, item := range timeline.Items {
+		wantStep, exists := expectedSteps[item.ID]
+		if !exists {
+			t.Fatalf("unexpected timeline record %s", item.ID)
+		}
+		detail, err := repository.GetEvidence(ctx, item.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, parameters := range []json.RawMessage{item.QueryParameters, detail.QueryParameters} {
+			var fields map[string]json.RawMessage
+			if err := json.Unmarshal(parameters, &fields); err != nil {
+				t.Fatal(err)
+			}
+			var gotStep string
+			if raw, exists := fields["step"]; exists {
+				if wantStep == "" {
+					t.Fatalf("legacy or log record gained a step: %s", parameters)
+				}
+				if err := json.Unmarshal(raw, &gotStep); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if gotStep != wantStep {
+				t.Fatalf("stored step = %q, want %q", gotStep, wantStep)
+			}
+		}
 	}
 }
 

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -493,18 +494,24 @@ func TestCollectionWorkerPersistsConfiguredRuntimeEvidenceBeforeCompletingLease(
 	}
 }
 
-func TestCollectionWorkerValidatesMillisecondRuntimeWindow(t *testing.T) {
+func TestCollectionWorkerValidatesRuntimeWindowAndStep(t *testing.T) {
 	for _, test := range []struct {
 		name         string
 		nanoseconds  int
 		alertAge     time.Duration
 		resultOffset time.Duration
+		resultStep   time.Duration
+		wantInvalid  bool
 	}{
 		{name: "fractional bounds", nanoseconds: 123456789, alertAge: 3 * time.Minute},
 		{name: "cross second rounding", nanoseconds: 999500000, alertAge: 3 * time.Minute},
 		{name: "clipped window", nanoseconds: 123456789, alertAge: 4 * time.Hour},
 		{name: "rounded sampling budget", nanoseconds: 123100000, alertAge: 3*time.Minute - 300*time.Microsecond},
-		{name: "mismatched result", nanoseconds: 123456789, alertAge: 3 * time.Minute, resultOffset: time.Millisecond},
+		{name: "mismatched result", nanoseconds: 123456789, alertAge: 3 * time.Minute, resultOffset: time.Millisecond, wantInvalid: true},
+		{name: "matching step", nanoseconds: 123456789, alertAge: 3 * time.Minute, resultStep: 2 * time.Minute},
+		{name: "mismatched step", nanoseconds: 123456789, alertAge: 3 * time.Minute, resultStep: time.Minute, wantInvalid: true},
+		{name: "negative step", nanoseconds: 123456789, alertAge: 3 * time.Minute, resultStep: -time.Second, wantInvalid: true},
+		{name: "fractional step", nanoseconds: 123456789, alertAge: 3 * time.Minute, resultStep: 5500 * time.Millisecond, wantInvalid: true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			invContext, prometheusMapping := validCollectionContextAndMapping()
@@ -519,6 +526,9 @@ func TestCollectionWorkerValidatesMillisecondRuntimeWindow(t *testing.T) {
 				mutateResult: func(result *runtimeconnector.Result) {
 					result.Start = result.Start.UTC().Round(time.Millisecond)
 					result.End = result.End.UTC().Round(time.Millisecond).Add(test.resultOffset)
+					if err := json.Unmarshal([]byte(fmt.Sprintf(`{"step":%d}`, test.resultStep)), result); err != nil {
+						t.Fatal(err)
+					}
 				},
 			}
 			repository := &collectionRepositoryFake{context: invContext, mappings: []store.DataSourceMapping{prometheusMapping, lokiMapping, runtimeMapping}}
@@ -535,7 +545,7 @@ func TestCollectionWorkerValidatesMillisecondRuntimeWindow(t *testing.T) {
 			if len(runtime.calls) != 1 || repository.completeCalls != 1 || repository.completedBeforeSave {
 				t.Fatalf("runtime calls=%d completed=%d completedBeforeSave=%v", len(runtime.calls), repository.completeCalls, repository.completedBeforeSave)
 			}
-			if test.resultOffset != 0 {
+			if test.wantInvalid {
 				if len(repository.persistedRuntime) != 0 || len(repository.persistedGaps) != 3 {
 					t.Fatalf("mismatched result persisted=%d gaps=%d", len(repository.persistedRuntime), len(repository.persistedGaps))
 				}
@@ -562,6 +572,19 @@ func TestCollectionWorkerValidatesMillisecondRuntimeWindow(t *testing.T) {
 				wantStart = wantEnd.Add(-2 * time.Hour)
 			}
 			for _, record := range repository.persistedRuntime {
+				var parameters struct {
+					Step string `json:"step"`
+				}
+				if err := json.Unmarshal(record.QueryParameters, &parameters); err != nil {
+					t.Fatal(err)
+				}
+				wantStep := ""
+				if test.resultStep != 0 && strings.HasPrefix(record.IndependenceGroup, "prometheus:") {
+					wantStep = test.resultStep.String()
+				}
+				if parameters.Step != wantStep {
+					t.Fatalf("persisted step=%q, want %q", parameters.Step, wantStep)
+				}
 				if !record.ObservedStart.Equal(wantStart) || !record.ObservedEnd.Equal(wantEnd) {
 					t.Fatalf("persisted window=%s/%s, want %s/%s", record.ObservedStart, record.ObservedEnd, wantStart, wantEnd)
 				}
