@@ -167,6 +167,7 @@ PR 合并后，维护者必须分别回读 PR 的 `merged` 状态、最终合并
 合并门禁：
 
 - PR 基于最新 `main`，且 `Backend`、`Frontend`、`Compose smoke` 三项严格必需检查全部通过。
+- `Compose smoke` 汇总两个独立 runner 的演示验收结果。干净环境链执行基础冒烟与一轮完整演示，持久卷链在同一 runner 顺序执行初始化与既有卷复跑。汇总 Job 使用 `always()` 并显式要求 Backend、Frontend 和两条验收链全部成功；任何失败、取消或跳过都不得通过。三轮完整断言和真实观测窗口必须保留。
 - 本地验证与远程 CI 分开表述；本地通过不能代替远程结果。
 - 至少一名合适的人类 Reviewer 完成评审，所有 `blocking` 意见关闭。AI Review 只作补充，不能冒充人工 Review。
 - 不因等待或时间压力降低测试、安全或人工评审门禁。

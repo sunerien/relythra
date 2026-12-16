@@ -1,8 +1,16 @@
 #!/usr/bin/env bash
-# Run three end-to-end demos across a clean project and a reused persistent volume.
+# Run full demos across a clean project and a reused persistent volume.
 set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT_DIR"
+
+persistent_only=false
+if [ "$#" -eq 1 ] && [ "$1" = --persistent-only ]; then
+  persistent_only=true
+elif [ "$#" -ne 0 ]; then
+  printf 'Usage: %s [--persistent-only]\n' "$0" >&2
+  exit 2
+fi
 
 secret_dir="$(mktemp -d "${TMPDIR:-/tmp}/relythra-demo-repeat.XXXXXX")"
 chmod 700 "$secret_dir"
@@ -37,20 +45,23 @@ cleanup() {
 }
 trap cleanup EXIT
 
-printf 'Demo smoke run 1/3: independent clean project\n'
-unset RELYTHRA_DEMO_SMOKE_REUSE RELYTHRA_DEMO_SMOKE_PROJECT_NAME RELYTHRA_DEMO_SMOKE_SECRET_DIR RELYTHRA_DEMO_SMOKE_EXPECT_PERSISTED
-if make demo-smoke; then
-  :
-else
-  status=$?
-  printf 'Clean demo smoke failed with exit code %d.\n' "$status" >&2
-  exit "$status"
+unset RELYTHRA_DEMO_SMOKE_EXPECT_PERSISTED
+if [ "$persistent_only" = false ]; then
+  printf 'Demo smoke: independent clean project\n'
+  unset RELYTHRA_DEMO_SMOKE_REUSE RELYTHRA_DEMO_SMOKE_PROJECT_NAME RELYTHRA_DEMO_SMOKE_SECRET_DIR
+  if make demo-smoke; then
+    :
+  else
+    status=$?
+    printf 'Clean demo smoke failed with exit code %d.\n' "$status" >&2
+    exit "$status"
+  fi
 fi
 
 export RELYTHRA_DEMO_SMOKE_REUSE=true
 export RELYTHRA_DEMO_SMOKE_PROJECT_NAME="$project"
 export RELYTHRA_DEMO_SMOKE_SECRET_DIR="$secret_dir"
-printf 'Demo smoke run 2/3: initialize persistent project %s\n' "$project"
+printf 'Demo smoke: initialize persistent project %s\n' "$project"
 if make demo-smoke; then
   :
 else
@@ -60,7 +71,7 @@ else
 fi
 
 export RELYTHRA_DEMO_SMOKE_EXPECT_PERSISTED=true
-printf 'Demo smoke run 3/3: rerun against existing project and volumes\n'
+printf 'Demo smoke: rerun against existing project and volumes\n'
 if make demo-smoke; then
   :
 else
@@ -69,4 +80,8 @@ else
   exit "$status"
 fi
 
-printf 'Three demo smoke runs passed across clean and existing-volume environments.\n'
+if [ "$persistent_only" = true ]; then
+  printf 'Two demo smoke runs passed across persistent-first and existing-volume environments.\n'
+else
+  printf 'Three demo smoke runs passed across clean and existing-volume environments.\n'
+fi
