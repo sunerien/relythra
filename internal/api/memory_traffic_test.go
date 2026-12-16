@@ -21,14 +21,16 @@ func TestDiagnosisMemoryTrafficPreservesNormalizedProofReferences(t *testing.T) 
 		name        string
 		environment string
 		matched     bool
+		runtimeStep time.Duration
 		want        string
 	}{
-		{"matched", "prod", true, diagnosis.ProofStatusSatisfied},
-		{"different environment", "stage", true, diagnosis.ProofStatusMissing},
-		{"unmatched registration", "prod", false, diagnosis.ProofStatusMissing},
+		{"matched", "prod", true, time.Minute, diagnosis.ProofStatusSatisfied},
+		{"legacy runtime without step", "prod", true, 0, diagnosis.ProofStatusMissing},
+		{"different environment", "stage", true, time.Minute, diagnosis.ProofStatusMissing},
+		{"unmatched registration", "prod", false, time.Minute, diagnosis.ProofStatusMissing},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			timeline, registration := memoryDeploymentTimeline(t)
+			timeline, registration := memoryDeploymentTimeline(t, test.runtimeStep)
 			if !test.matched {
 				registration.MappingStatus = "CONFLICT"
 			}

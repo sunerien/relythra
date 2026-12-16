@@ -21,7 +21,7 @@ import (
 )
 
 const (
-	RuleSetVersion               = "v0.10.0"
+	RuleSetVersion               = "v0.11.0"
 	RuleSlowQueryLatency         = "slow-query-latency-correlation.v1"
 	RuleContainerMemoryGrowth    = "container-memory-growth-trend.v1"
 	RuleConfigurationErrorSignal = "configuration-error-log-signal.v1"
@@ -971,9 +971,12 @@ func attachCandidateProof(candidate *Candidate, evidence []Evidence, serviceLate
 		Assessments:     []ProofAssessment{},
 	}
 	proofEvidenceSeen := make(map[string]struct{}, len(candidate.SupportEvidenceIDs))
-	var memoryTrafficIDs []string
+	var memoryDeploymentIDs, memoryTrafficIDs []string
 	if candidate.FaultType == ProofFaultMemoryLeak {
-		memoryTrafficIDs = memoryTrafficProofEvidenceIDs(*candidate, evidenceByID, scope, investigationID)
+		if witness := findMemoryDeploymentWitness(*candidate, evidenceByID, scope, investigationID); witness != nil {
+			memoryDeploymentIDs = witness.evidenceIDs
+			memoryTrafficIDs = memoryTrafficProofEvidenceIDs(witness, evidenceByID, *scope)
+		}
 	}
 	for _, id := range append(append([]string(nil), policy.MinimumObligationIDs...), policy.HighConfidenceObligationIDs...) {
 		var proofIDs []string
@@ -1005,7 +1008,7 @@ func attachCandidateProof(candidate *Candidate, evidence []Evidence, serviceLate
 			sort.Strings(candidate.SupportEvidenceIDs)
 		}
 		if candidate.FaultType == ProofFaultMemoryLeak && id == "growth_started_after_deployment" {
-			proofIDs = memoryDeploymentProofEvidenceIDs(*candidate, evidenceByID, scope, investigationID)
+			proofIDs = memoryDeploymentIDs
 			candidate.SupportEvidenceIDs = appendUnique(candidate.SupportEvidenceIDs, proofIDs...)
 			sort.Strings(candidate.SupportEvidenceIDs)
 		}

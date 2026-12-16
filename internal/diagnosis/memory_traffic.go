@@ -21,24 +21,8 @@ type memoryTrafficParameters struct {
 
 // This checks observed service traffic. Container load distribution and spikes
 // hidden by the fixed template's five-minute rate window remain unknown.
-func memoryTrafficProofEvidenceIDs(candidate Candidate, items map[string]Evidence, scope *ServiceScope, investigationID string) []string {
-	if len(memoryDeploymentProofEvidenceIDs(candidate, items, scope, investigationID)) == 0 {
-		return nil
-	}
-	memory := items[candidate.SupportEvidenceIDs[0]]
-	var metadata queryMetadata
-	if json.Unmarshal(memory.QueryParameters, &metadata) != nil {
-		return nil
-	}
-	observation, ok := memoryDeploymentObservation(memory, metadata, candidate.EntityID, "prometheus.runtime.container.memory.v1")
-	if !ok {
-		return nil
-	}
-	samples, ok := orderedMemoryDeploymentSamples(memory, observation.Measurement.Samples)
-	if !ok {
-		return nil
-	}
-
+func memoryTrafficProofEvidenceIDs(witness *memoryDeploymentWitness, items map[string]Evidence, scope ServiceScope) []string {
+	samples := witness.samples
 	matches := []Evidence{}
 	var parameters memoryTrafficParameters
 	for _, item := range items {

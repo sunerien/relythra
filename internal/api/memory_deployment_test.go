@@ -19,7 +19,7 @@ import (
 	"github.com/Weiki886/relythra/internal/store"
 )
 
-func memoryDeploymentTimeline(t *testing.T) (store.InvestigationTimeline, store.InvestigationContext) {
+func memoryDeploymentTimeline(t *testing.T, step time.Duration) (store.InvestigationTimeline, store.InvestigationContext) {
 	t.Helper()
 	start := time.Date(2026, 12, 15, 1, 0, 0, 0, time.UTC)
 	environment := "prod"
@@ -27,10 +27,10 @@ func memoryDeploymentTimeline(t *testing.T) (store.InvestigationTimeline, store.
 		Project: store.ContextEntity{ID: reportID, Slug: "demo"}, Service: &store.ContextEntity{ID: evidenceID, Slug: "checkout"}, Environment: &environment}
 	samples := []prometheusconnector.Sample{}
 	startSamples := []prometheusconnector.Sample{}
-	for index, minute := range []int{0, 1, 2, 5, 6, 7} {
+	for minute := 0; minute <= 7; minute++ {
 		value := float64(100)
-		if index > 3 {
-			value += float64(index-3) * 20
+		if minute > 5 {
+			value += float64(minute-5) * 20
 		}
 		at := start.Add(time.Duration(minute) * time.Minute)
 		samples = append(samples, prometheusconnector.Sample{Timestamp: at, Value: value})
@@ -41,7 +41,7 @@ func memoryDeploymentTimeline(t *testing.T) (store.InvestigationTimeline, store.
 	}
 	observed := start.Add(7 * time.Minute)
 	runtime := runtimeconnector.Result{Runtime: datasource.RuntimeDockerCompose, HostID: "host-1", Service: "checkout", Environment: environment,
-		MappingVersion: 1, Start: start, End: start.Add(10 * time.Minute), Containers: []runtimeconnector.Container{{
+		MappingVersion: 1, Start: start, End: observed, Step: step, Containers: []runtimeconnector.Container{{
 			ID: "0123456789abcdef", HostID: "host-1", Service: "checkout", MappingStatus: "explicit_mapping", MappingVersion: 1,
 			State: "observed", LastObservedAt: &observed, Memory: measure(samples), StartEvidence: measure(startSamples),
 			CPU: runtimeconnector.Measurement{Empty: true}, OOMEvents: runtimeconnector.Measurement{Empty: true}, PeerContainerIDs: []string{},
@@ -88,7 +88,7 @@ func TestDiagnosisMemoryDeploymentUsesTrustedRegistration(t *testing.T) {
 		{"missing environment", func(c *store.InvestigationContext) { c.Environment = nil }, diagnosis.ProofStatusMissing},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			timeline, registration := memoryDeploymentTimeline(t)
+			timeline, registration := memoryDeploymentTimeline(t, time.Minute)
 			test.edit(&registration)
 			reader := &fakeReader{timeline: timeline, context: registration}
 			response := serve(NewHandler(reader, discardLogger()), http.MethodGet, diagnosisPath)
