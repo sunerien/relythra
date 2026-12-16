@@ -82,6 +82,67 @@ func TestQueryUsesMillisecondObservationBounds(t *testing.T) {
 	}
 }
 
+func TestQueryRetainsEffectiveStep(t *testing.T) {
+	for _, step := range []time.Duration{0, datasource.MinQueryStep, time.Minute, datasource.MaxQueryStep} {
+		t.Run(step.String(), func(t *testing.T) {
+			request := validRequest(nil)
+			request.Start = request.End.Add(-5 * time.Minute)
+			request.Step = step
+			metrics := &fakeMetrics{}
+			collector, err := NewCollector(metrics, &fakeLogs{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			result, err := collector.Query(context.Background(), Target{}, request)
+			if err != nil {
+				t.Fatal(err)
+			}
+			encoded, err := json.Marshal(result)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var metadata struct {
+				Step time.Duration `json:"step"`
+			}
+			if err := json.Unmarshal(encoded, &metadata); err != nil {
+				t.Fatal(err)
+			}
+			want := step
+			if want == 0 {
+				want = 30 * time.Second
+			}
+			if metadata.Step != want {
+				t.Fatalf("effective step = %v, want %v", metadata.Step, want)
+			}
+			if len(metrics.steps) != 7 {
+				t.Fatalf("metric query count = %d, want 7", len(metrics.steps))
+			}
+			for _, queriedStep := range metrics.steps {
+				if queriedStep != want {
+					t.Fatalf("queried step = %v, result step = %v", queriedStep, metadata.Step)
+				}
+			}
+		})
+	}
+}
+
+func TestQueryRejectsInvalidStepBeforeSourceCalls(t *testing.T) {
+	for _, step := range []time.Duration{-time.Second, time.Second, 5500 * time.Millisecond, 5*time.Minute + time.Second} {
+		t.Run(step.String(), func(t *testing.T) {
+			metrics, logs := &fakeMetrics{}, &fakeLogs{}
+			collector, err := NewCollector(metrics, logs)
+			if err != nil {
+				t.Fatal(err)
+			}
+			request := validRequest(func(request *Request) { request.Step = step })
+			_, err = collector.Query(context.Background(), Target{}, request)
+			if !errors.Is(err, ErrInvalidQuery) || metrics.calls != 0 || logs.calls != 0 {
+				t.Fatalf("invalid step reached sources: err=%v metrics=%d logs=%d", err, metrics.calls, logs.calls)
+			}
+		})
+	}
+}
+
 func TestQueryRejectsWindowCollapsedByMillisecondPrecision(t *testing.T) {
 	metrics, logs := &fakeMetrics{}, &fakeLogs{}
 	collector, err := NewCollector(metrics, logs)
@@ -640,6 +701,7 @@ func TestQueryDoesNotTrustMappedLabelsWithoutIdentityContract(t *testing.T) {
 
 type fakeMetrics struct {
 	calls            int
+	steps            []time.Duration
 	series           map[string][]prometheus.Series
 	err              error
 	errorsByTemplate map[string]error
@@ -647,6 +709,7 @@ type fakeMetrics struct {
 
 func (fake *fakeMetrics) Query(_ context.Context, _ prometheus.Target, query datasource.NormalizedQuery) (prometheus.Result, error) {
 	fake.calls++
+	fake.steps = append(fake.steps, query.Step)
 	if err := fake.errorsByTemplate[query.TemplateID]; err != nil {
 		return prometheus.Result{}, err
 	}

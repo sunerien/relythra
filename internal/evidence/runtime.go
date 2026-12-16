@@ -33,6 +33,7 @@ type runtimeQueryParameters struct {
 	TemplateVersion  int                    `json:"template_version"`
 	UnderlyingSource string                 `json:"underlying_source"`
 	TimeBasis        string                 `json:"time_basis"`
+	Step             string                 `json:"step,omitempty"`
 }
 
 type runtimeMeasurementObservation struct {
@@ -85,6 +86,9 @@ func FromRuntimeResult(ctx context.Context, result runtimeconnector.Result, meta
 		strings.TrimSpace(result.Service) == "" || strings.TrimSpace(result.Environment) == "" ||
 		result.MappingVersion < 0 || result.Start.IsZero() || result.End.IsZero() || !result.End.After(result.Start) ||
 		result.End.Sub(result.Start) > runtimeconnector.MaxQueryWindow || result.Duration < 0 {
+		return nil, ErrInvalidInput
+	}
+	if result.Step != 0 && (result.Step < datasource.MinQueryStep || result.Step > datasource.MaxQueryStep || result.Step%time.Second != 0) {
 		return nil, ErrInvalidInput
 	}
 	templates := []string{
@@ -290,8 +294,12 @@ func FromRuntimeResult(ctx context.Context, result runtimeconnector.Result, meta
 		case !hasData:
 			completeness = CompletenessMissing
 		}
-		parameters, err := json.Marshal(runtimeQueryParameters{Runtime: result.Runtime, Service: result.Service, Environment: result.Environment,
-			HostID: result.HostID, MappingVersion: result.MappingVersion, TemplateID: template, TemplateVersion: 1, UnderlyingSource: origin, TimeBasis: basis})
+		query := runtimeQueryParameters{Runtime: result.Runtime, Service: result.Service, Environment: result.Environment,
+			HostID: result.HostID, MappingVersion: result.MappingVersion, TemplateID: template, TemplateVersion: 1, UnderlyingSource: origin, TimeBasis: basis}
+		if origin == SourcePrometheus && result.Step != 0 {
+			query.Step = result.Step.String()
+		}
+		parameters, err := json.Marshal(query)
 		if err != nil {
 			return nil, ErrInvalidInput
 		}

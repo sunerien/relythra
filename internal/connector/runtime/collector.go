@@ -145,13 +145,15 @@ type Result struct {
 	MappingVersion int                    `json:"mapping_version,omitempty"`
 	Start          time.Time              `json:"start"`
 	End            time.Time              `json:"end"`
-	Duration       time.Duration          `json:"duration"`
-	Hosts          []Host                 `json:"hosts"`
-	Containers     []Container            `json:"containers"`
-	Events         []Event                `json:"events"`
-	Gaps           []string               `json:"gaps"`
-	Failures       []CollectionFailure    `json:"collection_failures"`
-	Partial        bool                   `json:"partial"`
+	// Step is the effective Prometheus evaluation interval. Zero means unknown.
+	Step       time.Duration       `json:"step,omitempty"`
+	Duration   time.Duration       `json:"duration"`
+	Hosts      []Host              `json:"hosts"`
+	Containers []Container         `json:"containers"`
+	Events     []Event             `json:"events"`
+	Gaps       []string            `json:"gaps"`
+	Failures   []CollectionFailure `json:"collection_failures"`
+	Partial    bool                `json:"partial"`
 }
 
 type Collector struct {
@@ -194,7 +196,7 @@ func (collector *Collector) Query(ctx context.Context, target Target, request Re
 	result := Result{
 		Runtime: request.Runtime, Service: request.Service, Environment: request.Environment, HostID: request.HostID,
 		MappingVersion: request.MappingVersion,
-		Start:          request.Start, End: request.End,
+		Start:          request.Start, End: request.End, Step: request.Step,
 		Hosts: []Host{}, Containers: []Container{}, Events: []Event{}, Gaps: []string{}, Failures: []CollectionFailure{},
 	}
 

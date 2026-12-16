@@ -88,8 +88,21 @@ func TestFromRuntimeResultAcceptsMixedObservedAndMissingMappedContainers(t *test
 		t.Fatal(err)
 	}
 	meta := RuntimeEvidenceContext{InvestigationID: investigationID, ToolCallID: "55555555-5555-4555-8555-555555555555", CollectedAt: start.Add(6 * time.Minute)}
-	if records, err := FromRuntimeResult(context.Background(), result, meta, filter); err != nil || len(records) != 8 {
+	records, err := FromRuntimeResult(context.Background(), result, meta, filter)
+	if err != nil || len(records) != 8 {
 		t.Fatalf("FromRuntimeResult returned %d records, error %v; mapped peers: %+v", len(records), err, result.Containers)
+	}
+	for index, record := range records {
+		var parameters map[string]any
+		if err := json.Unmarshal(record.QueryParameters, &parameters); err != nil {
+			t.Fatal(err)
+		}
+		if index < 7 && parameters["step"] != "1m0s" {
+			t.Fatalf("collector step lost during normalization: %s", record.QueryParameters)
+		}
+		if index == 7 && parameters["step"] != nil {
+			t.Fatalf("log Evidence carries a metric step: %s", record.QueryParameters)
+		}
 	}
 }
 
@@ -477,6 +490,53 @@ func TestFromRuntimeRawCgroupBudgetPreservesMappedPeersAndOOM(t *testing.T) {
 	}
 	if oomEvidenceRecord(t, replayed).ContentHash != record.ContentHash {
 		t.Fatal("input order changed the budgeted Evidence replay identity")
+	}
+}
+
+func TestFromRuntimePreservesMetricQueryStep(t *testing.T) {
+	for _, step := range []time.Duration{0, 5 * time.Second, 30 * time.Second, 5 * time.Minute} {
+		t.Run(step.String(), func(t *testing.T) {
+			result, meta := runtimeObservation()
+			// Decode the wire field to also exercise older payloads where it is absent.
+			if err := json.Unmarshal([]byte(fmt.Sprintf(`{"step":%d}`, step)), &result); err != nil {
+				t.Fatal(err)
+			}
+			filter, _ := redact.NewFilter()
+			records, err := FromRuntimeResult(context.Background(), result, meta, filter)
+			if err != nil || len(records) != 8 {
+				t.Fatalf("records=%d, error=%v", len(records), err)
+			}
+			for index, record := range records {
+				var parameters map[string]any
+				if err := json.Unmarshal(record.QueryParameters, &parameters); err != nil {
+					t.Fatal(err)
+				}
+				value, present := parameters["step"]
+				if step == 0 || index == 7 {
+					if present {
+						t.Fatalf("unknown or log step was invented: %s", record.QueryParameters)
+					}
+				} else if !present || value != step.String() {
+					t.Fatalf("metric step=%v, want %s", value, step)
+				}
+			}
+		})
+	}
+}
+
+func TestFromRuntimeRejectsInvalidMetricQueryStep(t *testing.T) {
+	for _, step := range []time.Duration{-time.Second, time.Second, 5500 * time.Millisecond, 5*time.Minute + time.Second} {
+		t.Run(step.String(), func(t *testing.T) {
+			result, meta := runtimeObservation()
+			if err := json.Unmarshal([]byte(fmt.Sprintf(`{"step":%d}`, step)), &result); err != nil {
+				t.Fatal(err)
+			}
+			filter, _ := redact.NewFilter()
+			records, err := FromRuntimeResult(context.Background(), result, meta, filter)
+			if !errors.Is(err, ErrInvalidInput) || len(records) != 0 {
+				t.Fatalf("invalid step emitted %d records, error=%v", len(records), err)
+			}
+		})
 	}
 }
 

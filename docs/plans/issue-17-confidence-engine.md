@@ -288,3 +288,24 @@ CI 运行 `49503162179` 的 Runtime 时间线断言失败，产物显示三份 `
 新增 Process 回归先复现四组有效窗口均丢失全部八份 Runtime Evidence，转成三份缺口。实现后小数秒、跨秒进位、两小时裁剪和有效采样预算用例通过，偏移 1ms 的结果仍记录三份 `invalid_response` 缺口。将预算计算临时改回原始窗口后，预算用例因 4 个点不等于有效窗口所需的 5 个点失败，恢复实现后通过。
 
 Go 1.26.5 下 `make fmt-check vet test build case-check demo-artifact-check dev-script-check`、diagnosis/Prometheus/Runtime/evidence/API/Worker 的 race 均通过，调整预算用例后再次运行完整检查和 Worker race，通过。Kiri 临时 PostgreSQL 17 Alpine 无共享挂载，随机回环端口，`go test ./internal/store ./internal/api ./internal/worker ./migrations -count=1` 通过，专用容器已停止并自动删除。`git diff --check` 与 gitleaks 脱敏扫描通过。按 code-review 复核此次三个文件的 delta 和连接器规范化调用，规范与需求两轴未发现新增阻塞项，人工 Review 仍待完成。完整 Compose smoke 以本次修复后的远端最终 HEAD 取证。
+
+## Runtime 查询步长证据贯通切片
+
+本轮从 PR #140 合并后的 `edbad5f` 继续 Issue #17。Proposal 7.5 要求完整的版本、时间、容器状态与宿主机对照。复核后收窄原定 peer 证明范围，仅内存平坦和启动连续不足以满足整个健康对照义务。本 PR 交付采样完整性检查的前提，即实际查询步长的可追溯记录。Issue #17 保持开放，PR 使用 `Refs #17`。
+
+1. 修改 `internal/connector/runtime/collector_test.go`，断言省略 Step 时保留有效默认值 30 秒，显式步长与底层固定查询一致，非法值在查询前拒绝。先复现 Result 丢失步长的失败，再在 `internal/connector/runtime/collector.go` 增加可选 `Step` 并保存校验后的请求值。
+2. 修改 `internal/evidence/runtime_test.go`，验证七类指标 Evidence 的 `query_parameters.step`、日志 Evidence 的时间语义、旧 Result 缺步长兼容、非法步长拒绝、重放与不同查询步长的身份区分。先记录失败，再在 `internal/evidence/runtime.go` 为指标参数保留可选步长字符串。零值代表未知，沿用旧 JSON 与内容摘要。
+3. 修改 `internal/worker/collection_test.go`，先复现非零返回步长与实际请求冲突时仍保存的错误。`internal/worker/collection.go` 对该冲突写入结构化 `invalid_response` 缺口，兼容缺字段的旧 Result，禁止根据采样间距或当前默认值补填历史步长。
+4. 在 `internal/store/runtime_evidence_integration_test.go` 验证数据库中的查询参数、重放幂等与详情读取。更新 README 说明步长来源、旧证据未知和当前证明范围。
+5. 执行新增红绿、相关包 race、`make fmt-check vet test build case-check demo-artifact-check dev-script-check`、`make web-check`，使用 Kiri 专用 PostgreSQL 执行数据库集成。执行 diff、gitleaks 脱敏扫描和 code-review 两轴自查，提交普通 PR，设置 M3、现有类型/风险/范围标签并回读远端。远程 CI 单独取证，遵循用户要求不持续跟进。
+
+风险为 high，沿用 Issue #17 的证据链边界，改动涉及持久化 Evidence JSON 和内容摘要。无 schema、配置、依赖或授权变更。新增字段只用于追溯指标查询，根因规则与置信策略版本沿用现值。回滚为 revert 本次提交，已存新增可选字段可保留。完整 peer/宿主机对照、版本差异、显著反证及四类故障整体验收继续作为后续范围。
+
+### 本切片执行与复查记录
+
+- 采集器、归一化器和 Worker 的新增回归先复现步长丢失、非法步长被接受及冲突步长结果被保存。实现后覆盖默认 30 秒、5 秒与 5 分钟边界、显式步长、负值、非整秒和超限值。真实采集器至归一化器验证七类指标保留有效步长，日志省略该参数。
+- 临时移除 Worker 的步长冲突保护，`TestCollectionWorkerValidatesRuntimeWindowAndStep/mismatched_step` 因错误保存八份 Runtime Evidence 且没有缺口而失败。恢复保护后，相关包完整 race 检查通过。
+- Go 1.26.5 下 `make fmt-check vet test build case-check demo-artifact-check dev-script-check` 通过，包含一条评测案例、94 条 Python 测试和启动脚本验证。`make web-check` 通过，包含 57 条 Vitest、lint、类型检查与生产构建，保留既有 Vite 大分块提示。`go test -race ./internal/connector/runtime ./internal/evidence ./internal/worker -count=1` 通过。
+- Kiri 复用现有 PostgreSQL 17 Alpine 镜像创建专用容器，随机回环端口且无共享挂载。配置 `RELYTHRA_TEST_DATABASE_URL` 执行 `go test ./internal/store ./internal/api ./internal/worker ./migrations -count=1` 通过。新集成用例验证旧零值、30 秒和 1 分钟查询的持久化与重放，得到 21 份不同指标记录和一份共享生命周期记录，时间线和详情保留正确参数及原始采集时间。容器已停止并自动删除，清理后容器查询为空。
+- `git diff --check` 与 `gitleaks dir --redact --no-banner .` 通过。以 `edbad5f` 为基线按 code-review 复查规范与需求两轴，检查可选字段兼容、零值未知、合法范围、冲突拒绝、来源独立组和重放身份，自查未发现阻塞项，人工 Review 仍待完成。
+- 本轮本地未执行完整 Compose smoke。远程 Backend、Frontend、Compose smoke 按最终 PR HEAD 单独报告，遵循用户要求只读取当时状态。该交付为 Issue #17 的前置切片，继续使用 `Refs #17`。
