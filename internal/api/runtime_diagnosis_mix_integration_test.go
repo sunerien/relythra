@@ -31,7 +31,7 @@ func TestDiagnosisFromPersistedMixedRuntimePressureMemoryAndRestartEvidence(t *t
 	end := start.Add(5 * time.Minute)
 	restartAt := start.Add(2*time.Minute + 30*time.Second)
 	oldStart, newStart := start.Add(-time.Hour), start.Add(2*time.Minute)
-	peerStart := start.Add(-30 * time.Minute)
+	peerStart := float64(start.Add(-30 * time.Minute).Unix())
 	const hostID = "host-mixed-runtime-1"
 	const targetCgroup = "/system.slice/docker-checkout-target.scope"
 	const peerCgroup = "/system.slice/docker-checkout-peer.scope"
@@ -48,7 +48,7 @@ func TestDiagnosisFromPersistedMixedRuntimePressureMemoryAndRestartEvidence(t *t
 		}
 		return samples
 	}
-	memorySamples := func(values []float64) []prometheus.Sample {
+	fullSamples := func(values []float64) []prometheus.Sample {
 		points := makeSamples(values)
 		return append([]prometheus.Sample{{Timestamp: start, Value: values[0]}}, points...)
 	}
@@ -61,7 +61,7 @@ func TestDiagnosisFromPersistedMixedRuntimePressureMemoryAndRestartEvidence(t *t
 				result.Series = []prometheus.Series{{Labels: map[string]string{"host_id": hostID, "instance": "node:9100"}, Samples: makeSamples([]float64{0.4, 0.7, 0.95})}}
 			case "prometheus.runtime.host.memory_available.v1":
 				result.Empty = false
-				result.Series = []prometheus.Series{{Labels: map[string]string{"host_id": hostID, "instance": "node:9100"}, Samples: memorySamples([]float64{1024, 900, 700, 700, 700})}}
+				result.Series = []prometheus.Series{{Labels: map[string]string{"host_id": hostID, "instance": "node:9100"}, Samples: fullSamples([]float64{1024, 900, 700, 700, 700})}}
 			case "prometheus.runtime.host.load.v1":
 				result.Empty = false
 				result.Series = []prometheus.Series{{Labels: map[string]string{"host_id": hostID, "instance": "node:9100"}, Samples: makeSamples([]float64{1, 2, 4})}}
@@ -74,14 +74,14 @@ func TestDiagnosisFromPersistedMixedRuntimePressureMemoryAndRestartEvidence(t *t
 			case "prometheus.runtime.container.memory.v1":
 				result.Empty = false
 				result.Series = []prometheus.Series{
-					{Labels: map[string]string{"id": targetCgroup, "host_id": hostID}, Samples: memorySamples([]float64{100, 120, 140, 140, 140})},
-					{Labels: map[string]string{"id": peerCgroup, "host_id": hostID}, Samples: memorySamples([]float64{200, 200, 200, 200, 200})},
+					{Labels: map[string]string{"id": targetCgroup, "host_id": hostID}, Samples: fullSamples([]float64{100, 120, 140, 140, 140})},
+					{Labels: map[string]string{"id": peerCgroup, "host_id": hostID}, Samples: fullSamples([]float64{200, 200, 200, 200, 200})},
 				}
 			case "prometheus.runtime.container.oom_events.v1":
 				result.Empty = false
 				result.Series = []prometheus.Series{
 					{Labels: map[string]string{"id": targetCgroup, "host_id": hostID}, Samples: makeSamples([]float64{0, 0, 0})},
-					{Labels: map[string]string{"id": peerCgroup, "host_id": hostID}, Samples: makeSamples([]float64{0, 0, 0})},
+					{Labels: map[string]string{"id": peerCgroup, "host_id": hostID}, Samples: fullSamples([]float64{0, 0, 0, 0, 0.75})},
 				}
 			case "prometheus.runtime.container.start_time.v1":
 				result.Empty = false
@@ -90,10 +90,7 @@ func TestDiagnosisFromPersistedMixedRuntimePressureMemoryAndRestartEvidence(t *t
 						{Timestamp: start.Add(time.Minute), Value: float64(oldStart.Unix())},
 						{Timestamp: end, Value: float64(newStart.Unix())},
 					}},
-					{Labels: map[string]string{"id": peerCgroup, "host_id": hostID}, Samples: []prometheus.Sample{
-						{Timestamp: start.Add(time.Minute), Value: float64(peerStart.Unix())},
-						{Timestamp: end, Value: float64(peerStart.Unix())},
-					}},
+					{Labels: map[string]string{"id": peerCgroup, "host_id": hostID}, Samples: fullSamples([]float64{peerStart, peerStart, peerStart, peerStart, peerStart})},
 				}
 			}
 			return result
@@ -210,6 +207,16 @@ func TestDiagnosisFromPersistedMixedRuntimePressureMemoryAndRestartEvidence(t *t
 		t.Fatalf("container memory candidate overstated or lost evidence: %+v", envelope.Data.Candidates)
 	}
 	peerSnapshot := memoryCandidate.PeerComparison.Snapshots[0]
+	if len(peerSnapshot.PeerRuntime) != 1 {
+		t.Fatalf("expected one observed peer: %+v", peerSnapshot)
+	}
+	peer := peerSnapshot.PeerRuntime[0]
+	if peer.ContainerID != peerContainerID || peer.StartTimeChanged == nil || *peer.StartTimeChanged ||
+		peer.PositiveOOMWindow == nil || !*peer.PositiveOOMWindow ||
+		peer.StartTimeEvidenceID != evidenceIDsByTemplate["prometheus.runtime.container.start_time.v1"] ||
+		peer.OOMEvidenceID != evidenceIDsByTemplate["prometheus.runtime.container.oom_events.v1"] {
+		t.Fatalf("lost peer runtime context: %+v", peer)
+	}
 	hostComparison := peerSnapshot.HostMemoryComparison
 	if hostComparison == nil || hostComparison.HostID != hostID ||
 		hostComparison.EvidenceID != evidenceIDsByTemplate["prometheus.runtime.host.memory_available.v1"] ||

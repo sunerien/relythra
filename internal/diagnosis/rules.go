@@ -21,7 +21,7 @@ import (
 )
 
 const (
-	RuleSetVersion               = "v0.17.0"
+	RuleSetVersion               = "v0.18.0"
 	RuleSlowQueryLatency         = "slow-query-latency-correlation.v1"
 	RuleContainerMemoryGrowth    = "container-memory-growth-trend.v1"
 	RuleConfigurationErrorSignal = "configuration-error-log-signal.v1"
@@ -133,6 +133,7 @@ type PeerMemorySnapshot struct {
 	NoIncreasingTrendContainerIDs []string                 `json:"no_increasing_trend_container_ids"`
 	UnavailableContainerIDs       []string                 `json:"unavailable_container_ids"`
 	ConcurrentGrowth              []ConcurrentMemoryGrowth `json:"concurrent_growth"`
+	PeerRuntime                   []PeerRuntime            `json:"peer_runtime"`
 	HostMemoryComparison          *HostMemoryComparison    `json:"host_memory_comparison,omitempty"`
 }
 
@@ -384,7 +385,7 @@ func Analyze(ctx context.Context, input AnalysisInput) (AnalysisResult, error) {
 	seenIDs := make(map[string]struct{}, len(input.Evidence))
 	var latencyEvidence, serviceLatencyEvidence, memoryEvidence, slowQueryEvidence, configurationErrorEvidence []matchedEvidence
 	runtimeMemoryEvidence := make([]matchedEvidence, 0)
-	hostMemoryEvidence := make(map[queryMetadata][]Evidence)
+	comparisonMetrics := make(map[queryMetadata][]Evidence)
 	latencySourcePresent, memorySourcePresent, memoryUsableSourcePresent, slowQuerySourcePresent, configurationErrorSourcePresent, configurationErrorUsableSourcePresent := false, false, false, false, false, false
 	hostSourcePresent := map[string]bool{}
 	hostUsableSourcePresent := map[string]bool{}
@@ -432,7 +433,15 @@ func Analyze(ctx context.Context, input AnalysisInput) (AnalysisResult, error) {
 				runtimeMemoryEvidence = append(runtimeMemoryEvidence, matchedEvidence{evidence: item, complete: item.Completeness == "COMPLETE"})
 				continue
 			}
+			// Count matching snapshots before filtering by quality. A later
+			// correction cannot be distinguished from the original record.
 			switch metadata.TemplateID {
+			case containerOOMTemplateID, containerStartTimeTemplateID, hostMemoryTemplateID:
+				comparisonMetrics[metadata] = append(comparisonMetrics[metadata], item)
+			}
+			switch metadata.TemplateID {
+			case containerOOMTemplateID:
+				continue
 			case containerStartTimeTemplateID:
 				if item.Completeness == "MISSING" || item.Completeness == "EXPIRED" {
 					continue
@@ -464,9 +473,6 @@ func Analyze(ctx context.Context, input AnalysisInput) (AnalysisResult, error) {
 			default:
 				templateID := metadata.TemplateID
 				hostSourcePresent[templateID] = true
-				if templateID == hostMemoryTemplateID {
-					hostMemoryEvidence[metadata] = append(hostMemoryEvidence[metadata], item)
-				}
 				if item.Completeness == "MISSING" || item.Completeness == "EXPIRED" {
 					continue
 				}
@@ -755,7 +761,8 @@ func Analyze(ctx context.Context, input AnalysisInput) (AnalysisResult, error) {
 		if err != nil {
 			return AnalysisResult{}, err
 		}
-		hostMemory := alignedHostMemory(memory.evidence, metadata, hostMemoryEvidence)
+		hostMemory := alignedHostMemory(memory.evidence, metadata, comparisonMetrics)
+		peerRuntime := peerRuntimeByContainer(memory.evidence, metadata, comparisonMetrics)
 		byContainer := make(map[string]runtimeMemoryObservation, len(observations))
 		for _, observation := range observations {
 			byContainer[observation.Observation.EntityID] = observation
@@ -788,6 +795,12 @@ func Analyze(ctx context.Context, input AnalysisInput) (AnalysisResult, error) {
 				}
 			}
 			sort.Strings(comparison.ObservedContainerIDs)
+			comparison.PeerRuntime = make([]PeerRuntime, 0, len(comparison.ObservedContainerIDs))
+			for _, id := range comparison.ObservedContainerIDs {
+				check := peerRuntime[id]
+				check.ContainerID = id
+				comparison.PeerRuntime = append(comparison.PeerRuntime, check)
+			}
 			sort.Strings(comparison.IncreasingContainerIDs)
 			sort.Strings(comparison.NoIncreasingTrendContainerIDs)
 			sort.Strings(comparison.UnavailableContainerIDs)
@@ -1694,25 +1707,20 @@ func registeredTemplate(item Evidence) (queryMetadata, bool, error) {
 	if item.SourceType == "PROMETHEUS" &&
 		(metadata.TemplateID == latencyTemplateID || metadata.TemplateID == serviceLatencyTemplateID || metadata.TemplateID == containerMemoryTemplateID) ||
 		item.SourceType == "LOKI" && (metadata.TemplateID == slowQueryTemplateID || metadata.TemplateID == configurationErrorTemplateID) ||
-		item.SourceType == "RUNTIME" && (metadata.TemplateID == hostCPUtemplateID || metadata.TemplateID == hostMemoryTemplateID || metadata.TemplateID == hostLoadTemplateID || metadata.TemplateID == containerStartTimeTemplateID || metadata.TemplateID == containerRestartTemplateID || metadata.TemplateID == "prometheus.runtime.container.memory.v1") {
+		item.SourceType == "RUNTIME" && (metadata.TemplateID == hostCPUtemplateID || metadata.TemplateID == hostMemoryTemplateID || metadata.TemplateID == hostLoadTemplateID || metadata.TemplateID == containerOOMTemplateID || metadata.TemplateID == containerStartTimeTemplateID || metadata.TemplateID == containerRestartTemplateID || metadata.TemplateID == "prometheus.runtime.container.memory.v1") {
 		return metadata, true, nil
 	}
 	return metadata, false, nil
 }
 
-func findRuntimeContainerMemoryTrends(item Evidence, metadata queryMetadata) ([]runtimeMemoryObservation, error) {
-	var summary runtimeSummary
-	if err := json.Unmarshal(item.ValueSummary, &summary); err != nil {
-		return nil, fmt.Errorf("%w: decode runtime container memory Evidence", ErrInvalidInput)
-	}
+func mappedContainerMeasurements(summary runtimeSummary, metadata queryMetadata) []runtimeMeasurementObservation {
 	// Count before quality filtering so a stale duplicate cannot silently
 	// select the other record as the authoritative observation.
 	counts := make(map[string]int, len(summary.Measurements))
 	for _, observation := range summary.Measurements {
 		counts[observation.EntityID]++
 	}
-	step := runtimeMetricStep(item)
-	observations := make([]runtimeMemoryObservation, 0)
+	observations := make([]runtimeMeasurementObservation, 0, len(summary.Measurements))
 	for _, observation := range summary.Measurements {
 		if counts[observation.EntityID] != 1 || observation.EntityType != "CONTAINER" || observation.HostID != metadata.HostID ||
 			observation.MappingStatus != "explicit_mapping" || observation.MappingVersion != metadata.MappingVersion ||
@@ -1724,6 +1732,19 @@ func findRuntimeContainerMemoryTrends(item Evidence, metadata queryMetadata) ([]
 		if !usable {
 			continue
 		}
+		observations = append(observations, observation)
+	}
+	return observations
+}
+
+func findRuntimeContainerMemoryTrends(item Evidence, metadata queryMetadata) ([]runtimeMemoryObservation, error) {
+	var summary runtimeSummary
+	if err := json.Unmarshal(item.ValueSummary, &summary); err != nil {
+		return nil, fmt.Errorf("%w: decode runtime container memory Evidence", ErrInvalidInput)
+	}
+	step := runtimeMetricStep(item)
+	observations := make([]runtimeMemoryObservation, 0)
+	for _, observation := range mappedContainerMeasurements(summary, metadata) {
 		trend, complete, err := analyzeMemorySamples(observation.Measurement.Samples, item, step)
 		if err != nil {
 			return nil, err

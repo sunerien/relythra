@@ -119,7 +119,7 @@ func TestAnalyzeRuntimeMemoryPeerCoverage(t *testing.T) {
 				unavailable = append(unavailable, tc.extraUnavailable)
 			}
 			snapshot := candidate.PeerComparison.Snapshots[0]
-			if !slices.Equal(snapshot.ObservedContainerIDs, observed) || !slices.Equal(snapshot.NoIncreasingTrendContainerIDs, observed) ||
+			if len(snapshot.PeerRuntime) != len(observed) || !slices.Equal(snapshot.ObservedContainerIDs, observed) || !slices.Equal(snapshot.NoIncreasingTrendContainerIDs, observed) ||
 				len(snapshot.IncreasingContainerIDs) != 0 || !slices.Equal(snapshot.UnavailableContainerIDs, unavailable) ||
 				slices.Contains(candidate.MissingRequirements, "healthy_peer_evidence_unavailable") != (len(unavailable) > 0) {
 				t.Errorf("snapshot = %+v, gaps = %v", snapshot, candidate.MissingRequirements)
@@ -224,6 +224,10 @@ func TestAnalyzeRuntimeMemoryConcurrentGrowthOrdersPeers(t *testing.T) {
 	}
 	for _, candidate := range result.Candidates {
 		if candidate.EntityID == "0123456789abcdef" {
+			peers := candidate.PeerComparison.Snapshots[0].PeerRuntime
+			if len(peers) != 2 || peers[0].ContainerID != first || peers[1].ContainerID != last {
+				t.Fatalf("unexpected peer runtime order: %+v", peers)
+			}
 			growth := candidate.PeerComparison.Snapshots[0].ConcurrentGrowth
 			if len(growth) != 2 || growth[0].ContainerID != first || growth[1].ContainerID != last {
 				t.Fatalf("unexpected peer order: %+v", growth)
