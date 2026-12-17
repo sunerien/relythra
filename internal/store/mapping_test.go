@@ -26,6 +26,7 @@ func TestCreateDataSourceMappingAllowsDraftWithMissingRuntimeLabels(t *testing.T
 			Endpoint: "http://cadvisor:8080",
 			ContainerMappings: []datasource.RuntimeContainerMapping{{
 				HostID: "demo-host", CgroupID: "docker/cgroup-a",
+				ReadinessBinding: &datasource.ReadinessBinding{Container: "checkout-1", Release: "v1"},
 			}},
 		},
 		TemplateIDs: []string{"runtime.containers.v1"},
@@ -33,6 +34,10 @@ func TestCreateDataSourceMappingAllowsDraftWithMissingRuntimeLabels(t *testing.T
 	})
 	if err != nil {
 		t.Fatalf("create draft: %v", err)
+	}
+	mapping, err = repository.GetDataSourceMapping(ctx, mapping.ID)
+	if err != nil {
+		t.Fatal(err)
 	}
 	if mapping.Version != 1 {
 		t.Fatalf("version = %d, want 1", mapping.Version)
@@ -46,6 +51,9 @@ func TestCreateDataSourceMappingAllowsDraftWithMissingRuntimeLabels(t *testing.T
 	if len(mapping.PublicSettings.ContainerMappings) != 1 || mapping.PublicSettings.ContainerMappings[0].HostID != "demo-host" || mapping.PublicSettings.ContainerMappings[0].CgroupID != "docker/cgroup-a" {
 		t.Fatalf("runtime container mappings were not persisted: %+v", mapping.PublicSettings.ContainerMappings)
 	}
+	if binding := mapping.PublicSettings.ContainerMappings[0].ReadinessBinding; binding == nil || binding.Container != "checkout-1" || binding.Release != "v1" {
+		t.Fatalf("lost readiness binding: %+v", binding)
+	}
 	updated, _, err := repository.UpdateDataSourceMapping(ctx, UpdateDataSourceMappingInput{
 		ID: mapping.ID, ExpectedVersion: mapping.Version, ProjectID: fixture.projectID, ServiceID: fixture.serviceID,
 		Environment: "prod", SourceType: datasource.SourceRuntime, RuntimeType: datasource.RuntimeDockerCompose,
@@ -58,7 +66,8 @@ func TestCreateDataSourceMappingAllowsDraftWithMissingRuntimeLabels(t *testing.T
 	if err != nil {
 		t.Fatalf("update runtime mapping: %v", err)
 	}
-	if updated.Version != 2 || len(updated.PublicSettings.ContainerMappings) != 1 || updated.PublicSettings.ContainerMappings[0].CgroupID != "docker/cgroup-b" {
+	if updated.Version != 2 || len(updated.PublicSettings.ContainerMappings) != 1 || updated.PublicSettings.ContainerMappings[0].CgroupID != "docker/cgroup-b" ||
+		updated.PublicSettings.ContainerMappings[0].ReadinessBinding != nil {
 		t.Fatalf("updated versioned mapping = %+v", updated)
 	}
 }

@@ -59,16 +59,28 @@ type PublicSettings struct {
 // RuntimeContainerMapping explicitly assigns one observed cgroup identity to
 // the service/environment scope of its versioned runtime data source mapping.
 type RuntimeContainerMapping struct {
-	HostID   string `json:"host_id"`
-	CgroupID string `json:"cgroup_id"`
+	HostID           string            `json:"host_id"`
+	CgroupID         string            `json:"cgroup_id"`
+	ReadinessBinding *ReadinessBinding `json:"readiness_binding,omitempty"`
+}
+
+// ReadinessBinding names the expected public application labels, not an
+// observed probe result or a verified deployment.
+type ReadinessBinding struct {
+	Container string `json:"container"`
+	Release   string `json:"release"`
+}
+
+func (b ReadinessBinding) Valid() bool {
+	return runtimeIdentityPattern.MatchString(b.Container) && runtimeIdentityPattern.MatchString(b.Release)
 }
 
 var (
 	repositoryPattern = regexp.MustCompile(
 		`^[A-Za-z0-9](?:[A-Za-z0-9_.-]{0,99})/[A-Za-z0-9](?:[A-Za-z0-9_.-]{0,99})$`,
 	)
-	runtimeMappingHostPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$`)
-	composeLabels             = []string{"project", "service", "env", "host_id", "container_id"}
+	runtimeIdentityPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$`)
+	composeLabels          = []string{"project", "service", "env", "host_id", "container_id"}
 )
 
 func ValidateMapping(
@@ -137,9 +149,10 @@ func ValidateRuntimeContainerMappings(mappings []RuntimeContainerMapping) []Vali
 	}
 	issues := make([]ValidationIssue, 0)
 	seen := make(map[string]struct{}, len(mappings))
+	bound := make(map[[2]string]struct{})
 	for index, mapping := range mappings {
 		prefix := "public_settings.container_mappings[" + strconv.Itoa(index) + "]"
-		if !runtimeMappingHostPattern.MatchString(mapping.HostID) {
+		if !runtimeIdentityPattern.MatchString(mapping.HostID) {
 			issues = append(issues, issue(prefix+".host_id", "invalid_identity", "host ID must use the supported identity format"))
 		}
 		if mapping.CgroupID == "" || len(mapping.CgroupID) > 4096 || strings.TrimSpace(mapping.CgroupID) != mapping.CgroupID || mapping.CgroupID == "/" || strings.ContainsAny(mapping.CgroupID, "\r\n\x00") {
@@ -150,6 +163,17 @@ func ValidateRuntimeContainerMappings(mappings []RuntimeContainerMapping) []Vali
 			issues = append(issues, issue(prefix, "duplicate_identity", "host and cgroup identity must be unique"))
 		}
 		seen[key] = struct{}{}
+		if binding := mapping.ReadinessBinding; binding != nil {
+			field := prefix + ".readiness_binding"
+			// A release change cannot disambiguate two cgroups for one instance.
+			identity := [2]string{mapping.HostID, binding.Container}
+			if !binding.Valid() {
+				issues = append(issues, issue(field, "invalid_identity", "container and release must use the supported identity format"))
+			} else if _, exists := bound[identity]; exists {
+				issues = append(issues, issue(field, "duplicate_identity", "readiness container must be unique on its host"))
+			}
+			bound[identity] = struct{}{}
+		}
 	}
 	return issues
 }

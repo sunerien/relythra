@@ -37,6 +37,7 @@ type runtimeQueryParameters struct {
 }
 
 type runtimeMeasurementObservation struct {
+	ReadinessBinding *datasource.ReadinessBinding `json:"readiness_binding,omitempty"`
 	EntityType       string                       `json:"entity_type"`
 	EntityID         string                       `json:"entity_id"`
 	HostID           string                       `json:"host_id"`
@@ -164,6 +165,9 @@ func FromRuntimeResult(ctx context.Context, result runtimeconnector.Result, meta
 				InstanceID: container.InstanceID, Service: container.Service, MappingStatus: container.MappingStatus,
 				MappingVersion: container.MappingVersion, LastObservedAt: utcTimePointer(container.LastObservedAt),
 				State: container.State, Stale: &stale, ClockSkew: container.ClockSkew, Measurement: measurement}
+			if i == 1 {
+				observation.ReadinessBinding = container.ReadinessBinding
+			}
 			if i == 3 && container.StartTime != nil {
 				started := container.StartTime.UTC()
 				observation.StartTime = &started
@@ -176,7 +180,18 @@ func FromRuntimeResult(ctx context.Context, result runtimeconnector.Result, meta
 		mappedIDs = append(mappedIDs, containerID)
 	}
 	sort.Strings(mappedIDs)
+	bound := make(map[string]struct{})
 	for _, container := range result.Containers {
+		if binding := container.ReadinessBinding; binding != nil {
+			// Each result covers one host. A binding must be one-to-one in
+			// both directions, including when there are no other mapped peers.
+			_, duplicate := bound[binding.Container]
+			if duplicate || containerIDs[container.ID] != 1 || !binding.Valid() ||
+				container.MappingStatus != "explicit_mapping" || len(container.Memory.Samples) == 0 {
+				return nil, ErrInvalidInput
+			}
+			bound[binding.Container] = struct{}{}
+		}
 		expected := make([]string, 0, len(mappedIDs))
 		if container.MappingStatus == "explicit_mapping" {
 			for _, peerID := range mappedIDs {

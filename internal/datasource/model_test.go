@@ -1,6 +1,7 @@
 package datasource
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/Weiki886/relythra/internal/security/secrets"
@@ -137,4 +138,33 @@ func hasIssue(issues []ValidationIssue, field, code string) bool {
 		}
 	}
 	return false
+}
+
+func TestRuntimeReadinessBinding(t *testing.T) {
+	for _, tc := range []struct{ name, host, container, release, code string }{
+		{"different host", "host-b", "checkout-1", "v1", ""},
+		{"distinct container", "host-a", "checkout-2", "v1", ""},
+		{"duplicate", "host-a", "checkout-1", "v1", "duplicate_identity"},
+		{"ambiguous release", "host-a", "checkout-1", "v2", "duplicate_identity"},
+		{"no container", "host-a", "", "v1", "invalid_identity"},
+		{"no release", "host-a", "checkout-2", "", "invalid_identity"},
+		{"whitespace", "host-a", "checkout-2 ", "v1", "invalid_identity"},
+		{"path", "host-a", "/docker/check", "v1", "invalid_identity"},
+		{"long release", "host-a", "checkout-2", strings.Repeat("a", 129), "invalid_identity"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			mappings := []RuntimeContainerMapping{
+				{HostID: "host-a", CgroupID: "a", ReadinessBinding: &ReadinessBinding{Container: "checkout-1", Release: "v1"}},
+				{HostID: tc.host, CgroupID: "b", ReadinessBinding: &ReadinessBinding{Container: tc.container, Release: tc.release}},
+			}
+			issues := ValidateRuntimeContainerMappings(mappings)
+			if tc.code == "" {
+				if len(issues) != 0 {
+					t.Fatalf("unexpected issues: %+v", issues)
+				}
+			} else if !hasIssue(issues, "public_settings.container_mappings[1].readiness_binding", tc.code) {
+				t.Fatalf("want %s, got %+v", tc.code, issues)
+			}
+		})
+	}
 }

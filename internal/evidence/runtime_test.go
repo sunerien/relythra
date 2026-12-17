@@ -71,9 +71,17 @@ func TestFromRuntimeResultAcceptsMixedObservedAndMissingMappedContainers(t *test
 	if err != nil {
 		t.Fatal(err)
 	}
+	var mappings []datasource.RuntimeContainerMapping
+	if err := json.Unmarshal([]byte(`[
+        {"host_id":"host-1","cgroup_id":"cgroup-observed","readiness_binding":{"container":"checkout-1","release":"v1"}},
+        {"host_id":"host-1","cgroup_id":"cgroup-missing","readiness_binding":{"container":"checkout-2","release":"v1"}},
+        {"host_id":"host-2","cgroup_id":"cgroup-observed","readiness_binding":{"container":"checkout-3","release":"v2"}}
+    ]`), &mappings); err != nil {
+		t.Fatal(err)
+	}
 	request := runtimeconnector.Request{
 		Runtime: datasource.RuntimeDockerCompose, Service: "checkout", Environment: "demo", HostID: "host-1", MappingVersion: 3,
-		ContainerMappings: []datasource.RuntimeContainerMapping{{HostID: "host-1", CgroupID: "cgroup-observed"}, {HostID: "host-1", CgroupID: "cgroup-missing"}},
+		ContainerMappings: mappings,
 		Start:             start, End: start.Add(5 * time.Minute), Step: time.Minute,
 	}
 	result, err := collector.Query(context.Background(), runtimeconnector.Target{}, request)
@@ -83,6 +91,8 @@ func TestFromRuntimeResultAcceptsMixedObservedAndMissingMappedContainers(t *test
 	if len(result.Containers) != 2 {
 		t.Fatalf("containers=%+v, want observed and mapped-missing identities", result.Containers)
 	}
+	// A mapping edit must not mutate a result waiting for persistence.
+	mappings[0].ReadinessBinding.Release = "v2"
 	filter, err := redact.NewFilter()
 	if err != nil {
 		t.Fatal(err)
@@ -96,6 +106,27 @@ func TestFromRuntimeResultAcceptsMixedObservedAndMissingMappedContainers(t *test
 		var parameters map[string]any
 		if err := json.Unmarshal(record.QueryParameters, &parameters); err != nil {
 			t.Fatal(err)
+		}
+		if parameters["template_id"] == "prometheus.runtime.container.memory.v1" {
+			var summary runtimeValueSummary
+			if err := json.Unmarshal(record.ValueSummary, &summary); err != nil {
+				t.Fatal(err)
+			}
+			if len(summary.Measurements) != 2 {
+				t.Fatalf("missing peer measurement: %s", record.ValueSummary)
+			}
+			want := datasource.ReadinessBinding{Container: "checkout-1", Release: "v1"}
+			for _, obs := range summary.Measurements {
+				if obs.Measurement.Empty {
+					if obs.ReadinessBinding != nil {
+						t.Fatal("bound missing telemetry")
+					}
+				} else if obs.ReadinessBinding == nil || *obs.ReadinessBinding != want {
+					t.Fatalf("lost observed binding for this host: %s", record.ValueSummary)
+				}
+			}
+		} else if strings.Contains(string(record.ValueSummary), `"readiness_binding"`) {
+			t.Fatalf("binding leaked to unrelated template: %s", record.QueryParameters)
 		}
 		if index < 7 && parameters["step"] != "1m0s" {
 			t.Fatalf("collector step lost during normalization: %s", record.QueryParameters)
@@ -1344,5 +1375,40 @@ func TestFromRuntimeLifecycleReplayAndAtomicFailure(t *testing.T) {
 	result.Events[0].SourceReference = "https://another-loki.example.test"
 	if records, err := FromRuntimeResult(nil, result, meta, filter); !errors.Is(err, ErrInvalidInput) || records != nil {
 		t.Fatalf("late-bucket error exposed metric prefix: records=%v err=%v", records, err)
+	}
+}
+
+func TestFromRuntimeRejectsInvalidReadinessBinding(t *testing.T) {
+	filter, _ := redact.NewFilter()
+	for _, tc := range []struct {
+		name   string
+		mutate func(*runtimeconnector.Result)
+	}{
+		{"raw cgroup", func(r *runtimeconnector.Result) {
+			r.Containers = r.Containers[:1]
+			c := &r.Containers[0]
+			c.MappingStatus, c.MappingVersion, c.Service, c.PeerContainerIDs = "raw_cgroup_only", 0, "", nil
+		}},
+		{"no memory observation", func(r *runtimeconnector.Result) { r.Containers[0].Memory = runtimeconnector.Measurement{Empty: true} }},
+		{"missing release", func(r *runtimeconnector.Result) { r.Containers[0].ReadinessBinding.Release = "" }},
+		{"duplicate cgroup", func(r *runtimeconnector.Result) {
+			first := r.Containers[0]
+			first.PeerContainerIDs = nil
+			second := first
+			second.ReadinessBinding = &datasource.ReadinessBinding{Container: "checkout-2", Release: "v1"}
+			r.Containers = []runtimeconnector.Container{first, second}
+		}},
+		{"duplicate instance", func(r *runtimeconnector.Result) {
+			r.Containers[1].ReadinessBinding = &datasource.ReadinessBinding{Container: "checkout-1", Release: "v2"}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			result, meta := mappedRuntimePeerObservation()
+			result.Containers[0].ReadinessBinding = &datasource.ReadinessBinding{Container: "checkout-1", Release: "v1"}
+			tc.mutate(&result)
+			if records, err := FromRuntimeResult(context.Background(), result, meta, filter); !errors.Is(err, ErrInvalidInput) || len(records) != 0 {
+				t.Fatalf("got %d records, error %v", len(records), err)
+			}
+		})
 	}
 }
