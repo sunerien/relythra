@@ -14,21 +14,21 @@ const readinessTemplateID = "prometheus.service.readiness.v1"
 
 // Readiness describes only the sampled dependency probes. Never infer a
 // container from a scrape label or count this as a separate health witness.
-func attachPeerReadiness(checks map[string]PeerRuntime, memory Evidence, metadata queryMetadata, summary runtimeSummary, scope *ServiceScope, items []Evidence) {
+func attachPeerReadiness(checks map[string]PeerRuntime, memory Evidence, metadata queryMetadata, summary runtimeSummary, scope *ServiceScope, items []Evidence) map[string]string {
 	if len(items) == 0 || scope == nil || scope.InvestigationID != memory.InvestigationID ||
 		!domain.IsID(scope.ProjectID) || !domain.IsID(scope.ServiceID) || scope.ProjectSlug == "" ||
 		scope.ServiceSlug != metadata.Service || scope.Environment == "" || scope.Environment != metadata.Environment ||
 		slices.Contains(summary.Gaps, "runtime_entities_truncated") || slices.Contains(summary.Gaps, "runtime_duplicate_series") {
-		return
+		return nil
 	}
 	item, ok := alignedReadiness(memory, scope, items)
 	if !ok {
-		return
+		return nil
 	}
 
 	bindings := uniqueReadinessBindings(summary)
 	if len(bindings) == 0 {
-		return
+		return nil
 	}
 	var probes struct {
 		Series   []readinessSeries `json:"series"`
@@ -38,7 +38,7 @@ func attachPeerReadiness(checks map[string]PeerRuntime, memory Evidence, metadat
 	_, points, err := runtimeconnector.BoundedQueryLimits(memory.ObservedEnd.Sub(memory.ObservedStart), step)
 	if err != nil || json.Unmarshal(item.ValueSummary, &probes) != nil || len(probes.Warnings) > 0 ||
 		len(probes.Series) > datasource.MaxQueryMaxSeries || points*len(probes.Series) > datasource.MaxQueryTotalPoints {
-		return
+		return nil
 	}
 	byName := make(map[string]*readinessSeries)
 	for i := range probes.Series {
@@ -55,6 +55,9 @@ func attachPeerReadiness(checks map[string]PeerRuntime, memory Evidence, metadat
 		}
 		byName[name] = series
 	}
+	// Keep only releases corroborated by a complete probe series. Raw labels
+	// stay local to this snapshot and are never returned by the diagnosis API.
+	releases := make(map[string]string)
 	for id, binding := range bindings {
 		series := byName[binding.Container]
 		if series == nil || len(series.Labels) != 7 || series.Labels["release"] != binding.Release {
@@ -65,8 +68,10 @@ func attachPeerReadiness(checks map[string]PeerRuntime, memory Evidence, metadat
 			check.ReadyAtAllSamples = all
 			check.ReadinessEvidenceID = item.ID
 			checks[id] = check
+			releases[id] = binding.Release
 		}
 	}
+	return releases
 }
 
 // Include stale bindings when checking ambiguity. The caller only emits
