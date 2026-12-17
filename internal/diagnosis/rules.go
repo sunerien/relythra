@@ -21,7 +21,7 @@ import (
 )
 
 const (
-	RuleSetVersion               = "v0.15.0"
+	RuleSetVersion               = "v0.16.0"
 	RuleSlowQueryLatency         = "slow-query-latency-correlation.v1"
 	RuleContainerMemoryGrowth    = "container-memory-growth-trend.v1"
 	RuleConfigurationErrorSignal = "configuration-error-log-signal.v1"

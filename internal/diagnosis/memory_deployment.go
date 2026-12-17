@@ -69,7 +69,7 @@ func findMemoryDeploymentWitness(candidate Candidate, items map[string]Evidence,
 			starts = append(starts, item)
 		}
 	}
-	if len(starts) != 1 || memorySnapshots != 1 {
+	if len(starts) != 1 || memorySnapshots != 1 || starts[0].Completeness != memory.Completeness {
 		return nil
 	}
 	startObservation, ok := memoryDeploymentObservation(starts[0], metadata, candidate.EntityID, containerStartTimeTemplateID)
@@ -98,9 +98,30 @@ func findMemoryDeploymentWitness(candidate Candidate, items map[string]Evidence,
 	}
 }
 
+// Runtime reports batch-wide limitations even when both metric grids are
+// intact. These gaps limit confidence but do not change query-time ordering.
+// Leave the original completeness on the evidence passed to EvaluateProofs.
+func allowsMemoryTiming(completeness string, summary runtimeSummary) bool {
+	if completeness == "COMPLETE" {
+		return !summary.Partial && len(summary.Gaps) == 0
+	}
+	if completeness != "PARTIAL" || !summary.Partial || len(summary.Gaps) == 0 {
+		return false
+	}
+	for _, gap := range summary.Gaps {
+		switch gap {
+		case "healthy_peer_evidence_unavailable", "exporter_scrape_freshness_unavailable",
+			"container_lifecycle_events_unverified", "container_lifecycle_events_missing":
+		default:
+			return false
+		}
+	}
+	return true
+}
+
 func memoryDeploymentObservation(item Evidence, metadata queryMetadata, containerID, templateID string) (runtimeMeasurementObservation, bool) {
 	if item.SourceType != "RUNTIME" || item.EntityType != "HOST" || item.EntityID == nil || *item.EntityID != metadata.HostID ||
-		item.Completeness != "COMPLETE" || item.IndependenceGroup != "prometheus:"+templateID+":v1" {
+		item.IndependenceGroup != "prometheus:"+templateID+":v1" {
 		return runtimeMeasurementObservation{}, false
 	}
 	var actual queryMetadata
@@ -111,7 +132,7 @@ func memoryDeploymentObservation(item Evidence, metadata queryMetadata, containe
 		return runtimeMeasurementObservation{}, false
 	}
 	var summary runtimeSummary
-	if json.Unmarshal(item.ValueSummary, &summary) != nil || summary.Partial || len(summary.Gaps) > 0 {
+	if json.Unmarshal(item.ValueSummary, &summary) != nil || !allowsMemoryTiming(item.Completeness, summary) {
 		return runtimeMeasurementObservation{}, false
 	}
 	matches := []runtimeMeasurementObservation{}

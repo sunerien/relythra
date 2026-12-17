@@ -495,3 +495,78 @@ func TestAnalyzeMemoryDeploymentStepBoundaries(t *testing.T) {
 		})
 	}
 }
+
+func TestAnalyzeMemoryDeploymentWithRuntimeGaps(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		edit func(*runtimeSummary)
+		want string
+	}{
+		{"batch gaps only", nil, ProofStatusSatisfied},
+		{"unknown gap", func(s *runtimeSummary) { s.Gaps = append(s.Gaps, "unknown") }, ProofStatusMissing},
+		{"missing explanation", func(s *runtimeSummary) { s.Gaps = nil }, ProofStatusMissing},
+		{"inconsistent partial flag", func(s *runtimeSummary) { s.Partial = false }, ProofStatusMissing},
+		{"duplicate series", func(s *runtimeSummary) { s.Gaps = append(s.Gaps, "runtime_duplicate_series") }, ProofStatusMissing},
+		{"skew", func(s *runtimeSummary) { s.Gaps = append(s.Gaps, "resource_samples_stale_or_skewed") }, ProofStatusMissing},
+		{"truncation", func(s *runtimeSummary) { s.Gaps = append(s.Gaps, "runtime_evidence_payload_truncated") }, ProofStatusMissing},
+		{"partial series", func(s *runtimeSummary) { s.Measurements[0].Measurement.Partial = true }, ProofStatusMissing},
+		{"missing point", func(s *runtimeSummary) {
+			m := &s.Measurements[0].Measurement
+			m.Samples = m.Samples[1:]
+		}, ProofStatusMissing},
+		{"restart", func(s *runtimeSummary) { s.Measurements[0].Measurement.Samples[5].Value++ }, ProofStatusMissing},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			input := memoryTrafficFixture(t)
+			for i := range 2 {
+				item := &input.Evidence[i]
+				item.Completeness = "PARTIAL"
+				editMemoryRestartSummary(t, item, func(s *runtimeSummary) {
+					s.Partial = true
+					s.Gaps = []string{"healthy_peer_evidence_unavailable", "exporter_scrape_freshness_unavailable", "container_lifecycle_events_unverified"}
+					if i == 1 && tc.edit != nil {
+						tc.edit(s)
+					}
+				})
+			}
+			result, err := Analyze(context.Background(), input)
+			if err != nil || len(result.Candidates) != 1 {
+				t.Fatalf("candidate lost: %+v, %v", result, err)
+			}
+			c := result.Candidates[0]
+			if c.Confidence != ConfidenceLow || !slices.Contains(c.MissingRequirements, "complete_memory_source_evidence") ||
+				memoryRestartAssessment(t, c, "healthy_peer_or_host_comparison").Status != ProofStatusMissing {
+				t.Fatalf("lost gaps: %+v", c)
+			}
+			for _, id := range []string{"growth_started_after_deployment", "traffic_spike_checked"} {
+				a := memoryRestartAssessment(t, c, id)
+				if a.Status != tc.want {
+					t.Fatalf("%s = %s, want %s", id, a.Status, tc.want)
+				}
+			}
+			if tc.want == ProofStatusSatisfied && (!slices.Contains(c.Proof.Reasons, "partial_evidence") || c.Proof.IndependentSourceGroupCount != 2 ||
+				!slices.Equal(c.SupportEvidenceIDs, uniqueSorted([]string{memoryEvidenceID, memoryRestartStartID, memoryDeploymentID, input.Evidence[3].ID}))) {
+				t.Fatalf("unexpected support: %+v", c.Proof)
+			}
+		})
+	}
+}
+
+func TestAnalyzeMemoryDeploymentRejectsMixedBatchQuality(t *testing.T) {
+	for index := range 2 {
+		input := memoryDeploymentFixture(t)
+		item := &input.Evidence[index]
+		item.Completeness = "PARTIAL"
+		editMemoryRestartSummary(t, item, func(s *runtimeSummary) {
+			s.Partial = true
+			s.Gaps = []string{"healthy_peer_evidence_unavailable", "exporter_scrape_freshness_unavailable"}
+		})
+		result, err := Analyze(context.Background(), input)
+		if err != nil || len(result.Candidates) != 1 {
+			t.Fatalf("candidate lost: %+v, %v", result, err)
+		}
+		if a := memoryRestartAssessment(t, result.Candidates[0], "growth_started_after_deployment"); a.Status != ProofStatusMissing {
+			t.Fatalf("mixed batch quality should not prove ordering: %+v", a)
+		}
+	}
+}
