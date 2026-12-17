@@ -117,8 +117,14 @@ elif command == 'docker':
                 modes = [args[1] for args in python_calls if args[0].endswith('demo-assert.py')]
                 self.assertEqual('runtime-memory-baseline' in modes, scenario in ('all', 'runtime'))
                 self.assertEqual('slow-sql-diagnosis' in modes, scenario in ('all', 'slow-sql'))
-                self.assertIn('dependency-down', modes)
-                self.assertIn('recovered', modes)
+                checks = [mode for mode in modes if mode in ('dependency-down', 'recovered')]
+                self.assertEqual(checks, ['dependency-down', 'recovered'] * 2)
+                if scenario == 'runtime':
+                    last_recovery = len(modes) - 1 - modes[::-1].index('recovered')
+                    self.assertLess(last_recovery, modes.index('runtime-memory-baseline'))
+                else:
+                    self.assertLess(modes.index('slow-sql-recovered'), modes.index('dependency-down'))
+                self.assertEqual(modes[-1], 'healthy')
                 reports = [args for args in python_calls if args[0].endswith('demo_report.py')]
                 self.assertEqual(len(reports), 1)
                 self.assertIn('--scenario', reports[0])
@@ -135,6 +141,13 @@ elif command == 'docker':
                 self.assertTrue(config['grafana_alerting_dir'].endswith('/grafana-alerting'))
                 self.assertEqual(config['grafana_alerting_mode'], 0o755)
                 self.assertTrue(any(item['command'] == 'docker' and 'down' in item['args'] for item in records))
+
+    def test_failed_runtime_recovery_aborts_before_memory_injection(self):
+        result, records = self.run_smoke('runtime', fail_mode='recovered', persisted=True)
+        self.assertEqual(result.returncode, 29, result.stderr)
+        self.assertFalse(any('internal/test/memory-growth' in ' '.join(r['args']) for r in records))
+        self.assertTrue(any(r['command'] == 'docker' and 'down' in r['args'] for r in records))
+        self.assertFalse(any('scripts/demo_report.py' in r['args'] for r in records))
 
     def test_repeated_smoke_runs_use_distinct_grafana_alert_identities(self):
         first, first_records = self.run_smoke('slow-sql')

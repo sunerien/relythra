@@ -168,7 +168,7 @@ docker compose --file deploy/compose/compose.yaml down --volumes
 ./scripts/demo.sh up
 ```
 
-访问 orders `http://127.0.0.1:18090/orders` 与 Grafana `http://127.0.0.1:13001/d/relythra-demo`。包含 orders → inventory → 独立业务 PostgreSQL、Prometheus、Loki、Alloy、node_exporter 和 cAdvisor；观测查询使用独立只读 Token，Loki 固定查询支持网关白名单中的 POST `query_range`，请求体上限 16 KiB。`make demo-smoke` 在隔离项目验证告警与恢复通知、Worker 自动采集的指标/日志/Runtime Evidence、DeploymentEvent、受控 GitHub fixture、慢 SQL 固定规则候选及恢复与隔离行为。`make demo-smoke-repeat` 顺序执行干净环境、持久卷初始化与既有卷复跑三轮完整验收，任一次失败即停止并保留诊断产物。CI 按 Runtime、慢 SQL 两种场景和干净环境、持久卷两条链拆成四个独立 runner，另用一个 runner 执行基础冒烟，由 `Compose smoke` 严格汇总门禁。每个场景的持久卷初始化与复跑保持顺序，默认本地入口继续执行全部场景。Issue #16 继续跟踪整体验收。完整端口、卷、资源限制、cgroup 身份缺口及安全清理见 [docs/demo.md](docs/demo.md)。
+访问 orders `http://127.0.0.1:18090/orders` 与 Grafana `http://127.0.0.1:13001/d/relythra-demo`。包含 orders → inventory → 独立业务 PostgreSQL、Prometheus、Loki、Alloy、node_exporter 和 cAdvisor；观测查询使用独立只读 Token，Loki 固定查询支持网关白名单中的 POST `query_range`，请求体上限 16 KiB。`make demo-smoke` 在隔离项目验证告警与恢复通知、Worker 自动采集的指标/日志/Runtime Evidence、DeploymentEvent、受控 GitHub fixture、慢 SQL 固定规则候选及恢复与隔离行为。`make demo-smoke-repeat` 顺序执行干净环境、持久卷初始化与既有卷复跑三轮完整验收，任一次失败即停止并保留诊断产物。CI 并行调度 Backend、Frontend、基础冒烟以及 Runtime、慢 SQL 各自的干净环境和持久卷验收，共七个任务。`Compose smoke` 等待全部结果，仅在全部成功后通过。每个场景的持久卷初始化与复跑保持顺序，默认本地入口继续执行全部场景。Issue #16 继续跟踪整体验收。完整端口、卷、资源限制、cgroup 身份缺口及安全清理见 [docs/demo.md](docs/demo.md)。
 
 ## 数据库迁移
 
