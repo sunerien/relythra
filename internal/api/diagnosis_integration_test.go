@@ -666,3 +666,94 @@ type diagnosisRuntimeLogClient struct{ result loki.Result }
 func (logs diagnosisRuntimeLogClient) Query(context.Context, loki.Target, datasource.NormalizedQuery) (loki.Result, error) {
 	return logs.result, nil
 }
+
+func TestDiagnosisPersistedRuntimeGrowthBeforeDeployment(t *testing.T) {
+	db := openDiagnosisTestDB(t)
+	ctx := context.Background()
+	investigationID, serviceID := insertDiagnosisFixture(t, db)
+	repository := store.NewPostgres(db)
+	registration, err := repository.GetInvestigationContext(ctx, investigationID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	filter, err := redact.NewFilter()
+	if err != nil {
+		t.Fatal(err)
+	}
+	start := time.Date(2026, 11, 18, 2, 0, 0, 0, time.UTC)
+	end := start.Add(7 * time.Minute)
+	const hostID, cgroup = "host-1", "/system.slice/docker-checkout.scope"
+	collector, err := runtimeconnector.NewCollector(diagnosisRuntimeMetrics(func(query datasource.NormalizedQuery) prometheus.Result {
+		labels := map[string]string{"host_id": hostID, "instance": "node:9100"}
+		if strings.HasPrefix(query.TemplateID, "prometheus.runtime.container.") {
+			labels = map[string]string{"host_id": hostID, "id": cgroup}
+		}
+		samples := make([]prometheus.Sample, 8)
+		for i := range samples {
+			value := 0.0
+			switch query.TemplateID {
+			case "prometheus.runtime.container.memory.v1":
+				value = float64(100 + i)
+			case "prometheus.runtime.container.start_time.v1":
+				value = float64(start.Add(-time.Hour).Unix())
+			case "prometheus.runtime.host.memory_available.v1":
+				value = 1024
+			}
+			samples[i] = prometheus.Sample{Timestamp: start.Add(time.Duration(i) * time.Minute), Value: value}
+		}
+		return prometheus.Result{SourceReference: "https://metrics.example.test/api/v1/query_range", Series: []prometheus.Series{{Labels: labels, Samples: samples}}}
+	}), diagnosisRuntimeLogClient{result: loki.Result{Empty: true, SourceReference: "https://logs.example.test/loki/api/v1/query_range"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	result, err := collector.Query(ctx, runtimeconnector.Target{}, runtimeconnector.Request{
+		Runtime: datasource.RuntimeDockerCompose, HostID: hostID, Service: registration.Service.Slug, Environment: "prod",
+		Start: start, End: end, Step: time.Minute, MappingVersion: 1, ContainerMappings: []datasource.RuntimeContainerMapping{{HostID: hostID, CgroupID: cgroup}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	items, _, err := repository.PersistRuntimeEvidence(ctx, result, store.RuntimeEvidencePersistenceContext{InvestigationID: investigationID, ServiceID: serviceID, CollectedAt: end}, filter)
+	if err != nil {
+		t.Fatal(err)
+	}
+	partialID := func(group string) string {
+		t.Helper()
+		for _, item := range items {
+			if item.IndependenceGroup == group && item.Completeness == "PARTIAL" {
+				return item.ID
+			}
+		}
+		t.Fatalf("expected partial runtime evidence for %s", group)
+		return ""
+	}
+	memoryID := partialID("prometheus:prometheus.runtime.container.memory.v1:v1")
+	startID := partialID("prometheus:prometheus.runtime.container.start_time.v1:v1")
+	finished := start.Add(4 * time.Minute)
+	record, err := store.DeploymentEvidence(ctx, store.DeploymentEvent{
+		ID: deploymentID, ProjectID: registration.Project.ID, ServiceID: serviceID, ReleaseID: reportID, Environment: "prod",
+		SourceSystem: "ci", SourceReference: "https://deploy.example.test/releases/fixture", SourceConsistency: "MATCHED", SourceConflicts: json.RawMessage(`[]`),
+		Status: "SUCCEEDED", EventVersion: 1, StartedAt: start.Add(3 * time.Minute), FinishedAt: &finished,
+	}, store.DeploymentEvidenceContext{InvestigationID: investigationID, CollectedAt: end}, filter)
+	if err != nil {
+		t.Fatal(err)
+	}
+	release, _, err := repository.PersistEvidence(ctx, record)
+	if err != nil {
+		t.Fatal(err)
+	}
+	response := serve(NewHandler(repository, discardLogger()), http.MethodGet, "/api/v1/investigations/"+investigationID+"/diagnosis")
+	var envelope struct {
+		Data investigationDiagnosis `json:"data"`
+	}
+	if response.Code != http.StatusOK || json.Unmarshal(response.Body.Bytes(), &envelope) != nil || len(envelope.Data.Candidates) != 1 {
+		t.Fatalf("status=%d body=%s", response.Code, response.Body.String())
+	}
+	c := envelope.Data.Candidates[0]
+	want := []string{startID, release.ID}
+	slices.Sort(want)
+	if c.Confidence != diagnosis.ConfidenceLow || !slices.Equal(c.SupportEvidenceIDs, []string{memoryID}) ||
+		!slices.Equal(c.ContradictEvidenceIDs, want) || c.Proof == nil || !slices.Contains(c.Proof.Reasons, "memory_growth_predates_deployment") {
+		t.Fatalf("lost timing counterevidence: gaps=%v, proof=%+v", result.Gaps, c.Proof)
+	}
+}
