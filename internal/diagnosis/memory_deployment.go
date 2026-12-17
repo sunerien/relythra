@@ -249,25 +249,36 @@ func runtimeMetricStep(item Evidence) time.Duration {
 	return step
 }
 
-// Both metrics come from one Runtime collection window. Matching the samples
-// to each other alone would hide simultaneous gaps during a deployment.
+// Compare sorted points to the actual query grid. Matching two series only
+// to each other would hide gaps shared by both.
+func completeRuntimeGrid(item Evidence, step time.Duration, samples []prometheusconnector.Sample) bool {
+	_, points, err := runtimeconnector.BoundedQueryLimits(item.ObservedEnd.Sub(item.ObservedStart), step)
+	if err != nil || len(samples) != points {
+		return false
+	}
+	for i, sample := range samples {
+		if !sample.Timestamp.Equal(item.ObservedStart.Add(time.Duration(i) * step)) {
+			return false
+		}
+	}
+	return true
+}
+
 func continuousContainerIncarnation(memory, start Evidence, samples, starts []prometheusconnector.Sample) bool {
 	step := runtimeMetricStep(memory)
 	if step == 0 || step != runtimeMetricStep(start) ||
 		!memory.ObservedStart.Equal(start.ObservedStart) || !memory.ObservedEnd.Equal(start.ObservedEnd) {
 		return false
 	}
-	_, points, err := runtimeconnector.BoundedQueryLimits(memory.ObservedEnd.Sub(memory.ObservedStart), step)
-	if err != nil || len(samples) != points || len(starts) != points {
+	if !completeRuntimeGrid(memory, step, samples) || !completeRuntimeGrid(start, step, starts) {
 		return false
 	}
 	startedAt := starts[0].Value
 	if startedAt <= 0 || startedAt > float64(memory.ObservedStart.Unix()) {
 		return false
 	}
-	for i, sample := range samples {
-		expected := memory.ObservedStart.Add(time.Duration(i) * step)
-		if !sample.Timestamp.Equal(expected) || !starts[i].Timestamp.Equal(expected) || starts[i].Value != startedAt {
+	for _, sample := range starts {
+		if sample.Value != startedAt {
 			return false
 		}
 	}

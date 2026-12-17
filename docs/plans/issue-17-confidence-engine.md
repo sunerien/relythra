@@ -344,3 +344,21 @@ Go 1.26.5 下 `make fmt-check vet test build case-check demo-artifact-check dev-
 - 自查发现仅凭通用证明状态生成具体时序解释会超出输入信息。通过 `TestEvaluateProofsDoesNotInferMemoryOnsetFromStatusAlone` 复现后，将解释限定在已核验实际样本的规则层。通用评估器保持既有分级与引用校验。
 - 本机默认 Go 1.27 的 gofmt 对两份既有 Loki 测试有缩进差异，未修改无关文件。切换 Go 和 gofmt 至 1.26.5 后，`make fmt-check vet test build case-check demo-artifact-check dev-script-check` 通过，含一条评测案例及 107 项脚本测试。诊断和 API 包定向回归及 race 检查均通过。
 - `make web-check` 通过，含 57 项 Vitest，保留既有 Vite 分块大小提示。Kiri 隔离 PostgreSQL 17 使用临时内存文件系统，store、API、worker 和 migrations 集成测试通过，容器已自动清理。本地未跑完整 Compose smoke，远程 CI 与人工评审在 PR 单独核验。
+
+## 容器内存趋势对照的时间与身份校验
+
+以 #146 合并后的 `e69a226` 为基线。Issue #17 要求时间与范围一致，ADR 0005 限定显式映射的身份边界。现有对照只要求每个容器各有三个有序点，允许完全错开的样本进入同一份趋势比较。重复身份也可能被后写入的记录覆盖。
+
+1. 在 `internal/diagnosis/memory_peer_test.go` 复现时间错位、共同漏采、重复身份与单向映射造成的错误对照。覆盖乱序、缺步长、边界、单个 peer 不可用与目标增长信号保留。将 `rules_test.go` 的正向样本补全到实际查询窗口。
+2. 在 `internal/api/diagnosis_integration_test.go` 保留平稳、递增两轮快照，增加只漏采一个 peer 时间点的第三轮。补全 `runtime_diagnosis_mix_integration_test.go` 的内存查询网格，继续验证与宿主机压力、重启候选共存。
+3. 在 `internal/diagnosis/memory_deployment.go` 提取已排序 Runtime 样本的完整网格检查，在 `rules.go` 的内存趋势对照复用。保留单容器增长信号与对照可用性两个独立判断，要求同一快照内目标和 peer 身份唯一、相互映射且两条曲线完整。缺口只影响相关对照，不推断健康或版本差异。更新规则集版本和 README，保持置信策略、API 结构与数据库不变。
+4. 运行诊断定向与 race、Kiri 隔离 PostgreSQL 的 API 及持久化集成、Go 全量和脚本、前端、差异和凭据检查。核对最终 PR 的 M3、标签和远端检查。
+
+风险 high，旧数据缺步长时对照降级为不可用。回滚为撤销本提交，无迁移和新增外部访问。完整健康对照、版本差异及其他故障类型验收仍待后续交付，保留 Refs #17。
+
+### 对照验证记录
+
+- 在基线复现错开采样、共同漏采仍判为可比较，以及同一容器重复记录换序导致结果变化。额外回归发现自引用与非容器标识可进入对照列表，规则层复用现有身份校验过滤两者。重复目标身份的快照不再任意选取曲线。通过 Go overlay 将最终新增单测对基线重放，确认能检出上述问题。
+- Kiri 隔离 PostgreSQL 17 上，修复前第三轮持久化快照中少一个采样点的对照被归为未观察到递增趋势。修复后该轮标记不可用，前两轮保留原始证据引用及各自分类。store、API、worker 和 migrations 集成测试全部通过，临时容器已自动清理。
+- Go 1.26.5 下新增回归连续运行 10 次通过，诊断和 API 包及 race 检查通过。`make fmt-check vet test build case-check demo-artifact-check dev-script-check` 通过，含 1 条评测案例和 107 项脚本测试。`make web-check` 通过，含 57 项 Vitest，构建保留既有分块大小提示。
+- 复查采样边界、缺步长降级、反向链接和多容器隔离。每个对照独立校验内存样本，其他 Runtime 模板有缺口时保留不完整标记。此次没有验证容器健康，也未在本地执行完整 Compose smoke。远程 CI 与人工评审以 PR 记录为准。

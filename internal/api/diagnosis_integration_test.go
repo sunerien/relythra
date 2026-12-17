@@ -516,8 +516,9 @@ func TestDiagnosisFromPersistedRuntimeMemoryPeerEvidence(t *testing.T) {
 		target []float64
 		peer   []float64
 	}{
-		{start: base, target: []float64{100, 120, 140}, peer: []float64{200, 200, 200}},
-		{start: base.Add(10 * time.Minute), target: []float64{150, 170, 190}, peer: []float64{210, 230, 250}},
+		{start: base, target: []float64{100, 100, 120, 140, 140}, peer: []float64{200, 200, 200, 200, 200}},
+		{start: base.Add(10 * time.Minute), target: []float64{150, 150, 170, 190, 190}, peer: []float64{210, 210, 230, 250, 250}},
+		{start: base.Add(20 * time.Minute), target: []float64{150, 150, 170, 190, 190}, peer: []float64{210, 210, 210, 210}},
 	} {
 		start, end := snapshot.start, snapshot.start.Add(4*time.Minute)
 		collector, err := runtimeconnector.NewCollector(
@@ -530,7 +531,7 @@ func TestDiagnosisFromPersistedRuntimeMemoryPeerEvidence(t *testing.T) {
 				makeSamples := func(values []float64) []prometheus.Sample {
 					samples := make([]prometheus.Sample, len(values))
 					for sampleIndex, value := range values {
-						samples[sampleIndex] = prometheus.Sample{Timestamp: start.Add(time.Duration(sampleIndex+1) * time.Minute), Value: value}
+						samples[sampleIndex] = prometheus.Sample{Timestamp: start.Add(time.Duration(sampleIndex) * time.Minute), Value: value}
 					}
 					return samples
 				}
@@ -590,7 +591,7 @@ func TestDiagnosisFromPersistedRuntimeMemoryPeerEvidence(t *testing.T) {
 			}
 		}
 	}
-	if targetContainerID == "" || peerContainerID == "" || targetContainerID == peerContainerID || len(persistedMemoryEvidenceIDs) != 2 {
+	if targetContainerID == "" || peerContainerID == "" || targetContainerID == peerContainerID || len(persistedMemoryEvidenceIDs) != 3 {
 		t.Fatalf("fixture identities/evidence target=%q peer=%q memory evidence=%v", targetContainerID, peerContainerID, persistedMemoryEvidenceIDs)
 	}
 
@@ -613,7 +614,7 @@ func TestDiagnosisFromPersistedRuntimeMemoryPeerEvidence(t *testing.T) {
 		}
 	}
 	if target == nil || target.RuleID != diagnosis.RuleContainerMemoryGrowth || target.Confidence != diagnosis.ConfidenceLow ||
-		len(target.SupportEvidenceIDs) != 2 || target.PeerComparison == nil || len(target.PeerComparison.Snapshots) != 2 {
+		len(target.SupportEvidenceIDs) != 3 || target.PeerComparison == nil || len(target.PeerComparison.Snapshots) != 3 {
 		t.Fatalf("API did not return the persisted target container peer diagnosis: %+v", envelope.Data)
 	}
 	expectedSupportIDs := append([]string(nil), persistedMemoryEvidenceIDs...)
@@ -628,7 +629,13 @@ func TestDiagnosisFromPersistedRuntimeMemoryPeerEvidence(t *testing.T) {
 	if first.ObservedStart.Equal(second.ObservedStart) || !first.ObservedEnd.Before(second.ObservedStart) {
 		t.Fatalf("peer snapshots lost their distinct observation windows: %+v", target.PeerComparison.Snapshots)
 	}
-	for _, snapshot := range target.PeerComparison.Snapshots {
+	third := target.PeerComparison.Snapshots[2]
+	if third.EvidenceID != persistedMemoryEvidenceIDs[2] || !slices.Equal(third.UnavailableContainerIDs, []string{peerContainerID}) ||
+		len(third.ObservedContainerIDs)+len(third.IncreasingContainerIDs)+len(third.NoIncreasingTrendContainerIDs) != 0 ||
+		!slices.Contains(target.MissingRequirements, "healthy_peer_evidence_unavailable") {
+		t.Fatalf("incomplete peer was compared or lost its snapshot: %+v", third)
+	}
+	for _, snapshot := range target.PeerComparison.Snapshots[:2] {
 		if !slices.Contains(persistedMemoryEvidenceIDs, snapshot.EvidenceID) ||
 			!slices.Contains(snapshot.ObservedContainerIDs, peerContainerID) ||
 			strings.Contains(response.Body.String(), targetCgroup) || strings.Contains(response.Body.String(), peerCgroup) {

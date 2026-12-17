@@ -69,9 +69,13 @@ func TestDiagnosisFromPersistedMixedRuntimePressureMemoryAndRestartEvidence(t *t
 				}
 			case "prometheus.runtime.container.memory.v1":
 				result.Empty = false
+				memorySamples := func(values []float64) []prometheus.Sample {
+					points := makeSamples(values)
+					return append([]prometheus.Sample{{Timestamp: start, Value: values[0]}}, points...)
+				}
 				result.Series = []prometheus.Series{
-					{Labels: map[string]string{"id": targetCgroup, "host_id": hostID}, Samples: makeSamples([]float64{100, 120, 140})},
-					{Labels: map[string]string{"id": peerCgroup, "host_id": hostID}, Samples: makeSamples([]float64{200, 200, 200})},
+					{Labels: map[string]string{"id": targetCgroup, "host_id": hostID}, Samples: memorySamples([]float64{100, 120, 140, 140, 140})},
+					{Labels: map[string]string{"id": peerCgroup, "host_id": hostID}, Samples: memorySamples([]float64{200, 200, 200, 200, 200})},
 				}
 			case "prometheus.runtime.container.oom_events.v1":
 				result.Empty = false
