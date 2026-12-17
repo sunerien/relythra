@@ -229,6 +229,11 @@ func TestDiagnosisFromPersistedMixedRuntimePressureMemoryAndRestartEvidence(t *t
 		t.Fatalf("container memory candidate overstated or lost evidence: %+v", envelope.Data.Candidates)
 	}
 	peerSnapshot := memoryCandidate.PeerComparison.Snapshots[0]
+	cross := peerSnapshot.CrossReleaseGrowth
+	if cross.AllLabelsConcurrent == nil || *cross.AllLabelsConcurrent || cross.LabelCount != 2 ||
+		cross.ReadinessEvidenceID != readiness.ID || cross.Missing != "" || cross.Start != nil || cross.End != nil || len(cross.GrowingContainerIDs) != 0 {
+		t.Fatalf("expected two release labels and no shared growth: %+v", cross)
+	}
 	if len(peerSnapshot.PeerRuntime) != 1 {
 		t.Fatalf("expected one observed peer: %+v", peerSnapshot)
 	}
