@@ -50,3 +50,12 @@
 - `make web-check` 通过，57 项 Vitest 及生产构建通过，保留已有大于 500 kB 的 chunk 提示。actionlint、gitleaks 和 diff 检查通过。
 - 解析实际 YAML，确认两套固定场景矩阵、独立基础冒烟、唯一产物名与三天保留期。执行汇总 Bash 遍历五项依赖各自 success/failure/cancelled/skipped/空值的 3125 种组合，仅全部 success 通过。
 - 按 code-review 复查场景路由前后调用、报告范围、持久卷历史查询、矩阵失败传播与默认 all 兼容性。慢 SQL 保留已有延迟样本预热和真实两分钟告警求值，Runtime 保留历史窗口和增长等待。完整 Compose E2E、本次加速幅度和人工评审待新 PR 最终 HEAD 验证。本地此前基础冒烟被 Alpine 镜像内 APK 索引 TLS 错误阻断。
+
+## 前后端与 Compose 同时启动
+
+[CI 316](https://github.com/sunerien/relythra/actions/runs/50001648080) 的 Runtime 持久卷任务耗时约 17 分 45 秒。两轮都需建立真实的内存观测历史，第二轮还要读取第一轮的调查记录。保留两轮顺序和每轮公共检查，利用已有等待时间执行数据库演练。
+
+1. 在 `.github/workflows/ci.yml` 去掉三个 Compose 任务对前后端的启动依赖。最终汇总保持五组依赖和逐项成功检查。用 actionlint 检查语法，解析实际工作流并执行汇总命令的 3125 种输入组合。
+2. 在 `scripts/demo-smoke.sh` 将 Runtime 单场景的数据库检查放到采集历史期间。`scripts/demo_smoke_scenarios_test.py` 验证每轮都执行两次故障及恢复、恢复失败时停止注入并清理、其他场景顺序不变。
+3. 在 `deploy/docker/go.Dockerfile` 延后声明二进制参数，复用公共依赖层和构建器本地的 Go 编译缓存，不改变镜像入口或发布流程。运行 `make check` 和真实 PostgreSQL 持久化查询测试。
+4. 远程验收对比各任务实际启动和结束时间，检查四份场景产物与六份报告。并发增加会放大排队和失败时的资源消耗。回退本轮提交可恢复前后端成功后启动 Compose、原数据库检查顺序和原构建方式。

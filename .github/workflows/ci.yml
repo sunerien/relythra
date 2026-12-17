@@ -59,13 +59,11 @@ jobs:
       - name: Lint, typecheck, test, and build
         run: make web-check
 
+  # Each smoke job builds its own images. Only the final gate needs the test results.
   compose-smoke-basic:
     name: Compose basic smoke
     runs-on: ubuntu-latest
     timeout-minutes: 15
-    needs:
-      - backend
-      - frontend
     env:
       RELYTHRA_POSTGRES_PASSWORD: ci-only-not-secret
     steps:
@@ -82,9 +80,6 @@ jobs:
         scenario: [runtime, slow-sql]
     runs-on: ubuntu-latest
     timeout-minutes: 45
-    needs:
-      - backend
-      - frontend
     steps:
       - name: Check out repository
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -111,9 +106,6 @@ jobs:
         scenario: [runtime, slow-sql]
     runs-on: ubuntu-latest
     timeout-minutes: 45
-    needs:
-      - backend
-      - frontend
     steps:
       - name: Check out repository
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4

@@ -107,6 +107,43 @@ cleanup() {
   exit "$status"
 }
 trap cleanup EXIT
+verify_demo_database() {
+  stage="container identity and database isolation assertions"
+  for service in api inventory orders; do
+    test "$("${COMPOSE[@]}" exec -T "$service" awk '$1 == "Uid:" { print $2 }' /proc/1/status)" = "10001"
+  done
+  test "$("${COMPOSE[@]}" exec -T api stat -c '%a:%u:%g' /run/relythra-secrets/grafana_webhook_secret)" = "440:10001:10001"
+  test "$("${COMPOSE[@]}" exec -T grafana awk '$1 == "Uid:" { print $2 }' /proc/1/status)" = "472"
+  # SQL grants, not only default_transaction_read_only, must prevent writes.
+  "${COMPOSE[@]}" exec -T demo-postgres psql -U demo_owner -d demo -v ON_ERROR_STOP=1 <<'SQL'
+SET ROLE demo_reader;
+SET default_transaction_read_only = off;
+DO $$ BEGIN
+  IF has_table_privilege(current_user, 'demo_stock', 'INSERT,UPDATE,DELETE,TRUNCATE') THEN
+    RAISE EXCEPTION 'demo_reader has write privileges';
+  END IF;
+END $$;
+SELECT quantity FROM demo_stock WHERE sku = 'demo-sku';
+SQL
+  # Real login and cross-database isolation: demo_reader is not a control-plane role.
+  "${COMPOSE[@]}" exec -T demo-postgres sh -c 'PGPASSWORD="$(cat /run/secrets/demo_reader_password)" psql -h 127.0.0.1 -U demo_reader -d demo -v ON_ERROR_STOP=1 -c "SELECT quantity FROM demo_stock"'
+  if "${COMPOSE[@]}" exec -T postgres psql -U relythra -d relythra -tAc "SELECT 1 FROM pg_roles WHERE rolname='demo_reader'" | grep -q 1; then
+    printf 'Demo role leaked into control database.\n' >&2; exit 1
+  fi
+  # Missing schema must fail readiness without silently resetting the persisted volume.
+  "${COMPOSE[@]}" exec -T demo-postgres psql -U demo_owner -d demo -v ON_ERROR_STOP=1 -c 'ALTER TABLE demo_stock RENAME TO demo_stock_saved'
+  python3 scripts/demo-assert.py dependency-down
+  "${COMPOSE[@]}" exec -T demo-postgres psql -U demo_owner -d demo -v ON_ERROR_STOP=1 -c 'ALTER TABLE demo_stock_saved RENAME TO demo_stock'
+  stage="schema dependency recovery assertions"
+  python3 scripts/demo-assert.py recovered
+  "${COMPOSE[@]}" stop demo-postgres
+  stage="database outage and reconnection assertions"
+  python3 scripts/demo-assert.py dependency-down
+  "${COMPOSE[@]}" start --wait demo-postgres
+  # The services reconnect without a restart and the seed is retained.
+  python3 scripts/demo-assert.py recovered
+}
+
 stage="render and verify Compose configuration"
 "${COMPOSE[@]}" config --format json > "$temp_dir/compose.json"
 python3 scripts/demo-assert.py config "$temp_dir/compose.json"
@@ -177,6 +214,11 @@ stage="baseline telemetry assertions"
 python3 scripts/demo-assert.py healthy
 stage="prime Inventory latency on the Worker range-query grid before memory injection"
 python3 scripts/demo-assert.py prime-prometheus-latency
+if [ "$scenario" = runtime ]; then
+  # Let cAdvisor accumulate history while exercising database recovery.
+  # Wait for both dependencies to recover before capturing the memory baseline.
+  verify_demo_database
+fi
 if [ "$scenario" != slow-sql ]; then
   stage="warm Runtime memory history on the Worker query grid and capture the baseline"
   python3 scripts/demo-assert.py runtime-memory-baseline "$temp_dir/runtime-memory-before.json"
@@ -269,40 +311,9 @@ SQL
   python3 scripts/demo-assert.py grafana-delivery "$investigation_id" RESOLVED
   slow_sql_investigation_id="$investigation_id"
 fi
-stage="container identity and database isolation assertions"
-for service in api inventory orders; do
-  test "$("${COMPOSE[@]}" exec -T "$service" awk '$1 == "Uid:" { print $2 }' /proc/1/status)" = "10001"
-done
-test "$("${COMPOSE[@]}" exec -T api stat -c '%a:%u:%g' /run/relythra-secrets/grafana_webhook_secret)" = "440:10001:10001"
-test "$("${COMPOSE[@]}" exec -T grafana awk '$1 == "Uid:" { print $2 }' /proc/1/status)" = "472"
-# SQL grants, not only default_transaction_read_only, must prevent writes.
-"${COMPOSE[@]}" exec -T demo-postgres psql -U demo_owner -d demo -v ON_ERROR_STOP=1 <<'SQL'
-SET ROLE demo_reader;
-SET default_transaction_read_only = off;
-DO $$ BEGIN
-  IF has_table_privilege(current_user, 'demo_stock', 'INSERT,UPDATE,DELETE,TRUNCATE') THEN
-    RAISE EXCEPTION 'demo_reader has write privileges';
-  END IF;
-END $$;
-SELECT quantity FROM demo_stock WHERE sku = 'demo-sku';
-SQL
-# Real login and cross-database isolation: demo_reader is not a control-plane role.
-"${COMPOSE[@]}" exec -T demo-postgres sh -c 'PGPASSWORD="$(cat /run/secrets/demo_reader_password)" psql -h 127.0.0.1 -U demo_reader -d demo -v ON_ERROR_STOP=1 -c "SELECT quantity FROM demo_stock"'
-if "${COMPOSE[@]}" exec -T postgres psql -U relythra -d relythra -tAc "SELECT 1 FROM pg_roles WHERE rolname='demo_reader'" | grep -q 1; then
-  printf 'Demo role leaked into control database.\n' >&2; exit 1
+if [ "$scenario" != runtime ]; then
+  verify_demo_database
 fi
-# Missing schema must fail readiness without silently resetting the persisted volume.
-"${COMPOSE[@]}" exec -T demo-postgres psql -U demo_owner -d demo -v ON_ERROR_STOP=1 -c 'ALTER TABLE demo_stock RENAME TO demo_stock_saved'
-python3 scripts/demo-assert.py dependency-down
-"${COMPOSE[@]}" exec -T demo-postgres psql -U demo_owner -d demo -v ON_ERROR_STOP=1 -c 'ALTER TABLE demo_stock_saved RENAME TO demo_stock'
-stage="schema dependency recovery assertions"
-python3 scripts/demo-assert.py recovered
-"${COMPOSE[@]}" stop demo-postgres
-stage="database outage and reconnection assertions"
-python3 scripts/demo-assert.py dependency-down
-"${COMPOSE[@]}" start --wait demo-postgres
-# The services reconnect without a restart and the seed is retained.
-python3 scripts/demo-assert.py recovered
 stage="service restart and final health assertions"
 "${COMPOSE[@]}" restart inventory orders observability-gateway grafana
 "${COMPOSE[@]}" up --wait --wait-timeout 120 --no-build
