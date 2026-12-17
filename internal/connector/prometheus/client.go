@@ -454,6 +454,10 @@ func readinessLabels(labels map[string]string, query datasource.NormalizedQuery)
 		labels["job"] != "demo" || labels["runtime_type"] != "docker-compose" || labels["host"] != labels["host_id"] {
 		return nil, false
 	}
+	// Only host_id survives projection, so check the exporter's host first.
+	if exported, ok := labels["exported_host"]; ok && exported != labels["host"] {
+		return nil, false
+	}
 	identity := make(map[string]string, 7)
 	for _, key := range []string{"project", "service", "env", "host_id", "container", "release", "runtime_type"} {
 		value := labels[key]

@@ -555,7 +555,7 @@ func TestReadinessQueryKeepsSeparateInstancesAndFreshProbes(t *testing.T) {
 	const labels = `"job":"demo","project":"relythra-demo","env":"prod","service":"checkout-api","host_id":"demo-host","host":"demo-host","runtime_type":"docker-compose","release":"baseline","instance":"private-address"`
 	server, _ := newCountingServer(t, `{"status":"success","data":{"resultType":"matrix","result":[
 		{"metric":{`+labels+`,"container":"one"},"values":[[1793772270,"1"],[1793772300,"0"]]},
-		{"metric":{`+labels+`,"container":"two"},"values":[[1793772270,"1"],[1793772300,"1"]]}
+		{"metric":{`+labels+`,"container":"two","exported_host":"demo-host"},"values":[[1793772270,"1"],[1793772300,"1"]]}
 	]}}`)
 	result, err := newTestConnector(t, server, nil).Query(context.Background(), Target{Endpoint: server.URL}, query)
 	if err != nil {
@@ -566,7 +566,8 @@ func TestReadinessQueryKeepsSeparateInstancesAndFreshProbes(t *testing.T) {
 	}
 	for i, name := range []string{"one", "two"} {
 		s := result.Series[i]
-		if s.Labels["container"] != name || s.Labels["release"] != "baseline" || s.Labels["host_id"] != "demo-host" || s.Labels["instance"] != "" ||
+		if s.Labels["container"] != name || s.Labels["release"] != "baseline" || s.Labels["host_id"] != "demo-host" ||
+			s.Labels["instance"] != "" || s.Labels["exported_host"] != "" ||
 			len(s.Samples) != 2 || s.Samples[1].Value != float64(i) {
 			t.Fatalf("incorrect instance evidence: %+v", s)
 		}
@@ -608,6 +609,8 @@ func TestReadinessQueryRejectsInvalidSeriesAndMarksGaps(t *testing.T) {
 		{"wrong service", "checkout-api", "other", false},
 		{"wrong env", "prod", "stage", false},
 		{"host mismatch", `"host_id":"demo-host"`, `"host_id":"other"`, false},
+		{"exported host mismatch", `"host":"demo-host"`, `"host":"demo-host","exported_host":"other-host"`, false},
+		{"empty exported host", `"host":"demo-host"`, `"host":"demo-host","exported_host":""`, false},
 		{"exported mismatch", `"env":"prod"`, `"env":"prod","exported_env":"other"`, false},
 		{"missing release", "baseline", "", false},
 		{"missing container", `"container":"one"`, `"container":""`, false},
