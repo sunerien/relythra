@@ -9,7 +9,7 @@ import (
 
 const serviceRequestRateTemplateID = "prometheus.service.request_rate.v1"
 
-type memoryTrafficParameters struct {
+type serviceMetricParameters struct {
 	TemplateID      string `json:"template_id"`
 	TemplateVersion int    `json:"template_version"`
 	Service         string `json:"service"`
@@ -24,12 +24,12 @@ type memoryTrafficParameters struct {
 func memoryTrafficProofEvidenceIDs(witness *memoryDeploymentWitness, items map[string]Evidence, scope ServiceScope) []string {
 	samples := witness.samples
 	matches := []Evidence{}
-	var parameters memoryTrafficParameters
+	var parameters serviceMetricParameters
 	for _, item := range items {
 		if item.SourceType != "PROMETHEUS" || item.EntityType != "SERVICE" || item.EntityID == nil || *item.EntityID != scope.ServiceID {
 			continue
 		}
-		var query memoryTrafficParameters
+		var query serviceMetricParameters
 		if json.Unmarshal(item.QueryParameters, &query) != nil {
 			return nil
 		}

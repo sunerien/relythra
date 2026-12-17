@@ -12,6 +12,8 @@ import (
 // PeerRuntime reports sampled facts for a comparable peer. Nil means unknown.
 // Neither a constant start time nor zero OOM estimates establish health.
 type PeerRuntime struct {
+	ReadyAtAllSamples   *bool  `json:"ready_at_all_samples"`
+	ReadinessEvidenceID string `json:"readiness_evidence_id,omitempty"`
 	ContainerID         string `json:"container_id"`
 	StartTimeChanged    *bool  `json:"start_time_changed"`
 	StartTimeEvidenceID string `json:"start_time_evidence_id,omitempty"`

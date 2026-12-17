@@ -299,6 +299,7 @@ func (processor *CollectionProcessor) analyzeInvestigation(
 		var scope *diagnosis.ServiceScope
 		if investigation.MappingStatus == "MATCHED" && investigation.Service != nil && investigation.Environment != nil {
 			scope = &diagnosis.ServiceScope{
+				ProjectSlug:     investigation.Project.Slug,
 				InvestigationID: investigation.InvestigationID, ProjectID: investigation.Project.ID, ServiceID: investigation.Service.ID,
 				ServiceSlug: investigation.Service.Slug, Environment: *investigation.Environment,
 			}

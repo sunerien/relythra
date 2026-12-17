@@ -106,7 +106,11 @@ demo_service_ready{job="demo"} and demo_service_info
 - `container` 和 `release` 填写就绪指标中对应的公开标签。两者都必填，区分大小写，长度为 1 至 128 个字符，以英文字母或数字开头，其余字符允许英文字母、数字和 `_.:-`。这两个值会进入调查时间线，请勿填写凭据。
 - 在同一版映射内，一个主机上的同名实例只能绑定一个 cgroup，即使发布标签不同也不能重复。实例替换或发布后，核实归属并更新映射。历史证据保留原来的绑定和 `mapping_version`。
 - 在调查时间线筛选 `RUNTIME`，打开 `prometheus.runtime.container.memory.v1`，查看 `measurements[].readiness_binding`。只有主机和 cgroup 精确匹配且有内存样本的测量才带绑定。未映射的 cgroup 和缺失样本的占位记录不带绑定。
-- 绑定只记录预期标签。采集探测值仍需单独授权 Prometheus 就绪模板。当前需要人工核对同一项目、服务、环境、主机、实例、发布和观测时间内的样本，诊断不会凭此认定实例健康或验证镜像版本。移除绑定后，新采集的内存证据恢复原有格式。
+- 绑定只记录预期标签。采集探测值仍需单独授权 Prometheus 就绪模板。移除绑定后，新采集的内存证据恢复原有格式。
+
+若调查出现容器内存增长候选，在 `GET /api/v1/investigations/{id}/diagnosis` 返回的 `peer_memory_comparison.snapshots[].peer_runtime` 中查看对照实例的 `ready_at_all_samples`。规则按调查登记的项目、服务和环境核对主机、运行时、实例和发布标签。窗口和采样步长必须与内存证据完全一致。就绪快照必须唯一、完整且无警告。
+
+全部采样点就绪时返回 `true`，至少一次未就绪时返回 `false`。两种情况都可用 `readiness_evidence_id` 回查 Prometheus 样本。同一主机的同名实例出现多个发布、样本缺失或 Runtime 窗口被裁短而无法对齐时，返回 `null` 并省略引用。诊断仍保留健康对照缺口。
 
 ### 宿主机与容器观测
 
