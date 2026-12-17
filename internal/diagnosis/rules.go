@@ -21,7 +21,7 @@ import (
 )
 
 const (
-	RuleSetVersion               = "v0.14.0"
+	RuleSetVersion               = "v0.15.0"
 	RuleSlowQueryLatency         = "slow-query-latency-correlation.v1"
 	RuleContainerMemoryGrowth    = "container-memory-growth-trend.v1"
 	RuleConfigurationErrorSignal = "configuration-error-log-signal.v1"
@@ -133,6 +133,7 @@ type PeerMemorySnapshot struct {
 	NoIncreasingTrendContainerIDs []string                 `json:"no_increasing_trend_container_ids"`
 	UnavailableContainerIDs       []string                 `json:"unavailable_container_ids"`
 	ConcurrentGrowth              []ConcurrentMemoryGrowth `json:"concurrent_growth"`
+	HostMemoryComparison          *HostMemoryComparison    `json:"host_memory_comparison,omitempty"`
 }
 
 // ConcurrentMemoryGrowth records the earliest three consecutive query points
@@ -383,6 +384,7 @@ func Analyze(ctx context.Context, input AnalysisInput) (AnalysisResult, error) {
 	seenIDs := make(map[string]struct{}, len(input.Evidence))
 	var latencyEvidence, serviceLatencyEvidence, memoryEvidence, slowQueryEvidence, configurationErrorEvidence []matchedEvidence
 	runtimeMemoryEvidence := make([]matchedEvidence, 0)
+	hostMemoryEvidence := make(map[queryMetadata][]Evidence)
 	latencySourcePresent, memorySourcePresent, memoryUsableSourcePresent, slowQuerySourcePresent, configurationErrorSourcePresent, configurationErrorUsableSourcePresent := false, false, false, false, false, false
 	hostSourcePresent := map[string]bool{}
 	hostUsableSourcePresent := map[string]bool{}
@@ -462,6 +464,9 @@ func Analyze(ctx context.Context, input AnalysisInput) (AnalysisResult, error) {
 			default:
 				templateID := metadata.TemplateID
 				hostSourcePresent[templateID] = true
+				if templateID == hostMemoryTemplateID {
+					hostMemoryEvidence[metadata] = append(hostMemoryEvidence[metadata], item)
+				}
 				if item.Completeness == "MISSING" || item.Completeness == "EXPIRED" {
 					continue
 				}
@@ -750,6 +755,7 @@ func Analyze(ctx context.Context, input AnalysisInput) (AnalysisResult, error) {
 		if err != nil {
 			return AnalysisResult{}, err
 		}
+		hostMemory := alignedHostMemory(memory.evidence, metadata, hostMemoryEvidence)
 		byContainer := make(map[string]runtimeMemoryObservation, len(observations))
 		for _, observation := range observations {
 			byContainer[observation.Observation.EntityID] = observation
@@ -759,7 +765,8 @@ func Analyze(ctx context.Context, input AnalysisInput) (AnalysisResult, error) {
 				continue
 			}
 			comparison := PeerMemorySnapshot{EvidenceID: memory.evidence.ID,
-				ObservedStart: memory.evidence.ObservedStart, ObservedEnd: memory.evidence.ObservedEnd,
+				HostMemoryComparison: hostMemory.compare(observation),
+				ObservedStart:        memory.evidence.ObservedStart, ObservedEnd: memory.evidence.ObservedEnd,
 				ObservedContainerIDs: []string{}, IncreasingContainerIDs: []string{},
 				NoIncreasingTrendContainerIDs: []string{}, UnavailableContainerIDs: []string{},
 				ConcurrentGrowth: []ConcurrentMemoryGrowth{}}

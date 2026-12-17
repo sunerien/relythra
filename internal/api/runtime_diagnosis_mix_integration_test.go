@@ -48,6 +48,10 @@ func TestDiagnosisFromPersistedMixedRuntimePressureMemoryAndRestartEvidence(t *t
 		}
 		return samples
 	}
+	memorySamples := func(values []float64) []prometheus.Sample {
+		points := makeSamples(values)
+		return append([]prometheus.Sample{{Timestamp: start, Value: values[0]}}, points...)
+	}
 	collector, err := runtimeconnector.NewCollector(
 		diagnosisRuntimeMetrics(func(query datasource.NormalizedQuery) prometheus.Result {
 			result := prometheus.Result{SourceReference: prometheusReference, Empty: true}
@@ -57,7 +61,7 @@ func TestDiagnosisFromPersistedMixedRuntimePressureMemoryAndRestartEvidence(t *t
 				result.Series = []prometheus.Series{{Labels: map[string]string{"host_id": hostID, "instance": "node:9100"}, Samples: makeSamples([]float64{0.4, 0.7, 0.95})}}
 			case "prometheus.runtime.host.memory_available.v1":
 				result.Empty = false
-				result.Series = []prometheus.Series{{Labels: map[string]string{"host_id": hostID, "instance": "node:9100"}, Samples: makeSamples([]float64{1024, 900, 700})}}
+				result.Series = []prometheus.Series{{Labels: map[string]string{"host_id": hostID, "instance": "node:9100"}, Samples: memorySamples([]float64{1024, 900, 700, 700, 700})}}
 			case "prometheus.runtime.host.load.v1":
 				result.Empty = false
 				result.Series = []prometheus.Series{{Labels: map[string]string{"host_id": hostID, "instance": "node:9100"}, Samples: makeSamples([]float64{1, 2, 4})}}
@@ -69,10 +73,6 @@ func TestDiagnosisFromPersistedMixedRuntimePressureMemoryAndRestartEvidence(t *t
 				}
 			case "prometheus.runtime.container.memory.v1":
 				result.Empty = false
-				memorySamples := func(values []float64) []prometheus.Sample {
-					points := makeSamples(values)
-					return append([]prometheus.Sample{{Timestamp: start, Value: values[0]}}, points...)
-				}
 				result.Series = []prometheus.Series{
 					{Labels: map[string]string{"id": targetCgroup, "host_id": hostID}, Samples: memorySamples([]float64{100, 120, 140, 140, 140})},
 					{Labels: map[string]string{"id": peerCgroup, "host_id": hostID}, Samples: memorySamples([]float64{200, 200, 200, 200, 200})},
@@ -210,6 +210,13 @@ func TestDiagnosisFromPersistedMixedRuntimePressureMemoryAndRestartEvidence(t *t
 		t.Fatalf("container memory candidate overstated or lost evidence: %+v", envelope.Data.Candidates)
 	}
 	peerSnapshot := memoryCandidate.PeerComparison.Snapshots[0]
+	hostComparison := peerSnapshot.HostMemoryComparison
+	if hostComparison == nil || hostComparison.HostID != hostID ||
+		hostComparison.EvidenceID != evidenceIDsByTemplate["prometheus.runtime.host.memory_available.v1"] ||
+		hostComparison.ConcurrentDecline == nil || !hostComparison.ConcurrentDecline.Start.Equal(start.Add(time.Minute)) ||
+		!hostComparison.ConcurrentDecline.End.Equal(start.Add(3*time.Minute)) {
+		t.Fatalf("incorrect host comparison from persisted metrics: %+v", hostComparison)
+	}
 	if peerSnapshot.EvidenceID != evidenceIDsByTemplate["prometheus.runtime.container.memory.v1"] ||
 		!peerSnapshot.ObservedStart.Equal(start) || !peerSnapshot.ObservedEnd.Equal(end) ||
 		!slices.Contains(peerSnapshot.NoIncreasingTrendContainerIDs, peerContainerID) ||
