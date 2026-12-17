@@ -9,7 +9,7 @@ import (
 )
 
 const (
-	ProofPolicyVersion = "v1.11.0"
+	ProofPolicyVersion = "v1.12.0"
 
 	ProofFaultSlowSQL         = "DATABASE_PERFORMANCE"
 	ProofFaultMemoryLeak      = "CONTAINER_MEMORY_GROWTH_SIGNAL"

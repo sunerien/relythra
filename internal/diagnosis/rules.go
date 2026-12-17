@@ -21,7 +21,7 @@ import (
 )
 
 const (
-	RuleSetVersion               = "v0.16.0"
+	RuleSetVersion               = "v0.17.0"
 	RuleSlowQueryLatency         = "slow-query-latency-correlation.v1"
 	RuleContainerMemoryGrowth    = "container-memory-growth-trend.v1"
 	RuleConfigurationErrorSignal = "configuration-error-log-signal.v1"
@@ -995,11 +995,23 @@ func attachCandidateProof(candidate *Candidate, evidence []Evidence, serviceLate
 	}
 	proofEvidenceSeen := make(map[string]struct{}, len(candidate.SupportEvidenceIDs))
 	var deployment *memoryDeploymentWitness
-	var memoryTrafficIDs []string
+	var oom *memoryOOMWitness
+	var memoryTrafficIDs, memoryEventIDs []string
 	if candidate.FaultType == ProofFaultMemoryLeak {
-		deployment = findMemoryDeploymentWitness(*candidate, evidenceByID, scope, investigationID)
-		if deployment != nil && deployment.status == ProofStatusSatisfied {
-			memoryTrafficIDs = memoryTrafficProofEvidenceIDs(deployment, evidenceByID, *scope)
+		memoryEventIDs = memoryRestartProofEvidenceIDs(candidate.memoryRestartWitnesses)
+		if timeline := findMemoryTimeline(*candidate, evidenceByID, scope, investigationID); timeline != nil {
+			deployment = timeline.deploymentWitness(evidenceByID, *scope)
+			if deployment != nil && deployment.status == ProofStatusSatisfied {
+				memoryTrafficIDs = memoryTrafficProofEvidenceIDs(deployment, evidenceByID, *scope)
+			}
+			// A start record used as release counterevidence cannot also support
+			// the OOM assessment. Preserve the existing restart path and its IDs.
+			if len(memoryEventIDs) == 0 && (deployment == nil || deployment.status != ProofStatusContradicted) {
+				oom = timeline.oomWitness()
+				if oom != nil {
+					memoryEventIDs = oom.evidenceIDs
+				}
+			}
 		}
 	}
 	for _, id := range append(append([]string(nil), policy.MinimumObligationIDs...), policy.HighConfidenceObligationIDs...) {
@@ -1040,7 +1052,7 @@ func attachCandidateProof(candidate *Candidate, evidence []Evidence, serviceLate
 			}
 		}
 		if candidate.FaultType == ProofFaultMemoryLeak && id == "oom_or_restart_after_growth" {
-			proofIDs = memoryRestartProofEvidenceIDs(candidate.memoryRestartWitnesses)
+			proofIDs = memoryEventIDs
 			candidate.SupportEvidenceIDs = appendUnique(candidate.SupportEvidenceIDs, proofIDs...)
 			sort.Strings(candidate.SupportEvidenceIDs)
 		}
@@ -1078,6 +1090,11 @@ func attachCandidateProof(candidate *Candidate, evidence []Evidence, serviceLate
 		proof.Reasons = append(proof.Reasons, "memory_growth_predates_deployment")
 		sort.Strings(proof.Reasons)
 		proof.Explanation += " Memory growth was already observable before deployment and continued across the release."
+	}
+	if oom != nil {
+		proof.Reasons = append(proof.Reasons, "oom_window_after_memory_growth")
+		sort.Strings(proof.Reasons)
+		proof.Explanation += fmt.Sprintf(" Memory growth preceded a positive OOM estimate for (%s, %s]. The exact event time and count remain unknown.", oom.windowStart.Format(time.RFC3339Nano), oom.evaluation.Format(time.RFC3339Nano))
 	}
 	candidate.Confidence = proof.Confidence
 	candidate.ContradictEvidenceIDs = proof.ContradictEvidenceIDs

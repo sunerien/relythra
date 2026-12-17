@@ -696,6 +696,10 @@ func TestDiagnosisPersistedRuntimeGrowthBeforeDeployment(t *testing.T) {
 				value = float64(100 + i)
 			case "prometheus.runtime.container.start_time.v1":
 				value = float64(start.Add(-time.Hour).Unix())
+			case "prometheus.runtime.container.oom_events.v1":
+				if i == 7 {
+					value = 0.75
+				}
 			case "prometheus.runtime.host.memory_available.v1":
 				value = 1024
 			}
@@ -729,6 +733,28 @@ func TestDiagnosisPersistedRuntimeGrowthBeforeDeployment(t *testing.T) {
 	}
 	memoryID := partialID("prometheus:prometheus.runtime.container.memory.v1:v1")
 	startID := partialID("prometheus:prometheus.runtime.container.start_time.v1:v1")
+	oomID := partialID("prometheus:prometheus.runtime.container.oom_events.v1:v1")
+	readCandidate := func() diagnosis.Candidate {
+		t.Helper()
+		response := serve(NewHandler(repository, discardLogger()), http.MethodGet, "/api/v1/investigations/"+investigationID+"/diagnosis")
+		var envelope struct {
+			Data investigationDiagnosis `json:"data"`
+		}
+		if response.Code != http.StatusOK || json.Unmarshal(response.Body.Bytes(), &envelope) != nil || len(envelope.Data.Candidates) != 1 {
+			t.Fatalf("status=%d body=%s", response.Code, response.Body.String())
+		}
+		return envelope.Data.Candidates[0]
+
+	}
+	// Without a deployment, the complete five-minute OOM range follows three
+	// rising samples. All three records still originate from Prometheus.
+	before := readCandidate()
+	support := []string{memoryID, startID, oomID}
+	slices.Sort(support)
+	if before.Confidence != diagnosis.ConfidenceLow || before.Proof == nil || before.Proof.IndependentSourceGroupCount != 1 || !slices.Equal(before.SupportEvidenceIDs, support) {
+		t.Fatalf("lost persisted OOM evidence: %+v", before.Proof)
+	}
+	// The same start record cannot be both support and release counterevidence.
 	finished := start.Add(4 * time.Minute)
 	record, err := store.DeploymentEvidence(ctx, store.DeploymentEvent{
 		ID: deploymentID, ProjectID: registration.Project.ID, ServiceID: serviceID, ReleaseID: reportID, Environment: "prod",
@@ -742,14 +768,7 @@ func TestDiagnosisPersistedRuntimeGrowthBeforeDeployment(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	response := serve(NewHandler(repository, discardLogger()), http.MethodGet, "/api/v1/investigations/"+investigationID+"/diagnosis")
-	var envelope struct {
-		Data investigationDiagnosis `json:"data"`
-	}
-	if response.Code != http.StatusOK || json.Unmarshal(response.Body.Bytes(), &envelope) != nil || len(envelope.Data.Candidates) != 1 {
-		t.Fatalf("status=%d body=%s", response.Code, response.Body.String())
-	}
-	c := envelope.Data.Candidates[0]
+	c := readCandidate()
 	want := []string{startID, release.ID}
 	slices.Sort(want)
 	if c.Confidence != diagnosis.ConfidenceLow || !slices.Equal(c.SupportEvidenceIDs, []string{memoryID}) ||
