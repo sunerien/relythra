@@ -144,3 +144,92 @@ func TestAnalyzeRuntimeMemoryDoesNotSelectADuplicateTarget(t *testing.T) {
 		t.Fatalf("ambiguous target should not select a curve: %+v, %v", result.Candidates, err)
 	}
 }
+
+func TestAnalyzeRuntimeMemoryConcurrentGrowth(t *testing.T) {
+	const targetID = "0123456789abcdef"
+	const peerID = "fedcba9876543210"
+	for _, tc := range []struct {
+		name         string
+		target, peer []float64
+		first        int
+	}{
+		{"same final triple", []float64{1, 1, 1, 1, 1, 1, 2, 3}, []float64{8, 8, 8, 8, 8, 9, 10, 11}, 5},
+		{"disjoint growth", []float64{1, 2, 3, 3, 3, 3, 3, 3}, []float64{8, 8, 8, 8, 8, 8, 9, 10}, -1},
+		{"only two shared points", []float64{1, 2, 3, 3, 3, 3, 3, 3}, []float64{8, 8, 9, 10, 10, 10, 10, 10}, -1},
+		{"later match after different starts", []float64{1, 2, 3, 3, 3, 4, 5, 6}, []float64{8, 8, 9, 10, 10, 11, 12, 13}, 4},
+		{"earliest of multiple matches", []float64{1, 2, 3, 4, 4, 4, 5, 6}, []float64{8, 9, 10, 11, 11, 11, 12, 13}, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			item := memoryDeploymentFixture(t).Evidence[0]
+			editMemoryRestartSummary(t, &item, func(s *runtimeSummary) {
+				target := s.Measurements[0]
+				target.PeerContainerIDs = []string{peerID}
+				peer := target
+				peer.EntityID = peerID
+				peer.PeerContainerIDs = []string{targetID}
+				peer.Measurement.Samples = slices.Clone(target.Measurement.Samples)
+				for i := range target.Measurement.Samples {
+					target.Measurement.Samples[i].Value = tc.target[i]
+					peer.Measurement.Samples[i].Value = tc.peer[i]
+				}
+				slices.Reverse(peer.Measurement.Samples)
+				s.Measurements = []runtimeMeasurementObservation{peer, target}
+			})
+			result, err := Analyze(context.Background(), AnalysisInput{InvestigationID: item.InvestigationID, Evidence: []Evidence{item}})
+			if err != nil || len(result.Candidates) != 2 {
+				t.Fatalf("expected two growth candidates: %+v, %v", result, err)
+			}
+			for _, candidate := range result.Candidates {
+				other := peerID
+				if candidate.EntityID == peerID {
+					other = targetID
+				}
+				snapshot := candidate.PeerComparison.Snapshots[0]
+				if !slices.Equal(snapshot.IncreasingContainerIDs, []string{other}) || candidate.Confidence != ConfidenceLow ||
+					memoryRestartAssessment(t, candidate, "healthy_peer_or_host_comparison").Status != ProofStatusMissing {
+					t.Fatalf("changed trend or confidence: %+v", candidate)
+				}
+				growth := snapshot.ConcurrentGrowth
+				if tc.first < 0 {
+					if len(growth) != 0 {
+						t.Fatalf("false concurrency: %+v", growth)
+					}
+					continue
+				}
+				start := item.ObservedStart.Add(time.Duration(tc.first) * time.Minute)
+				if len(growth) != 1 || growth[0].ContainerID != other || !growth[0].Start.Equal(start) || !growth[0].End.Equal(start.Add(2*time.Minute)) {
+					t.Fatalf("unexpected first shared triple: %+v", growth)
+				}
+			}
+		})
+	}
+}
+
+func TestAnalyzeRuntimeMemoryConcurrentGrowthOrdersPeers(t *testing.T) {
+	item := memoryDeploymentFixture(t).Evidence[0]
+	const first, last = "1234567890abcdef", "fedcba9876543210"
+	editMemoryRestartSummary(t, &item, func(s *runtimeSummary) {
+		target := &s.Measurements[0]
+		target.PeerContainerIDs = []string{last, first}
+		peer := *target
+		peer.PeerContainerIDs = []string{target.EntityID}
+		for _, id := range target.PeerContainerIDs {
+			peer.EntityID = id
+			s.Measurements = append(s.Measurements, peer)
+		}
+	})
+	result, err := Analyze(context.Background(), AnalysisInput{InvestigationID: item.InvestigationID, Evidence: []Evidence{item}})
+	if err != nil || len(result.Candidates) != 3 {
+		t.Fatalf("expected three growth candidates: %+v, %v", result, err)
+	}
+	for _, candidate := range result.Candidates {
+		if candidate.EntityID == "0123456789abcdef" {
+			growth := candidate.PeerComparison.Snapshots[0].ConcurrentGrowth
+			if len(growth) != 2 || growth[0].ContainerID != first || growth[1].ContainerID != last {
+				t.Fatalf("unexpected peer order: %+v", growth)
+			}
+			return
+		}
+	}
+	t.Fatal("missing target candidate")
+}

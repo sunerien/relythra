@@ -630,6 +630,13 @@ func TestDiagnosisFromPersistedRuntimeMemoryPeerEvidence(t *testing.T) {
 		t.Fatalf("peer snapshots lost their distinct observation windows: %+v", target.PeerComparison.Snapshots)
 	}
 	third := target.PeerComparison.Snapshots[2]
+	if first.ConcurrentGrowth == nil || len(first.ConcurrentGrowth) != 0 ||
+		third.ConcurrentGrowth == nil || len(third.ConcurrentGrowth) != 0 ||
+		len(second.ConcurrentGrowth) != 1 || second.ConcurrentGrowth[0].ContainerID != peerContainerID ||
+		!second.ConcurrentGrowth[0].Start.Equal(base.Add(11*time.Minute)) ||
+		!second.ConcurrentGrowth[0].End.Equal(base.Add(13*time.Minute)) {
+		t.Fatalf("incorrect concurrent growth across persisted windows: %+v", target.PeerComparison.Snapshots)
+	}
 	if third.EvidenceID != persistedMemoryEvidenceIDs[2] || !slices.Equal(third.UnavailableContainerIDs, []string{peerContainerID}) ||
 		len(third.ObservedContainerIDs)+len(third.IncreasingContainerIDs)+len(third.NoIncreasingTrendContainerIDs) != 0 ||
 		!slices.Contains(target.MissingRequirements, "healthy_peer_evidence_unavailable") {

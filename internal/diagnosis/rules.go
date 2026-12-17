@@ -21,7 +21,7 @@ import (
 )
 
 const (
-	RuleSetVersion               = "v0.13.0"
+	RuleSetVersion               = "v0.14.0"
 	RuleSlowQueryLatency         = "slow-query-latency-correlation.v1"
 	RuleContainerMemoryGrowth    = "container-memory-growth-trend.v1"
 	RuleConfigurationErrorSignal = "configuration-error-log-signal.v1"
@@ -117,8 +117,7 @@ type latencyLogEvidencePair struct {
 	complete  bool
 }
 
-// PeerMemoryComparison reports only whether the observed memory series rises
-// over the sampled window. It does not label peers healthy or unhealthy.
+// PeerMemoryComparison describes sampled trends, not peer health.
 type PeerMemoryComparison struct {
 	Snapshots []PeerMemorySnapshot `json:"snapshots"`
 }
@@ -126,13 +125,22 @@ type PeerMemoryComparison struct {
 // PeerMemorySnapshot keeps classifications scoped to the Evidence window that
 // supports them, so separate observations cannot create contradictory unions.
 type PeerMemorySnapshot struct {
-	EvidenceID                    string    `json:"evidence_id"`
-	ObservedStart                 time.Time `json:"observed_start"`
-	ObservedEnd                   time.Time `json:"observed_end"`
-	ObservedContainerIDs          []string  `json:"observed_container_ids"`
-	IncreasingContainerIDs        []string  `json:"increasing_container_ids"`
-	NoIncreasingTrendContainerIDs []string  `json:"no_increasing_trend_container_ids"`
-	UnavailableContainerIDs       []string  `json:"unavailable_container_ids"`
+	EvidenceID                    string                   `json:"evidence_id"`
+	ObservedStart                 time.Time                `json:"observed_start"`
+	ObservedEnd                   time.Time                `json:"observed_end"`
+	ObservedContainerIDs          []string                 `json:"observed_container_ids"`
+	IncreasingContainerIDs        []string                 `json:"increasing_container_ids"`
+	NoIncreasingTrendContainerIDs []string                 `json:"no_increasing_trend_container_ids"`
+	UnavailableContainerIDs       []string                 `json:"unavailable_container_ids"`
+	ConcurrentGrowth              []ConcurrentMemoryGrowth `json:"concurrent_growth"`
+}
+
+// ConcurrentMemoryGrowth records the earliest three consecutive query points
+// at which both the target and the named peer show strictly rising memory.
+type ConcurrentMemoryGrowth struct {
+	ContainerID string    `json:"container_id"`
+	Start       time.Time `json:"start"`
+	End         time.Time `json:"end"`
 }
 
 type queryMetadata struct {
@@ -753,7 +761,8 @@ func Analyze(ctx context.Context, input AnalysisInput) (AnalysisResult, error) {
 			comparison := PeerMemorySnapshot{EvidenceID: memory.evidence.ID,
 				ObservedStart: memory.evidence.ObservedStart, ObservedEnd: memory.evidence.ObservedEnd,
 				ObservedContainerIDs: []string{}, IncreasingContainerIDs: []string{},
-				NoIncreasingTrendContainerIDs: []string{}, UnavailableContainerIDs: []string{}}
+				NoIncreasingTrendContainerIDs: []string{}, UnavailableContainerIDs: []string{},
+				ConcurrentGrowth: []ConcurrentMemoryGrowth{}}
 			for peerID, links := range observation.PeerLinks {
 				peer, exists := byContainer[peerID]
 				if !exists || !observation.CompleteGrid || !peer.CompleteGrid ||
@@ -764,6 +773,9 @@ func Analyze(ctx context.Context, input AnalysisInput) (AnalysisResult, error) {
 				comparison.ObservedContainerIDs = append(comparison.ObservedContainerIDs, peerID)
 				if peer.Increasing {
 					comparison.IncreasingContainerIDs = append(comparison.IncreasingContainerIDs, peerID)
+					if growth, ok := firstConcurrentGrowth(observation.Observation, peer.Observation); ok {
+						comparison.ConcurrentGrowth = append(comparison.ConcurrentGrowth, growth)
+					}
 				} else {
 					comparison.NoIncreasingTrendContainerIDs = append(comparison.NoIncreasingTrendContainerIDs, peerID)
 				}
@@ -772,6 +784,9 @@ func Analyze(ctx context.Context, input AnalysisInput) (AnalysisResult, error) {
 			sort.Strings(comparison.IncreasingContainerIDs)
 			sort.Strings(comparison.NoIncreasingTrendContainerIDs)
 			sort.Strings(comparison.UnavailableContainerIDs)
+			sort.Slice(comparison.ConcurrentGrowth, func(i, j int) bool {
+				return comparison.ConcurrentGrowth[i].ContainerID < comparison.ConcurrentGrowth[j].ContainerID
+			})
 			key := fmt.Sprintf("%s\x00%s\x00%s\x00%d\x00%s", metadata.HostID, metadata.Service, metadata.Environment, metadata.MappingVersion, observation.Observation.EntityID)
 			candidate := runtimeMemoryCandidates[key]
 			if candidate == nil {
@@ -1762,8 +1777,26 @@ func memoryRestartProofEvidenceIDs(witnesses []memoryRestartWitness) []string {
 	return uniqueSorted(partialIDs)
 }
 
-func analyzeMemorySamples(input []prometheusconnector.Sample, item Evidence, step time.Duration) (bool, bool, error) {
-	samples := append([]prometheusconnector.Sample(nil), input...)
+// Both observations have been sorted and validated against the same complete
+// grid. Search all triples, since the first rises can occur at different times.
+func firstConcurrentGrowth(target, peer runtimeMeasurementObservation) (ConcurrentMemoryGrowth, bool) {
+	a, b := target.Measurement.Samples, peer.Measurement.Samples
+	for i := 2; i < len(a); i++ {
+		if risingMemoryTriple(a, i) && risingMemoryTriple(b, i) {
+			return ConcurrentMemoryGrowth{ContainerID: peer.EntityID, Start: a[i-2].Timestamp, End: a[i].Timestamp}, true
+		}
+	}
+	return ConcurrentMemoryGrowth{}, false
+}
+
+func risingMemoryTriple(samples []prometheusconnector.Sample, end int) bool {
+	first, second, third := samples[end-2], samples[end-1], samples[end]
+	return first.Timestamp.Before(second.Timestamp) && second.Timestamp.Before(third.Timestamp) &&
+		first.Value < second.Value && second.Value < third.Value
+}
+
+// Sort the locally decoded samples in place for subsequent peer comparisons.
+func analyzeMemorySamples(samples []prometheusconnector.Sample, item Evidence, step time.Duration) (bool, bool, error) {
 	for _, sample := range samples {
 		if sample.Timestamp.IsZero() || sample.Timestamp.Before(item.ObservedStart) || sample.Timestamp.After(item.ObservedEnd) ||
 			math.IsNaN(sample.Value) || math.IsInf(sample.Value, 0) || sample.Value < 0 {
@@ -1775,11 +1808,8 @@ func analyzeMemorySamples(input []prometheusconnector.Sample, item Evidence, ste
 	// cannot be used for a comparison against another container.
 	complete := len(samples) >= 3 && completeRuntimeGrid(item, step, samples)
 	for index := 2; index < len(samples); index++ {
-		first, second, third := samples[index-2], samples[index-1], samples[index]
-		if first.Timestamp.Before(second.Timestamp) && second.Timestamp.Before(third.Timestamp) {
-			if first.Value < second.Value && second.Value < third.Value {
-				return true, complete, nil
-			}
+		if risingMemoryTriple(samples, index) {
+			return true, complete, nil
 		}
 	}
 	return false, complete, nil
