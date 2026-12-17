@@ -548,3 +548,88 @@ func TestRuntimeSourceReferencesMatchEvidenceBudgetFixtures(t *testing.T) {
 		})
 	}
 }
+
+func TestReadinessQueryKeepsSeparateInstancesAndFreshProbes(t *testing.T) {
+	query := validQuery("prometheus.service.readiness.v1")
+	query.Start = query.End.Add(-query.Step)
+	const labels = `"job":"demo","project":"relythra-demo","env":"prod","service":"checkout-api","host_id":"demo-host","host":"demo-host","runtime_type":"docker-compose","release":"baseline","instance":"private-address"`
+	server, _ := newCountingServer(t, `{"status":"success","data":{"resultType":"matrix","result":[
+		{"metric":{`+labels+`,"container":"one"},"values":[[1793772270,"1"],[1793772300,"0"]]},
+		{"metric":{`+labels+`,"container":"two","exported_host":"demo-host"},"values":[[1793772270,"1"],[1793772300,"1"]]}
+	]}}`)
+	result, err := newTestConnector(t, server, nil).Query(context.Background(), Target{Endpoint: server.URL}, query)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Partial || result.Empty || result.Unit != "boolean" || len(result.Series) != 2 {
+		t.Fatalf("expected two complete series: %+v", result)
+	}
+	for i, name := range []string{"one", "two"} {
+		s := result.Series[i]
+		if s.Labels["container"] != name || s.Labels["release"] != "baseline" || s.Labels["host_id"] != "demo-host" ||
+			s.Labels["instance"] != "" || s.Labels["exported_host"] != "" ||
+			len(s.Samples) != 2 || s.Samples[1].Value != float64(i) {
+			t.Fatalf("incorrect instance evidence: %+v", s)
+		}
+	}
+	for _, metric := range []string{"demo_service_info", "demo_service_ready", "demo_service_readiness_timestamp_seconds"} {
+		if !strings.Contains(result.Query, metric+`{service="checkout-api",env="prod",job="demo",runtime_type="docker-compose"}`) {
+			t.Errorf("unscoped metric %s in %s", metric, result.Query)
+		}
+	}
+	for _, term := range []string{"time() - ", ">= 0", "< 15", "== 1"} {
+		if !strings.Contains(result.Query, term) {
+			t.Errorf("missing freshness or identity check %q: %s", term, result.Query)
+		}
+	}
+}
+
+func TestReadinessQueryFlagsConflictingScrapeTargets(t *testing.T) {
+	query := validQuery("prometheus.service.readiness.v1")
+	query.QueryType, query.Start, query.Step, query.MaxPoints = datasource.QueryTypeInstant, query.End, 0, 1
+	const labels = `"job":"demo","project":"relythra-demo","env":"prod","service":"checkout-api","host_id":"demo-host","host":"demo-host","runtime_type":"docker-compose","release":"baseline","container":"one"`
+	server, _ := newCountingServer(t, `{"status":"success","data":{"resultType":"vector","result":[
+		{"metric":{`+labels+`,"instance":"a"},"value":[1793772300,"0"]},
+		{"metric":{`+labels+`,"instance":"b"},"value":[1793772300,"1"]}
+	]}}`)
+	result, err := newTestConnector(t, server, nil).Query(context.Background(), Target{Endpoint: server.URL}, query)
+	if err != nil || !result.Partial || len(result.Warnings) == 0 || len(result.Series) != 2 {
+		t.Fatalf("ambiguous observations should be retained as partial: %+v err=%v", result, err)
+	}
+}
+
+func TestReadinessQueryRejectsInvalidSeriesAndMarksGaps(t *testing.T) {
+	query := validQuery("prometheus.service.readiness.v1")
+	query.Start = query.End.Add(-query.Step)
+	const valid = `{"status":"success","data":{"resultType":"matrix","result":[{"metric":{"job":"demo","project":"relythra-demo","service":"checkout-api","env":"prod","runtime_type":"docker-compose","host":"demo-host","host_id":"demo-host","container":"one","release":"baseline"},"values":[[1793772270,"0"],[1793772300,"1"]]}]}}`
+	for _, tc := range []struct {
+		name, before, after string
+		keep                bool
+	}{
+		{"wrong service", "checkout-api", "other", false},
+		{"wrong env", "prod", "stage", false},
+		{"host mismatch", `"host_id":"demo-host"`, `"host_id":"other"`, false},
+		{"exported host mismatch", `"host":"demo-host"`, `"host":"demo-host","exported_host":"other-host"`, false},
+		{"empty exported host", `"host":"demo-host"`, `"host":"demo-host","exported_host":""`, false},
+		{"exported mismatch", `"env":"prod"`, `"env":"prod","exported_env":"other"`, false},
+		{"missing release", "baseline", "", false},
+		{"missing container", `"container":"one"`, `"container":""`, false},
+		{"non finite", `"1"`, `"NaN"`, false},
+		{"non binary", `"1"`, `"2"`, false},
+		{"duplicate", "1793772300", "1793772270", false},
+		{"off grid", "1793772300", "1793772299", false},
+		{"out of bounds", "1793772300", "1793772330", false},
+		{"missing probe", `[1793772270,"0"],`, "", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server, _ := newCountingServer(t, strings.Replace(valid, tc.before, tc.after, 1))
+			result, err := newTestConnector(t, server, nil).Query(context.Background(), Target{Endpoint: server.URL}, query)
+			if err != nil || !result.Partial || result.Empty == tc.keep || len(result.Warnings) == 0 {
+				t.Fatalf("expected incomplete evidence, keep=%v: %+v err=%v", tc.keep, result, err)
+			}
+			if tc.keep && (len(result.Series[0].Samples) != 1 || result.Series[0].Samples[0].Value != 1) {
+				t.Fatal("missing probe was filled")
+			}
+		})
+	}
+}

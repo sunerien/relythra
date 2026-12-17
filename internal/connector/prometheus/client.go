@@ -279,6 +279,7 @@ func (connector *Connector) Query(ctx context.Context, target Target, query data
 	totalPoints := 0
 	allSeriesStale := true
 	staleAfter := max(2*query.Step, 2*time.Minute)
+	seenReadiness := make(map[[4]string]struct{})
 	for index, rawSeries := range parsed.Data.Result {
 		if index >= query.MaxSeries {
 			result.Partial = true
@@ -295,6 +296,26 @@ func (connector *Connector) Query(ctx context.Context, target Target, query data
 			result.Partial = true
 			addWarning(&result.Warnings, "one or more series had no valid samples")
 			continue
+		}
+		if query.TemplateID == readinessTemplateID {
+			labels, ok := readinessLabels(series.Labels, query)
+			if !ok || len(series.Samples) != len(rawSeries.Values) || !validReadinessSamples(series.Samples, query) {
+				result.Partial = true
+				addWarning(&result.Warnings, "invalid readiness identity or samples")
+				continue
+			}
+			series.Labels = labels
+			// Service, environment and runtime are fixed by this query.
+			key := [4]string{labels["project"], labels["host_id"], labels["container"], labels["release"]}
+			if _, duplicate := seenReadiness[key]; duplicate {
+				result.Partial = true
+				addWarning(&result.Warnings, "duplicate readiness instance identity")
+			}
+			seenReadiness[key] = struct{}{}
+			if queryType == datasource.QueryTypeRange && len(series.Samples) != int(query.End.Sub(query.Start)/query.Step)+1 {
+				result.Partial = true
+				addWarning(&result.Warnings, "incomplete readiness sample grid")
+			}
 		}
 		if totalPoints+len(series.Samples) > datasource.MaxQueryTotalPoints {
 			remaining := datasource.MaxQueryTotalPoints - totalPoints
@@ -424,6 +445,50 @@ func parseSeries(raw rawSeries, maxPoints int) (Series, error) {
 	return series, nil
 }
 
+const readinessTemplateID = "prometheus.service.readiness.v1"
+
+// Keep the explicit application identity, never the scrape address or arbitrary
+// exporter labels. A target label can shadow a conflicting exported label.
+func readinessLabels(labels map[string]string, query datasource.NormalizedQuery) (map[string]string, bool) {
+	if labels["service"] != query.Service || labels["env"] != query.Environment ||
+		labels["job"] != "demo" || labels["runtime_type"] != "docker-compose" || labels["host"] != labels["host_id"] {
+		return nil, false
+	}
+	// Only host_id survives projection, so check the exporter's host first.
+	if exported, ok := labels["exported_host"]; ok && exported != labels["host"] {
+		return nil, false
+	}
+	identity := make(map[string]string, 7)
+	for _, key := range []string{"project", "service", "env", "host_id", "container", "release", "runtime_type"} {
+		value := labels[key]
+		if value == "" || strings.TrimSpace(value) != value || strings.ContainsAny(value, "\x00\r\n") {
+			return nil, false
+		}
+		if exported, ok := labels["exported_"+key]; ok && exported != value {
+			return nil, false
+		}
+		identity[key] = value
+	}
+	return identity, true
+}
+
+func validReadinessSamples(samples []Sample, query datasource.NormalizedQuery) bool {
+	for i, sample := range samples {
+		if sample.Value != 0 && sample.Value != 1 {
+			return false
+		}
+		if query.QueryType == datasource.QueryTypeInstant {
+			return len(samples) == 1 && sample.Timestamp.Equal(query.End)
+		}
+		if sample.Timestamp.Before(query.Start) || sample.Timestamp.After(query.End) ||
+			sample.Timestamp.Sub(query.Start)%query.Step != 0 ||
+			(i > 0 && !sample.Timestamp.After(samples[i-1].Timestamp)) {
+			return false
+		}
+	}
+	return true
+}
+
 func buildExpression(query datasource.NormalizedQuery) (string, string, error) {
 	if query.TemplateID == "" || query.Version != 1 {
 		return "", "", errors.New("template ID or version is invalid")
@@ -439,6 +504,12 @@ func buildExpression(query datasource.NormalizedQuery) (string, string, error) {
 		return failures + " / clamp_min(" + all + ", 1e-12)", "ratio", nil
 	case "prometheus.service.request_rate.v1":
 		return "sum by (route) (rate(demo_http_requests_total{" + selector + "}[5m]))", "requests_per_second", nil
+	case readinessTemplateID:
+		// Full label-set matching keeps different releases and replicas separate.
+		scope := "{" + selector + `,job="demo",runtime_type="docker-compose"}`
+		age := "(time() - demo_service_readiness_timestamp_seconds" + scope + ")"
+		return "demo_service_ready" + scope + " and (demo_service_info" + scope + " == 1)" +
+			" and (" + age + " >= 0) and (" + age + " < 15)", "boolean", nil
 	case "prometheus.container.cpu.v1":
 		return "sum by (container) (rate(container_cpu_usage_seconds_total{" + selector + "}[5m]))", "cores", nil
 	case "prometheus.container.memory.v1":

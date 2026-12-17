@@ -80,6 +80,14 @@ demo_service_ready{job="demo"} and demo_service_info
 
 `make demo-smoke` 在库存表缺失和演示数据库停机时分别等待两个服务上报 0，恢复后等待两者上报 1。就绪仅代表探测时依赖可用。`release` 来自演示配置，`container` 来自 hostname。两者不能证明镜像版本或 cgroup 归属，当前诊断规则不据此认定健康对照。
 
+#### 在调查中核对就绪证据
+
+`make demo-smoke` 在隔离的 inventory Prometheus 映射中授权 `prometheus.service.readiness.v1`。Runtime 场景在停止 inventory 触发告警后，通过时间线和证据详情核对停止前的探测样本。服务停止后可能无法抓取指标，这种缺口不能填成 0。
+
+手工启用时，在对应项目、服务、环境的 Prometheus 映射中保留原有模板并追加此 ID。更新映射要带当前 `expected_version`。只配置 Runtime 映射不会启用这个查询。Worker 按 2 分钟步长查询，每次最多保留 2 条序列。每个点只描述求值时刻前 15 秒内的最近一次探测，无法证明两个采样点之间的状态。
+
+固定查询限定 `job="demo"`、`runtime_type="docker-compose"` 和请求中的服务、环境。就绪值、值为 1 的实例信息和有效期内的探测时间必须匹配全部标签。证据只保留 `project`、`service`、`env`、`host_id`、`container`、`release`、`runtime_type`。主机或导出标签冲突、非法值、重复或偏离步长的时间点会使该序列被丢弃。缺点、超限或多个抓取目标报告同一实例和发布时标记采集不完整，不合并实例或填补空值。没有有效样本时记录缺失。
+
 ### 宿主机与容器观测
 
 node_exporter 只读挂载 `/proc` 与 `/sys`，采集 CPU、内存、负载与时间；不挂整个宿主机根目录，宿主机磁盘容量当前不可用，不能输出磁盘根因证据。cAdvisor 仅挂只读 `/sys`，在无 Socket/无 privileged 条件下提供原始 cgroup 内存/CPU；连接器额外尝试查询 OOM 计数和启动时间，但这些指标在当前环境中可能缺失；Prometheus 用 `host_id` 标识逻辑宿主机，并加入 `mapping_status=raw_cgroup_only`。Runtime Connector 会按逻辑主机和原始 cgroup 的摘要区分资源实体，无法可靠映射时保留缺口，不会返回明文 cgroup 路径或推断 Compose 服务名。Loki 中匹配 restart/OOM 关键词的应用日志只作为未验证日志证据，不代表 Docker 生命周期事件；缺少日志或指标不会解释为零或健康。Docker Desktop 的 node_exporter 观测对象是 Linux VM，不是 macOS 宿主机。系统不支持 Kubernetes Pod/Node/Eviction。Runtime Connector 已接入采集 Worker：只有当 Runtime 映射包含 `runtime.containers.v1`、`runtime.host.v1`、`runtime.events.v1`，并且存在同作用域 Prometheus/Loki 映射时，Worker 才查询并持久化 8 类 Runtime Evidence；缺少任一依赖会写入结构化缺口。`make demo-smoke` 现在验证同一 Investigation 中的 8 类 Runtime HOST Evidence、来源链接和 Evidence 深链。演示映射不提供显式 cgroup 到服务的 `container_mappings`，因此不能据此声称已验证容器到服务的完整映射、健康 peer 或 Docker 生命周期事件；这些限制必须以 Evidence 的 PARTIAL/MISSING 状态和缺口展示。Agent 和工作台仍不消费 Runtime 连接器。Runtime Connector 独立请求默认每模板最多 10 条序列、240 个点；Worker 根据查询时间窗动态选择最多 100 条序列和所需点数，七个模板合计始终不超过 20,000 点；显式映射的 peer 组另限 16 个实体，以约束全连接 peer 元数据并保护单条 Evidence 的 64 KiB 上限。超出 peer 组上限时保留排序靠前的有效映射与闭合 peer 关系，并写入部分采集缺口；raw cgroup 查询最多使用 100 条序列预算。规范化时按实际 JSON 大小核算 64 KiB 上限，先压缩样本与 OOM 窗口；压缩到下限后仍超限时，按规范排序省略末尾 raw cgroup 测量及其派生 OOM 窗口，并记录 `omitted_raw_cgroups` 数量、`runtime_raw_cgroups_truncated`、`runtime_evidence_payload_truncated` 和 `PARTIAL`。保留的测量继续携带完整来源链接与首末样本。演示在注入前与触发告警前统计 cAdvisor 内存序列，同时检查 100 条查询上限和共享夹具规定的 64 个 raw cgroup 序列化安全容量。Go 回归通过真实 Evidence 规范化器证明该保守容量在 400 字节来源引用、纳秒时间和数值边界下保留全部候选，保证增长目标不会因实体省略而消失；超限时提前明确失败。该演示容量只适用于固定演示来源和元数据。宿主机筛选在上游截断之后进行，可能遗漏目标主机，不能据此判定其没有运行实例；数据源必须由调用方预先授权，本库不提供项目隔离。存在服务映射、健康 peer 和生命周期事件缺口时始终返回 partial。Delay、Stale 和 LastObservedAt 只描述范围查询返回的求值时间覆盖，不代表 exporter 实际采集延迟或机器健康；实际 scrape 新鲜度未验证，返回 `exporter_scrape_freshness_unavailable`。未来时间戳的启动证据会保留原始样本并标记 clock skew，不生成实例身份。
