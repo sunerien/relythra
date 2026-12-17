@@ -5,6 +5,8 @@ import (
 	"time"
 )
 
+const oomEstimateWindow = 5 * time.Minute
+
 const containerOOMTemplateID = "prometheus.runtime.container.oom_events.v1"
 
 type memoryOOMWitness struct {
@@ -42,7 +44,7 @@ func (timeline *memoryTimeline) oomWitness() *memoryOOMWitness {
 		if sample.Value <= 0 {
 			continue
 		}
-		boundary := sample.Timestamp.Add(-5 * time.Minute)
+		boundary := sample.Timestamp.Add(-oomEstimateWindow)
 		for next < len(timeline.samples) && !timeline.samples[next].Timestamp.After(boundary) {
 			next++
 		}

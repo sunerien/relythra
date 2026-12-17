@@ -28,28 +28,33 @@ type hostMemoryCurve struct {
 
 // Match the full runtime scope and window before checking quality. Two
 // snapshots of that window have no authoritative correction ordering.
-func alignedHostMemory(memory Evidence, metadata queryMetadata, hosts map[queryMetadata][]Evidence) *hostMemoryCurve {
+func alignedRuntimeMetric(memory Evidence, metadata queryMetadata, metrics map[queryMetadata][]Evidence, template string) (Evidence, bool) {
 	if metadata.Environment == "" {
-		return nil
+		return Evidence{}, false
 	}
-	metadata.TemplateID = hostMemoryTemplateID
-	var host Evidence
-	for _, item := range hosts[metadata] {
+	metadata.TemplateID = template
+	var match Evidence
+	for _, item := range metrics[metadata] {
 		if !item.ObservedStart.Equal(memory.ObservedStart) || !item.ObservedEnd.Equal(memory.ObservedEnd) {
 			continue
 		}
-		if host.ID != "" {
-			return nil
+		if match.ID != "" {
+			return Evidence{}, false
 		}
-		host = item
+		match = item
 	}
-	if host.EntityID == nil || *host.EntityID != metadata.HostID ||
-		(host.Completeness != "COMPLETE" && host.Completeness != "PARTIAL") ||
-		host.IndependenceGroup != "prometheus:"+hostMemoryTemplateID+":v1" {
-		return nil
+	if match.EntityID == nil || *match.EntityID != metadata.HostID ||
+		(match.Completeness != "COMPLETE" && match.Completeness != "PARTIAL") ||
+		match.IndependenceGroup != "prometheus:"+template+":v1" {
+		return Evidence{}, false
 	}
 	step := runtimeMetricStep(memory)
-	if step == 0 || step != runtimeMetricStep(host) {
+	return match, step != 0 && step == runtimeMetricStep(match)
+}
+
+func alignedHostMemory(memory Evidence, metadata queryMetadata, metrics map[queryMetadata][]Evidence) *hostMemoryCurve {
+	host, ok := alignedRuntimeMetric(memory, metadata, metrics, hostMemoryTemplateID)
+	if !ok {
 		return nil
 	}
 	// Runtime always carries batch gaps for exporter freshness and peer health.
@@ -66,7 +71,7 @@ func alignedHostMemory(memory Evidence, metadata queryMetadata, hosts map[queryM
 		return nil
 	}
 	samples, ok := orderedMemoryDeploymentSamples(host, m.Samples)
-	if !ok || !completeRuntimeGrid(host, step, samples) {
+	if !ok || !completeRuntimeGrid(host, runtimeMetricStep(host), samples) {
 		return nil
 	}
 	return &hostMemoryCurve{hostID: metadata.HostID, evidenceID: host.ID, samples: samples}
