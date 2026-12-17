@@ -21,7 +21,7 @@ import (
 )
 
 const (
-	RuleSetVersion               = "v0.18.0"
+	RuleSetVersion               = "v0.19.0"
 	RuleSlowQueryLatency         = "slow-query-latency-correlation.v1"
 	RuleContainerMemoryGrowth    = "container-memory-growth-trend.v1"
 	RuleConfigurationErrorSignal = "configuration-error-log-signal.v1"
@@ -69,6 +69,7 @@ type Evidence struct {
 type ServiceScope struct {
 	InvestigationID string
 	ProjectID       string
+	ProjectSlug     string
 	ServiceID       string
 	ServiceSlug     string
 	Environment     string
@@ -165,6 +166,7 @@ type lokiSummary struct {
 }
 
 type runtimeMeasurementObservation struct {
+	ReadinessBinding json.RawMessage              `json:"readiness_binding,omitempty"`
 	EntityType       string                       `json:"entity_type"`
 	EntityID         string                       `json:"entity_id"`
 	HostID           string                       `json:"host_id"`
@@ -385,6 +387,7 @@ func Analyze(ctx context.Context, input AnalysisInput) (AnalysisResult, error) {
 	seenIDs := make(map[string]struct{}, len(input.Evidence))
 	var latencyEvidence, serviceLatencyEvidence, memoryEvidence, slowQueryEvidence, configurationErrorEvidence []matchedEvidence
 	runtimeMemoryEvidence := make([]matchedEvidence, 0)
+	var readinessEvidence []Evidence
 	comparisonMetrics := make(map[queryMetadata][]Evidence)
 	latencySourcePresent, memorySourcePresent, memoryUsableSourcePresent, slowQuerySourcePresent, configurationErrorSourcePresent, configurationErrorUsableSourcePresent := false, false, false, false, false, false
 	hostSourcePresent := map[string]bool{}
@@ -510,6 +513,11 @@ func Analyze(ctx context.Context, input AnalysisInput) (AnalysisResult, error) {
 		metadata, recognized, err := registeredTemplate(item)
 		if err != nil {
 			return AnalysisResult{}, err
+		}
+		// Count corrections before filtering on version or completeness.
+		if item.SourceType == "PROMETHEUS" && metadata.TemplateID == readinessTemplateID {
+			readinessEvidence = append(readinessEvidence, item)
+			continue
 		}
 		if !recognized {
 			continue
@@ -757,12 +765,17 @@ func Analyze(ctx context.Context, input AnalysisInput) (AnalysisResult, error) {
 		if metadata.Runtime != "docker-compose" || metadata.HostID != *memory.evidence.EntityID || metadata.MappingVersion < 1 || metadata.Service == "" || metadata.UnderlyingSource != "PROMETHEUS" {
 			continue
 		}
-		observations, err := findRuntimeContainerMemoryTrends(memory.evidence, metadata)
+		var summary runtimeSummary
+		if err := json.Unmarshal(memory.evidence.ValueSummary, &summary); err != nil {
+			return AnalysisResult{}, fmt.Errorf("%w: decode runtime container memory Evidence", ErrInvalidInput)
+		}
+		observations, err := findRuntimeContainerMemoryTrends(memory.evidence, metadata, summary)
 		if err != nil {
 			return AnalysisResult{}, err
 		}
 		hostMemory := alignedHostMemory(memory.evidence, metadata, comparisonMetrics)
 		peerRuntime := peerRuntimeByContainer(memory.evidence, metadata, comparisonMetrics)
+		attachPeerReadiness(peerRuntime, memory.evidence, metadata, summary, input.Scope, readinessEvidence)
 		byContainer := make(map[string]runtimeMemoryObservation, len(observations))
 		for _, observation := range observations {
 			byContainer[observation.Observation.EntityID] = observation
@@ -1737,11 +1750,7 @@ func mappedContainerMeasurements(summary runtimeSummary, metadata queryMetadata)
 	return observations
 }
 
-func findRuntimeContainerMemoryTrends(item Evidence, metadata queryMetadata) ([]runtimeMemoryObservation, error) {
-	var summary runtimeSummary
-	if err := json.Unmarshal(item.ValueSummary, &summary); err != nil {
-		return nil, fmt.Errorf("%w: decode runtime container memory Evidence", ErrInvalidInput)
-	}
+func findRuntimeContainerMemoryTrends(item Evidence, metadata queryMetadata, summary runtimeSummary) ([]runtimeMemoryObservation, error) {
 	step := runtimeMetricStep(item)
 	observations := make([]runtimeMemoryObservation, 0)
 	for _, observation := range mappedContainerMeasurements(summary, metadata) {

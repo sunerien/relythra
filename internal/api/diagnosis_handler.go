@@ -60,6 +60,7 @@ func (handler *handler) getInvestigationDiagnosis(w http.ResponseWriter, r *http
 	var scope *diagnosis.ServiceScope
 	if registration.InvestigationID == id && registration.MappingStatus == "MATCHED" && registration.Service != nil && registration.Environment != nil {
 		scope = &diagnosis.ServiceScope{
+			ProjectSlug:     registration.Project.Slug,
 			InvestigationID: id, ProjectID: registration.Project.ID, ServiceID: registration.Service.ID,
 			ServiceSlug: registration.Service.Slug, Environment: *registration.Environment,
 		}

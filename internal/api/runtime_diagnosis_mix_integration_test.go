@@ -14,6 +14,7 @@ import (
 	runtimeconnector "github.com/Weiki886/relythra/internal/connector/runtime"
 	"github.com/Weiki886/relythra/internal/datasource"
 	"github.com/Weiki886/relythra/internal/diagnosis"
+	"github.com/Weiki886/relythra/internal/evidence"
 	"github.com/Weiki886/relythra/internal/security/redact"
 	"github.com/Weiki886/relythra/internal/store"
 )
@@ -39,7 +40,7 @@ func TestDiagnosisFromPersistedMixedRuntimePressureMemoryAndRestartEvidence(t *t
 	const lokiReference = "https://loki.example.test/loki/api/v1/query_range"
 	mappings := []datasource.RuntimeContainerMapping{
 		{HostID: hostID, CgroupID: targetCgroup},
-		{HostID: hostID, CgroupID: peerCgroup},
+		{HostID: hostID, CgroupID: peerCgroup, ReadinessBinding: &datasource.ReadinessBinding{Container: "checkout-peer-1", Release: "release-42"}},
 	}
 	makeSamples := func(values []float64) []prometheus.Sample {
 		samples := make([]prometheus.Sample, len(values))
@@ -159,6 +160,23 @@ func TestDiagnosisFromPersistedMixedRuntimePressureMemoryAndRestartEvidence(t *t
 		evidenceIDsByTemplate[parameters.TemplateID] = item.ID
 	}
 
+	readiness, inserted, err := repository.PersistPrometheusEvidence(ctx, prometheus.Result{
+		TemplateID: "prometheus.service.readiness.v1", TemplateVersion: 1,
+		Service: "checkout-api", Environment: "prod", QueryType: "range", Unit: "boolean",
+		Query: "fixed readiness query", SourceReference: prometheusReference,
+		Start: start, End: end, Step: time.Minute,
+		Series: []prometheus.Series{{
+			Labels: map[string]string{"project": "diagnosis", "service": "checkout-api", "env": "prod", "runtime_type": "docker-compose",
+				"host_id": hostID, "container": "checkout-peer-1", "release": "release-42"},
+			Samples: fullSamples([]float64{1, 1, 0, 1, 1}),
+		}},
+	}, evidence.PrometheusEvidenceContext{
+		InvestigationID: investigationID, EntityType: "SERVICE", EntityID: serviceID, CollectedAt: end.Add(time.Minute),
+	}, filter)
+	if err != nil || !inserted {
+		t.Fatalf("persist readiness: %v, inserted=%v", err, inserted)
+	}
+
 	response := serve(NewHandler(repository, discardLogger()), http.MethodGet,
 		"/api/v1/investigations/"+investigationID+"/diagnosis")
 	if response.Code != http.StatusOK {
@@ -212,6 +230,7 @@ func TestDiagnosisFromPersistedMixedRuntimePressureMemoryAndRestartEvidence(t *t
 	}
 	peer := peerSnapshot.PeerRuntime[0]
 	if peer.ContainerID != peerContainerID || peer.StartTimeChanged == nil || *peer.StartTimeChanged ||
+		peer.ReadyAtAllSamples == nil || *peer.ReadyAtAllSamples || peer.ReadinessEvidenceID != readiness.ID ||
 		peer.PositiveOOMWindow == nil || !*peer.PositiveOOMWindow ||
 		peer.StartTimeEvidenceID != evidenceIDsByTemplate["prometheus.runtime.container.start_time.v1"] ||
 		peer.OOMEvidenceID != evidenceIDsByTemplate["prometheus.runtime.container.oom_events.v1"] {
@@ -245,7 +264,7 @@ func TestDiagnosisFromPersistedMixedRuntimePressureMemoryAndRestartEvidence(t *t
 	if !slices.Equal(restartCandidate.SupportEvidenceIDs, expectedRestartIDs) {
 		t.Fatalf("restart Evidence IDs = %v, want %v", restartCandidate.SupportEvidenceIDs, expectedRestartIDs)
 	}
-	for _, private := range []string{prometheusReference, lokiReference, targetCgroup, peerCgroup} {
+	for _, private := range []string{prometheusReference, lokiReference, targetCgroup, peerCgroup, "checkout-peer-1", "release-42"} {
 		if strings.Contains(response.Body.String(), private) {
 			t.Fatalf("diagnosis leaked %q", private)
 		}
