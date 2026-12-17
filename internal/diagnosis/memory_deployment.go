@@ -27,9 +27,18 @@ type memoryDeploymentWitness struct {
 	samples     []prometheusconnector.Sample
 }
 
+type memoryTimeline struct {
+	memory       Evidence
+	startID      string
+	samples      []prometheusconnector.Sample
+	metadata     queryMetadata
+	containerID  string
+	oomSnapshots []Evidence
+}
+
 // Require one whole witness. Multiple snapshots are left unresolved because the
 // current input does not specify an authoritative correction/version ordering.
-func findMemoryDeploymentWitness(candidate Candidate, items map[string]Evidence, scope *ServiceScope, investigationID string) *memoryDeploymentWitness {
+func findMemoryTimeline(candidate Candidate, items map[string]Evidence, scope *ServiceScope, investigationID string) *memoryTimeline {
 	if scope == nil || scope.InvestigationID != investigationID || !domain.IsID(scope.ProjectID) ||
 		!domain.IsID(scope.ServiceID) || scope.ServiceSlug == "" || scope.Environment == "" ||
 		candidate.EntityType != "CONTAINER" || len(candidate.SupportEvidenceIDs) != 1 {
@@ -41,7 +50,7 @@ func findMemoryDeploymentWitness(candidate Candidate, items map[string]Evidence,
 		metadata.Runtime != string(datasource.RuntimeDockerCompose) || metadata.MappingVersion < 1 || !validHostID(metadata.HostID) || metadata.UnderlyingSource != "PROMETHEUS" {
 		return nil
 	}
-	observation, ok := memoryDeploymentObservation(memory, metadata, candidate.EntityID, "prometheus.runtime.container.memory.v1")
+	observation, ok := memoryTimingObservation(memory, metadata, candidate.EntityID, "prometheus.runtime.container.memory.v1")
 	if !ok {
 		return nil
 	}
@@ -49,30 +58,29 @@ func findMemoryDeploymentWitness(candidate Candidate, items map[string]Evidence,
 	if !ok {
 		return nil
 	}
-	deployment, ok := uniqueMemoryDeployment(items, *scope)
-	if !ok {
-		return nil
-	}
-	starts := []Evidence{}
+	var starts, oomSnapshots []Evidence
+	startQuery, oomQuery := metadata, metadata
+	startQuery.TemplateID = containerStartTimeTemplateID
+	oomQuery.TemplateID = containerOOMTemplateID
 	memorySnapshots := 0
 	for _, item := range items {
 		var other queryMetadata
 		if item.SourceType != "RUNTIME" || json.Unmarshal(item.QueryParameters, &other) != nil {
 			continue
 		}
-		if other == metadata {
+		switch other {
+		case metadata:
 			memorySnapshots++
-		}
-		expected := metadata
-		expected.TemplateID = containerStartTimeTemplateID
-		if other == expected {
+		case startQuery:
 			starts = append(starts, item)
+		case oomQuery:
+			oomSnapshots = append(oomSnapshots, item)
 		}
 	}
 	if len(starts) != 1 || memorySnapshots != 1 || starts[0].Completeness != memory.Completeness {
 		return nil
 	}
-	startObservation, ok := memoryDeploymentObservation(starts[0], metadata, candidate.EntityID, containerStartTimeTemplateID)
+	startObservation, ok := memoryTimingObservation(starts[0], metadata, candidate.EntityID, containerStartTimeTemplateID)
 	if !ok {
 		return nil
 	}
@@ -80,12 +88,24 @@ func findMemoryDeploymentWitness(candidate Candidate, items map[string]Evidence,
 	if !ok || !continuousContainerIncarnation(memory, starts[0], samples, startSamples) {
 		return nil
 	}
+	return &memoryTimeline{
+		memory: memory, startID: starts[0].ID, samples: samples, metadata: metadata,
+		containerID: candidate.EntityID, oomSnapshots: oomSnapshots,
+	}
+}
+
+func (timeline *memoryTimeline) deploymentWitness(items map[string]Evidence, scope ServiceScope) *memoryDeploymentWitness {
+	deployment, ok := uniqueMemoryDeployment(items, scope)
+	if !ok {
+		return nil
+	}
+	samples := timeline.samples
 	if memoryGrowthPredatesDeployment(samples, deployment) {
 		// The curve already supports same_container_memory_growth. Cite only
 		// the additional timing records against the proposed onset.
 		return &memoryDeploymentWitness{
 			status:      ProofStatusContradicted,
-			evidenceIDs: uniqueSorted([]string{starts[0].ID, deployment.ID}),
+			evidenceIDs: uniqueSorted([]string{timeline.startID, deployment.ID}),
 		}
 	}
 	if !memoryGrowthAfterDeployment(samples, deployment) {
@@ -93,7 +113,7 @@ func findMemoryDeploymentWitness(candidate Candidate, items map[string]Evidence,
 	}
 	return &memoryDeploymentWitness{
 		status:      ProofStatusSatisfied,
-		evidenceIDs: uniqueSorted([]string{memory.ID, starts[0].ID, deployment.ID}),
+		evidenceIDs: uniqueSorted([]string{timeline.memory.ID, timeline.startID, deployment.ID}),
 		samples:     samples,
 	}
 }
@@ -119,7 +139,7 @@ func allowsMemoryTiming(completeness string, summary runtimeSummary) bool {
 	return true
 }
 
-func memoryDeploymentObservation(item Evidence, metadata queryMetadata, containerID, templateID string) (runtimeMeasurementObservation, bool) {
+func memoryTimingObservation(item Evidence, metadata queryMetadata, containerID, templateID string) (runtimeMeasurementObservation, bool) {
 	if item.SourceType != "RUNTIME" || item.EntityType != "HOST" || item.EntityID == nil || *item.EntityID != metadata.HostID ||
 		item.IndependenceGroup != "prometheus:"+templateID+":v1" {
 		return runtimeMeasurementObservation{}, false
