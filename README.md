@@ -43,7 +43,7 @@ Web 首页提供基础只读调查工作台。输入已有 Investigation UUID，
 
 时间线支持 `source_type=GRAFANA`。后端提供 `PersistGrafanaAlertEvidence`，将数据库中与调查所属事件关联的规范告警保存为不可变、脱敏的证据快照；持续触发的告警以触发时间为点事件，恢复后追加结束时间已知的区间快照，同一告警的状态快照共享独立性分组。未映射、缺来源引用或恢复时间未知时标记为 `PARTIAL`。接收告警会保存 Grafana Alert/Incident Evidence 与部署候选快照；Worker 自动调用已映射的 Prometheus、Loki 固定模板；配置完整 Runtime 映射及同作用域底层模板授权后，也自动持久化 8 类 Runtime Evidence。GitHub 映射授权完整模板包并关联部署候选后，Worker 只读采集 Commit、PR、Diff 与依赖文件并写入 GitHub Evidence；无候选和失败情况以结构化 Evidence 缺口呈现。演示 Compose 已配置 Grafana 原生 HMAC Webhook，并在隔离 smoke 中验证真实告警送达；它不代表完整故障诊断链已接通。部署该能力前先执行迁移 `000009`；存在 `GRAFANA` 历史证据时，该迁移拒绝降级以保留数据，回滚应用可以保留扩展后的数据库约束。
 
-`GET /api/v1/investigations/{id}/diagnosis` 对已入库 Evidence 即时执行 v0 固定规则，当前规则集版本为 `v0.19.0`，返回规则集版本、候选实体类型与 ID、支持/反证 Evidence ID、缺口，以及 `evidence_total`、`evidence_limit=100`、`evidence_truncated`。接口不接受查询参数，不触发外部采集或写入假设/报告；一次读取同一数据库快照中的完整时间线，超过 100 条时返回 `INCONCLUSIVE`、空候选与 `complete_evidence_snapshot` 缺口，避免用截断子集下结论。当前规则包括同服务、重叠时间窗内的数据库耗时样本与慢查询模板日志关联，服务级容器内存模板中单个容器同一 Prometheus 序列至少三个严格递增样本形成的增长信号，以及显式 Runtime 映射容器的实例级内存增长与已映射 peer 趋势对照；peer 对照只说明观测窗内是否出现递增趋势，不代表 peer 健康，缺少完整的同一时间窗采样或无法核实双向映射时标记不可比较。该 Runtime 候选按证明义务确定置信等级，并保留内存泄漏因果未证实、peer 健康状态未建立的缺口。固定配置错误 Loki 模板在服务时间窗内命中日志形成的配置错误信号，同一宿主机重叠时间窗内 CPU 与 Load 严格递增且可用内存严格递减的资源压力信号，以及明确映射容器的原始启动时间样本显示 incarnation 更新（报告启动时刻晚于前一评估且不晚于当前评估）、同容器 Loki 生命周期日志在两份 Evidence 时间窗交集内且与报告启动时刻相差不超过五分钟时产生的低置信重启信号；该规则不依赖采集器无法唯一判定时留空的 `StartTime`/`InstanceID`。宿主机与容器规则只消费已持久化的固定 `RUNTIME` Evidence，不发起查询。重启候选标记为 `CONTAINER`、置信等级固定 `LOW`，并保留生命周期日志未经核验、独立重启佐证缺失和重启原因未明的缺口；不表示 Docker 已确认重启，也不说明影响、OOM 或发布因果。数据库候选不证明 SQL 或发布导致故障，也不判定耗时已超过异常阈值；内存候选不证明内存泄漏、OOM、重启或根因；配置错误候选不证明日志信号导致告警或服务故障；宿主机候选不证明机器故障、资源耗尽、OOM、应用受影响或发布因果。内存候选由版本化证明引擎给出定性等级，宿主机和容器重启候选固定为 `LOW`；数据库 `COMPLETE` 配对为 `MEDIUM`，只有 `PARTIAL` 配对时为 `LOW`。`MISSING`、`EXPIRED` 不作为支持证据。没有足够证据时为 `INCONCLUSIVE`；不存在的调查返回 `404`，损坏的规则输入返回通用 `500`。该端点沿用现有只读 API 的本地/受信网络边界。
+`GET /api/v1/investigations/{id}/diagnosis` 对已入库 Evidence 即时执行 v0 固定规则，当前规则集版本为 `v0.20.0`，返回规则集版本、候选实体类型与 ID、支持/反证 Evidence ID、缺口，以及 `evidence_total`、`evidence_limit=100`、`evidence_truncated`。接口不接受查询参数，不触发外部采集或写入假设/报告；一次读取同一数据库快照中的完整时间线，超过 100 条时返回 `INCONCLUSIVE`、空候选与 `complete_evidence_snapshot` 缺口，避免用截断子集下结论。当前规则包括同服务、重叠时间窗内的数据库耗时样本与慢查询模板日志关联，服务级容器内存模板中单个容器同一 Prometheus 序列至少三个严格递增样本形成的增长信号，以及显式 Runtime 映射容器的实例级内存增长与已映射 peer 趋势对照；peer 对照只说明观测窗内是否出现递增趋势，不代表 peer 健康，缺少完整的同一时间窗采样或无法核实双向映射时标记不可比较。该 Runtime 候选按证明义务确定置信等级，并保留内存泄漏因果未证实、peer 健康状态未建立的缺口。固定配置错误 Loki 模板在服务时间窗内命中日志形成的配置错误信号，同一宿主机重叠时间窗内 CPU 与 Load 严格递增且可用内存严格递减的资源压力信号，以及明确映射容器的原始启动时间样本显示 incarnation 更新（报告启动时刻晚于前一评估且不晚于当前评估）、同容器 Loki 生命周期日志在两份 Evidence 时间窗交集内且与报告启动时刻相差不超过五分钟时产生的低置信重启信号；该规则不依赖采集器无法唯一判定时留空的 `StartTime`/`InstanceID`。宿主机与容器规则只消费已持久化的固定 `RUNTIME` Evidence，不发起查询。重启候选标记为 `CONTAINER`、置信等级固定 `LOW`，并保留生命周期日志未经核验、独立重启佐证缺失和重启原因未明的缺口；不表示 Docker 已确认重启，也不说明影响、OOM 或发布因果。数据库候选不证明 SQL 或发布导致故障，也不判定耗时已超过异常阈值；内存候选不证明内存泄漏、OOM、重启或根因；配置错误候选不证明日志信号导致告警或服务故障；宿主机候选不证明机器故障、资源耗尽、OOM、应用受影响或发布因果。内存候选由版本化证明引擎给出定性等级，宿主机和容器重启候选固定为 `LOW`；数据库 `COMPLETE` 配对为 `MEDIUM`，只有 `PARTIAL` 配对时为 `LOW`。`MISSING`、`EXPIRED` 不作为支持证据。没有足够证据时为 `INCONCLUSIVE`；不存在的调查返回 `404`，损坏的规则输入返回通用 `500`。该端点沿用现有只读 API 的本地/受信网络边界。
 
 从规则集 `v0.13.0` 起，`peer_memory_comparison` 只比较同一份 Runtime 内存快照中身份唯一、相互列为对照的显式映射容器。目标与对照容器都须按记录的查询步长覆盖完整窗口，至少有三个采样点。旧数据缺步长、缺点、时间错位或关系有歧义时，相应对照进入 `unavailable_container_ids`。若目标身份本身重复，该快照不能为它生成候选。其他可用容器仍可独立比较，已有的单容器增长信号也可保留。`increasing_container_ids` 只说明对照容器在窗口内出现过递增趋势。
 
@@ -67,7 +67,15 @@ Web 首页提供基础只读调查工作台。输入已有 Investigation UUID，
 - `positive_oom_window` 表示完整落在观测期内的五分钟 OOM 窗口是否出现正估算。没有完整窗口时返回 `null`。用 `oom_evidence_id` 回查。
 - `v0.19.0` 新增 `ready_at_all_samples`。有显式绑定、唯一且完整的就绪证据、相同查询窗口和步长时，所有采样点均为 1 返回 `true`，至少一个为 0 返回 `false`。用 `readiness_evidence_id` 回查。未采集、缺点、身份冲突或窗口不同均返回 `null`。
 
-就绪探测只反映采样时刻的依赖状态。即使所有采样点都就绪，也不能据此证明实例持续健康或核实镜像版本。对照记录不计入目标容器的独立支持来源，不改变置信等级。
+从 `v0.20.0` 起，`peer_runtime[].sampled_control` 汇总每个可比较实例在当前内存快照中的筛选结果。各窗口独立判断，不能用另一时间段的采样填补缺口。
+
+| `status` | 判定与回查 |
+| --- | --- |
+| `candidate` | 内存样本有来源且未出现连续三个点递增，所有探测点均就绪，完整五分钟 OOM 窗口未出现正估算，启动时间未变。 |
+| `excluded` | 至少观察到一项异常。`exclusions` 列出 `memory_growth`、`not_ready`、`positive_oom_window` 或 `start_time_changed`，同时保留缺失项。 |
+| `unknown` | 未观察到排除信号，但 `missing` 中存在 `memory_source`、`readiness`、`oom_window` 或 `start_time`。 |
+
+`same_release_label` 仅在目标与对照实例的绑定都匹配同一份完整就绪证据时比较发布标签，值为 `true` 或 `false`，否则为 `null`。可通过快照的 `evidence_id` 和实例的 `readiness_evidence_id` 核对。标签比较独立于筛选结果。采样无法证明实例持续健康或核实镜像版本，`healthy_peer_or_host_comparison` 仍保留缺口。对照记录不计入目标容器的独立支持来源，不改变置信等级。
 
 从规则集 `v0.17.0`、证明策略 `v1.12.0` 起，`oom_or_restart_after_growth` 也可通过内存增长后的 OOM 窗口满足。无需关联部署。内存、启动时间和 OOM 指标必须来自已登记作用域内同一显式映射的容器，各自只有一份快照，完整度、窗口和步长一致，采样完整且启动时间保持不变。部分采集沿用下文的缺口限制。
 

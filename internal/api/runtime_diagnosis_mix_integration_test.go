@@ -39,7 +39,7 @@ func TestDiagnosisFromPersistedMixedRuntimePressureMemoryAndRestartEvidence(t *t
 	const prometheusReference = "https://prometheus.example.test/api/v1/query_range"
 	const lokiReference = "https://loki.example.test/loki/api/v1/query_range"
 	mappings := []datasource.RuntimeContainerMapping{
-		{HostID: hostID, CgroupID: targetCgroup},
+		{HostID: hostID, CgroupID: targetCgroup, ReadinessBinding: &datasource.ReadinessBinding{Container: "checkout-target-1", Release: "release-43"}},
 		{HostID: hostID, CgroupID: peerCgroup, ReadinessBinding: &datasource.ReadinessBinding{Container: "checkout-peer-1", Release: "release-42"}},
 	}
 	makeSamples := func(values []float64) []prometheus.Sample {
@@ -169,6 +169,10 @@ func TestDiagnosisFromPersistedMixedRuntimePressureMemoryAndRestartEvidence(t *t
 			Labels: map[string]string{"project": "diagnosis", "service": "checkout-api", "env": "prod", "runtime_type": "docker-compose",
 				"host_id": hostID, "container": "checkout-peer-1", "release": "release-42"},
 			Samples: fullSamples([]float64{1, 1, 0, 1, 1}),
+		}, {
+			Labels: map[string]string{"project": "diagnosis", "service": "checkout-api", "env": "prod", "runtime_type": "docker-compose",
+				"host_id": hostID, "container": "checkout-target-1", "release": "release-43"},
+			Samples: fullSamples([]float64{1, 1, 1, 1, 1}),
 		}},
 	}, evidence.PrometheusEvidenceContext{
 		InvestigationID: investigationID, EntityType: "SERVICE", EntityID: serviceID, CollectedAt: end.Add(time.Minute),
@@ -229,6 +233,11 @@ func TestDiagnosisFromPersistedMixedRuntimePressureMemoryAndRestartEvidence(t *t
 		t.Fatalf("expected one observed peer: %+v", peerSnapshot)
 	}
 	peer := peerSnapshot.PeerRuntime[0]
+	control := peer.SampledControl
+	if control.Status != "excluded" || control.SameReleaseLabel == nil || *control.SameReleaseLabel ||
+		!slices.Equal(control.Exclusions, []string{"not_ready", "positive_oom_window"}) || len(control.Missing) != 0 {
+		t.Fatalf("expected both exclusions across distinct release labels: %+v", control)
+	}
 	if peer.ContainerID != peerContainerID || peer.StartTimeChanged == nil || *peer.StartTimeChanged ||
 		peer.ReadyAtAllSamples == nil || *peer.ReadyAtAllSamples || peer.ReadinessEvidenceID != readiness.ID ||
 		peer.PositiveOOMWindow == nil || !*peer.PositiveOOMWindow ||
@@ -264,7 +273,7 @@ func TestDiagnosisFromPersistedMixedRuntimePressureMemoryAndRestartEvidence(t *t
 	if !slices.Equal(restartCandidate.SupportEvidenceIDs, expectedRestartIDs) {
 		t.Fatalf("restart Evidence IDs = %v, want %v", restartCandidate.SupportEvidenceIDs, expectedRestartIDs)
 	}
-	for _, private := range []string{prometheusReference, lokiReference, targetCgroup, peerCgroup, "checkout-peer-1", "release-42"} {
+	for _, private := range []string{prometheusReference, lokiReference, targetCgroup, peerCgroup, "checkout-peer-1", "release-42", "checkout-target-1", "release-43"} {
 		if strings.Contains(response.Body.String(), private) {
 			t.Fatalf("diagnosis leaked %q", private)
 		}

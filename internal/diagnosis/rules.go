@@ -21,7 +21,7 @@ import (
 )
 
 const (
-	RuleSetVersion               = "v0.19.0"
+	RuleSetVersion               = "v0.20.0"
 	RuleSlowQueryLatency         = "slow-query-latency-correlation.v1"
 	RuleContainerMemoryGrowth    = "container-memory-growth-trend.v1"
 	RuleConfigurationErrorSignal = "configuration-error-log-signal.v1"
@@ -775,7 +775,7 @@ func Analyze(ctx context.Context, input AnalysisInput) (AnalysisResult, error) {
 		}
 		hostMemory := alignedHostMemory(memory.evidence, metadata, comparisonMetrics)
 		peerRuntime := peerRuntimeByContainer(memory.evidence, metadata, comparisonMetrics)
-		attachPeerReadiness(peerRuntime, memory.evidence, metadata, summary, input.Scope, readinessEvidence)
+		releases := attachPeerReadiness(peerRuntime, memory.evidence, metadata, summary, input.Scope, readinessEvidence)
 		byContainer := make(map[string]runtimeMemoryObservation, len(observations))
 		for _, observation := range observations {
 			byContainer[observation.Observation.EntityID] = observation
@@ -812,6 +812,7 @@ func Analyze(ctx context.Context, input AnalysisInput) (AnalysisResult, error) {
 			for _, id := range comparison.ObservedContainerIDs {
 				check := peerRuntime[id]
 				check.ContainerID = id
+				check.SampledControl = assessPeerControl(byContainer[id], check, releases[observation.Observation.EntityID], releases[id])
 				comparison.PeerRuntime = append(comparison.PeerRuntime, check)
 			}
 			sort.Strings(comparison.IncreasingContainerIDs)

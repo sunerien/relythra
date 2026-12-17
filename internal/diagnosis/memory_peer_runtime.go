@@ -12,13 +12,59 @@ import (
 // PeerRuntime reports sampled facts for a comparable peer. Nil means unknown.
 // Neither a constant start time nor zero OOM estimates establish health.
 type PeerRuntime struct {
-	ReadyAtAllSamples   *bool  `json:"ready_at_all_samples"`
-	ReadinessEvidenceID string `json:"readiness_evidence_id,omitempty"`
-	ContainerID         string `json:"container_id"`
-	StartTimeChanged    *bool  `json:"start_time_changed"`
-	StartTimeEvidenceID string `json:"start_time_evidence_id,omitempty"`
-	PositiveOOMWindow   *bool  `json:"positive_oom_window"`
-	OOMEvidenceID       string `json:"oom_evidence_id,omitempty"`
+	SampledControl      PeerControl `json:"sampled_control"`
+	ReadyAtAllSamples   *bool       `json:"ready_at_all_samples"`
+	ReadinessEvidenceID string      `json:"readiness_evidence_id,omitempty"`
+	ContainerID         string      `json:"container_id"`
+	StartTimeChanged    *bool       `json:"start_time_changed"`
+	StartTimeEvidenceID string      `json:"start_time_evidence_id,omitempty"`
+	PositiveOOMWindow   *bool       `json:"positive_oom_window"`
+	OOMEvidenceID       string      `json:"oom_evidence_id,omitempty"`
+}
+
+// PeerControl screens one comparable peer in one memory snapshot.
+// Candidate status never establishes health or verifies a deployed version.
+type PeerControl struct {
+	Status           string   `json:"status"`
+	Exclusions       []string `json:"exclusions"`
+	Missing          []string `json:"missing"`
+	SameReleaseLabel *bool    `json:"same_release_label"`
+}
+
+func assessPeerControl(memory runtimeMemoryObservation, peer PeerRuntime, targetRelease, peerRelease string) PeerControl {
+	result := PeerControl{Status: "candidate", Exclusions: []string{}, Missing: []string{}}
+	if targetRelease != "" && peerRelease != "" {
+		same := targetRelease == peerRelease
+		result.SameReleaseLabel = &same
+	}
+	if memory.Increasing {
+		result.Exclusions = append(result.Exclusions, "memory_growth")
+	}
+	if strings.TrimSpace(memory.Observation.Measurement.SourceReference) == "" {
+		result.Missing = append(result.Missing, "memory_source")
+	}
+	if peer.ReadyAtAllSamples == nil {
+		result.Missing = append(result.Missing, "readiness")
+	} else if !*peer.ReadyAtAllSamples {
+		result.Exclusions = append(result.Exclusions, "not_ready")
+	}
+	if peer.PositiveOOMWindow == nil {
+		result.Missing = append(result.Missing, "oom_window")
+	} else if *peer.PositiveOOMWindow {
+		result.Exclusions = append(result.Exclusions, "positive_oom_window")
+	}
+	if peer.StartTimeChanged == nil {
+		result.Missing = append(result.Missing, "start_time")
+	} else if *peer.StartTimeChanged {
+		result.Exclusions = append(result.Exclusions, "start_time_changed")
+	}
+	// An observed failure rules out a control even if another signal is missing.
+	if len(result.Exclusions) > 0 {
+		result.Status = "excluded"
+	} else if len(result.Missing) > 0 {
+		result.Status = "unknown"
+	}
+	return result
 }
 
 // Decode each matching metric once per memory snapshot, independently of the
