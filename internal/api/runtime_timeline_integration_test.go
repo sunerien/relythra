@@ -168,24 +168,28 @@ func TestRuntimeContainerReplacementHistorySurvivesTimelineAPI(t *testing.T) {
 	const oldCgroup = "/system.slice/docker-checkout-old.scope"
 	const newCgroup = "/system.slice/docker-checkout-new.scope"
 	const sourceReference = "https://prometheus.example.test/api/v1/query_range"
-	observations := make([]struct {
+	type observation struct {
+		binding     datasource.ReadinessBinding
 		containerID string
 		instanceID  string
 		start       time.Time
 		end         time.Time
 		startedAt   time.Time
 		cgroup      string
-	}, 0, 2)
+	}
+	observations := make([]observation, 0, 2)
 
 	for index, incarnation := range []struct {
 		cgroup         string
+		release        string
 		mappingVersion int
 		start          time.Time
 	}{
-		{cgroup: oldCgroup, mappingVersion: 3, start: base},
-		{cgroup: newCgroup, mappingVersion: 4, start: base.Add(10 * time.Minute)},
+		{cgroup: oldCgroup, release: "v1", mappingVersion: 3, start: base},
+		{cgroup: newCgroup, release: "v2", mappingVersion: 4, start: base.Add(10 * time.Minute)},
 	} {
 		start, end := incarnation.start, incarnation.start.Add(5*time.Minute)
+		binding := datasource.ReadinessBinding{Container: "checkout-1", Release: incarnation.release}
 		containerStart := start.Add(-time.Hour)
 		collector, err := runtimeconnector.NewCollector(
 			diagnosisRuntimeMetrics(func(query datasource.NormalizedQuery) prometheusconnector.Result {
@@ -219,7 +223,7 @@ func TestRuntimeContainerReplacementHistorySurvivesTimelineAPI(t *testing.T) {
 		runtimeResult, err := collector.Query(ctx, runtimeconnector.Target{}, runtimeconnector.Request{
 			Runtime: datasource.RuntimeDockerCompose, Service: "checkout-api", Environment: "prod", HostID: hostID,
 			MappingVersion: incarnation.mappingVersion, Start: start, End: end, Step: time.Minute,
-			ContainerMappings: []datasource.RuntimeContainerMapping{{HostID: hostID, CgroupID: incarnation.cgroup}},
+			ContainerMappings: []datasource.RuntimeContainerMapping{{HostID: hostID, CgroupID: incarnation.cgroup, ReadinessBinding: &binding}},
 		})
 		if err != nil {
 			t.Fatalf("collect Runtime incarnation %d: %v", index, err)
@@ -245,14 +249,10 @@ func TestRuntimeContainerReplacementHistorySurvivesTimelineAPI(t *testing.T) {
 				t.Fatalf("incarnation %d was unexpectedly treated as a replay", index)
 			}
 		}
-		observations = append(observations, struct {
-			containerID string
-			instanceID  string
-			start       time.Time
-			end         time.Time
-			startedAt   time.Time
-			cgroup      string
-		}{containerID: container.ID, instanceID: container.InstanceID, start: start, end: end, startedAt: containerStart, cgroup: incarnation.cgroup})
+		observations = append(observations, observation{
+			binding: binding, containerID: container.ID, instanceID: container.InstanceID,
+			start: start, end: end, startedAt: containerStart, cgroup: incarnation.cgroup,
+		})
 	}
 	if observations[0].containerID == observations[1].containerID || observations[0].instanceID == observations[1].instanceID {
 		t.Fatalf("replacement reused old container identity: old=%+v new=%+v", observations[0], observations[1])
@@ -279,9 +279,10 @@ func TestRuntimeContainerReplacementHistorySurvivesTimelineAPI(t *testing.T) {
 			}
 			var summary struct {
 				Measurements []struct {
-					EntityID   string     `json:"entity_id"`
-					InstanceID string     `json:"instance_id"`
-					StartTime  *time.Time `json:"start_time"`
+					EntityID         string                       `json:"entity_id"`
+					InstanceID       string                       `json:"instance_id"`
+					StartTime        *time.Time                   `json:"start_time"`
+					ReadinessBinding *datasource.ReadinessBinding `json:"readiness_binding"`
 				} `json:"measurements"`
 			}
 			var query struct {
@@ -296,6 +297,11 @@ func TestRuntimeContainerReplacementHistorySurvivesTimelineAPI(t *testing.T) {
 			if len(summary.Measurements) != 1 || summary.Measurements[0].EntityID != expected.containerID ||
 				summary.Measurements[0].InstanceID != expected.instanceID {
 				t.Fatalf("timeline for %s returned another container identity: %+v", expected.containerID, summary.Measurements)
+			}
+			if query.TemplateID == "prometheus.runtime.container.memory.v1" {
+				if binding := summary.Measurements[0].ReadinessBinding; binding == nil || *binding != expected.binding {
+					t.Fatalf("timeline for %s lost its binding: %+v", expected.containerID, binding)
+				}
 			}
 			if query.TemplateID == "prometheus.runtime.container.start_time.v1" {
 				if summary.Measurements[0].StartTime == nil || !summary.Measurements[0].StartTime.Equal(expected.startedAt) {

@@ -89,6 +89,9 @@ type Host struct {
 }
 
 type Container struct {
+	// ReadinessBinding is configured context for memory samples only.
+	ReadinessBinding *datasource.ReadinessBinding `json:"readiness_binding,omitempty"`
+
 	ID                    string                 `json:"id"`
 	InstanceID            string                 `json:"instance_id"`
 	HostID                string                 `json:"host_id"`
@@ -602,7 +605,11 @@ func collectContainers(request Request, results map[string]prometheus.Result, re
 			continue
 		}
 		key := mapping.CgroupID + "\x00" + mapping.HostID
-		if _, observed := containers[key]; observed {
+		if container, observed := containers[key]; observed {
+			if mapping.ReadinessBinding != nil && len(container.Memory.Samples) > 0 {
+				binding := *mapping.ReadinessBinding
+				container.ReadinessBinding = &binding
+			}
 			continue
 		}
 		containers[key] = &Container{
