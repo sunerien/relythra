@@ -127,6 +127,11 @@ var templateRegistry = map[string]Template{
 		Purpose:      "Read bounded service request rate series.",
 		ResultSchema: "metric.series.v1", AllowedParameters: prometheusParameters,
 	},
+	"prometheus.service.readiness.v1": {
+		ID: "prometheus.service.readiness.v1", Version: 1, Source: SourcePrometheus,
+		Purpose:      "Read fresh dependency readiness by demo service instance and release.",
+		ResultSchema: "metric.series.v1", AllowedParameters: prometheusParameters,
+	},
 	"prometheus.container.memory.v1": {
 		ID: "prometheus.container.memory.v1", Version: 1, Source: SourcePrometheus,
 		Purpose:      "Read bounded container memory series.",

@@ -22,6 +22,7 @@ from demo_assertions import (
     assert_demo_alert_rules,
     assert_loki_evidence_timeline,
     assert_prometheus_evidence_timeline,
+    assert_readiness_evidence_timeline,
     assert_runtime_evidence_timeline,
     github_mapping_payload,
     loki_mapping_payload,
@@ -630,8 +631,32 @@ class DemoPrometheusEvidenceTests(unittest.TestCase):
         self.assertEqual(mapping["environment"], "demo")
         self.assertEqual(mapping["source_type"], "PROMETHEUS")
         self.assertEqual(mapping["public_settings"]["endpoint"], "http://observability-gateway:9090")
-        self.assertEqual(mapping["template_ids"], ["prometheus.service.latency.v1", "prometheus.database.query_latency.v1"])
+        self.assertEqual(mapping["template_ids"], ["prometheus.service.latency.v1", "prometheus.database.query_latency.v1", "prometheus.service.readiness.v1"])
         self.assertEqual(mapping["secret_ref"], "file:/run/relythra-secrets/observability_token")
+
+    def test_inventory_readiness_evidence_requires_instance_scope_and_binary_samples(self):
+        item = prometheus_timeline()["items"][0]
+        item["query_parameters"].update(template_id="prometheus.service.readiness.v1", service="inventory", environment="demo")
+        series = item["value_summary"]["series"][0]
+        series["labels"] = {"project": "relythra-demo", "service": "inventory", "env": "demo",
+                            "container": "abc", "host_id": "demo-host", "release": "baseline"}
+        series["samples"][0]["value"] = 0
+        timeline = {"investigation_id": "demo-investigation", "items": [item]}
+        self.assertIs(assert_readiness_evidence_timeline(timeline, "demo-investigation"), item)
+        for obj, key, value in (
+            (timeline, "investigation_id", "other"),
+            (item["query_parameters"], "service", "orders"),
+            (series["labels"], "container", ""),
+            (series["labels"], "release", "other"),
+            (series["samples"][0], "value", 2),
+            (series["samples"][0], "value", True),
+            (series, "samples", []),
+        ):
+            original = obj[key]
+            obj[key] = value
+            with self.subTest(key=key), self.assertRaises(AssertionError):
+                assert_readiness_evidence_timeline(timeline, "demo-investigation")
+            obj[key] = original
 
     def test_accepts_populated_latency_evidence_for_requested_investigation(self):
         evidence = assert_prometheus_evidence_timeline(prometheus_timeline(), "demo-investigation")

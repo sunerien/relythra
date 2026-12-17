@@ -57,6 +57,8 @@ Web 首页提供基础只读调查工作台。输入已有 Investigation UUID，
 
 内存候选的 `traffic_spike_checked` 使用 `prometheus.service.request_rate.v1` 的五分钟平均请求速率。新采集 Prometheus Evidence 在查询参数中保存服务与环境，取自已校验请求。检查要求可信注册作用域、唯一且采样完整的发布时序证据，以及同服务 UUID、服务 slug、环境的唯一完整流量证据。各路由必须覆盖内存基线和增长窗口的全部固定步长采样点，增长前至少三个采样值精确相等，增长期间均不高于该基线。流量上升、采样缺口、警告、重复快照及缺作用域的旧证据使该项保持 `missing`。同源指标仍只计一个 Prometheus 来源族，健康对照证明继续等待补齐。该检查只描述已观察的服务流量，采样间短峰、请求成本变化与容器间负载倾斜仍需进一步证据。Prometheus 查询边界、结果窗口和样本时间统一到毫秒精度，Runtime 同步采用该有效窗口。规范化后折叠的窗口会被拒绝。历史 Evidence 保留原值，无法形成有效网格时继续保留证据缺口。
 
+在 Prometheus 数据源映射的 `template_ids` 中显式加入 `prometheus.service.readiness.v1` 后，Worker 会按服务和环境采集[演示实例的依赖就绪状态](docs/demo.md#查看依赖就绪状态)。在调查时间线筛选 `PROMETHEUS`，按模板 ID 查看证据详情中的实例、发布标签和 0/1 样本。已有映射保持原查询范围。该模板没有建立 hostname 到 cgroup 的可信关联，诊断仍保留健康对照缺口。
+
 新采集的七类 Runtime 指标 Evidence 在 `query_parameters.step` 保存采集器校验后的实际 Prometheus 查询步长，单位使用 duration 字符串。省略请求步长时记录有效默认值 `30s`；显式值限定为 5 秒至 5 分钟的整秒。Worker 拒绝返回步长与请求冲突的结果并记录 `invalid_response` 缺口。历史或旧采集器结果缺少步长时继续省略该字段并视为未知，不根据样本间距补填。Loki 生命周期 Evidence 沿用日志时间语义。
 
 从规则集 `v0.18.0` 起，`peer_memory_comparison.snapshots[].peer_runtime` 按 `observed_container_ids` 的顺序列出可比较容器的运行记录。两项指标分别匹配同一宿主机、服务、环境、映射版本、窗口和采样步长，要求快照唯一且对应容器的曲线完整。某一项缺失或有歧义时，该项返回 `null` 并省略对应证据 ID，另一项仍可使用。

@@ -7,6 +7,7 @@ import math
 import urllib.parse
 
 PROMETHEUS_LATENCY_TEMPLATE = "prometheus.service.latency.v1"
+PROMETHEUS_READINESS_TEMPLATE = "prometheus.service.readiness.v1"
 DATABASE_LATENCY_TEMPLATE = "prometheus.database.query_latency.v1"
 LOKI_REQUEST_TEMPLATE = "loki.service.slow_queries.v1"
 GITHUB_DEMO_REPOSITORY = "sunerien/relythra"
@@ -320,7 +321,7 @@ def prometheus_mapping_payload(project_id, service_id):
         "environment": "demo",
         "source_type": "PROMETHEUS",
         "public_settings": {"endpoint": "http://observability-gateway:9090"},
-        "template_ids": [PROMETHEUS_LATENCY_TEMPLATE, DATABASE_LATENCY_TEMPLATE],
+        "template_ids": [PROMETHEUS_LATENCY_TEMPLATE, DATABASE_LATENCY_TEMPLATE, PROMETHEUS_READINESS_TEMPLATE],
         "secret_ref": "file:/run/relythra-secrets/observability_token",
     }
 
@@ -357,6 +358,29 @@ def assert_prometheus_evidence_timeline(timeline, investigation_id):
         ):
             return item
     raise AssertionError("Prometheus latency Evidence has no samples")
+
+
+def assert_readiness_evidence_timeline(timeline, investigation_id):
+    assert timeline.get("investigation_id") == investigation_id, "readiness investigation mismatch"
+    for item in timeline.get("items", []):
+        params = item.get("query_parameters") or {}
+        if item.get("source_type") != "PROMETHEUS" or params.get("template_id") != PROMETHEUS_READINESS_TEMPLATE:
+            continue
+        if params.get("service") != "inventory" or params.get("environment") != "demo":
+            continue
+        for series in (item.get("value_summary") or {}).get("series", []):
+            labels = series.get("labels") or {}
+            expected = {"project": "relythra-demo", "service": "inventory", "env": "demo",
+                        "host_id": "demo-host", "release": "baseline"}
+            if not labels.get("container") or any(labels.get(k) != v for k, v in expected.items()):
+                continue
+            samples = series.get("samples")
+            if samples and all(
+                sample.get("timestamp") and type(sample.get("value")) in (int, float)
+                and sample["value"] in (0, 1) for sample in samples
+            ):
+                return item
+    raise AssertionError("missing Inventory readiness samples with instance and release labels")
 
 
 def assert_finite_latency_response(response):
