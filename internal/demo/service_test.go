@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -81,6 +82,78 @@ func TestOrdersCallsInventoryAndRecordsTelemetry(t *testing.T) {
 		}
 	}
 }
+
+func TestReadinessMetricsExpireAndRecover(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		store := &readinessStock{}
+		h, err := NewHandler(demoConfig("inventory"), store, nil, slog.Default())
+		if err != nil {
+			t.Fatal(err)
+		}
+		const labels = `{project="relythra-demo",service="inventory",env="demo",host="demo-host",container="test-container",release="baseline",runtime_type="docker-compose"}`
+		check := func(want string, at time.Time) {
+			t.Helper()
+			before := store.calls
+			body := request(h, "/metrics").Body.String()
+			if store.calls != before || strings.Contains(body, "private-value") {
+				t.Fatal("scrape queried the dependency or exposed an error")
+			}
+			var got []string
+			for _, line := range strings.Split(body, "\n") {
+				if strings.HasPrefix(line, "demo_service_read") {
+					got = append(got, line)
+				}
+			}
+			if want == "" {
+				if len(got) != 0 {
+					t.Fatalf("unknown readiness emitted samples: %v", got)
+				}
+				return
+			}
+			if len(got) != 2 || got[0] != "demo_service_ready"+labels+" "+want ||
+				got[1] != "demo_service_readiness_timestamp_seconds"+labels+" "+strconv.FormatInt(at.Unix(), 10) {
+				t.Fatalf("want ready=%s at %v, got %v", want, at, got)
+			}
+		}
+		request(h, "/health/live")
+		request(h, "/stock")
+		check("", time.Time{})
+		for _, status := range []int{200, 503, 200} {
+			store.err = nil
+			want := "1"
+			if status == 503 {
+				store.err = errors.New("private-value")
+				want = "0"
+			}
+			if got := request(h, "/health/ready").Code; got != status {
+				t.Fatalf("got %d, want %d", got, status)
+			}
+			at := time.Now()
+			check(want, at)
+			time.Sleep(5 * time.Second)
+			request(h, "/health/live")
+			check(want, at)
+		}
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		h.ServeHTTP(httptest.NewRecorder(), httptest.NewRequestWithContext(ctx, "GET", "/health/ready", nil))
+		time.Sleep(9 * time.Second)
+		check("1", time.Now().Add(-14*time.Second))
+		time.Sleep(time.Second)
+		check("", time.Time{})
+	})
+}
+
+type readinessStock struct {
+	stockFake
+	calls int
+}
+
+func (s *readinessStock) Stock(ctx context.Context) (int, error) {
+	s.calls++
+	return s.stockFake.Stock(ctx)
+}
+
 func TestDependencyLossAffectsReadinessButNotLiveness(t *testing.T) {
 	inventory, _ := NewHandler(demoConfig("inventory"), stockFake{err: errors.New("password=private-value")}, nil, slog.New(slog.NewTextHandler(&bytes.Buffer{}, nil)))
 	upstream := httptest.NewServer(inventory)
@@ -94,6 +167,9 @@ func TestDependencyLossAffectsReadinessButNotLiveness(t *testing.T) {
 				t.Fatalf("%s = %d", path, got.Code)
 			}
 		}
+	}
+	if got := request(orders, "/metrics").Body.String(); !strings.Contains(got, `demo_service_ready{project="relythra-demo",service="orders",env="demo",host="demo-host",container="test-container",release="baseline",runtime_type="docker-compose"} 0`) {
+		t.Fatal("orders did not report the failed inventory probe")
 	}
 	if w := request(inventory, "/stock"); w.Code != 503 || strings.Contains(w.Body.String(), "private-value") {
 		t.Fatalf("%d %s", w.Code, w.Body)
