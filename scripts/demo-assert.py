@@ -260,6 +260,25 @@ def investigation_terminal(investigation_id):
     eventually(terminal, timeout=180)
 
 
+def assert_readiness_samples(expected):
+    # Match all labels (including container and release) without aggregating replicas.
+    age = "(time() - demo_service_readiness_timestamp_seconds)"
+    query = (
+        'demo_service_ready{job="demo"} and demo_service_info '
+        f'and ({age} >= 0) and ({age} < 15)'
+    )
+    status, raw = http(29090, "/api/v1/query?" + urllib.parse.urlencode({"query": query}), True)
+    assert status == 200, ("readiness query", status)
+    samples = json.loads(raw)["data"]["result"]
+    assert len(samples) == 2 and {s["metric"]["service"] for s in samples} == {"inventory", "orders"}, (
+        "expected one fresh readiness probe per demo service", len(samples)
+    )
+    for sample in samples:
+        labels = sample["metric"]
+        assert labels.get("container") and labels.get("release"), "missing probe identity"
+        assert float(sample["value"][1]) == expected, ("unexpected readiness", labels["service"], expected)
+
+
 def recovered():
     assert http(28080, "/health/ready")[0] == 200, "control API readiness"
     status, raw = http(28090, "/orders")
@@ -750,9 +769,11 @@ if __name__ == "__main__":
         assert http(28090, "/orders")[0] == 503
         assert http(28090, "/health/live")[0] == 200
         assert http(28080, "/health/ready")[0] == 200, "demo failure reached control plane"
+        eventually(lambda: assert_readiness_samples(0))
         print("Demo database loss: orders not ready, still live; control plane healthy")
     elif mode == "recovered":
         eventually(recovered)
+        eventually(lambda: assert_readiness_samples(1))
     elif mode == "configure-prometheus-mapping":
         configure_mapping(prometheus_mapping_payload(sys.argv[2], sys.argv[3]), "Prometheus")
     elif mode == "configure-loki-mapping":

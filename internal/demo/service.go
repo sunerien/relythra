@@ -38,6 +38,9 @@ type observation struct {
 
 var bounds = [...]float64{.005, .01, .025, .05, .1, .5, 1}
 
+// Three Compose healthcheck intervals. Scrapes must not refresh a probe.
+const readinessTTL = 15 * time.Second
+
 type telemetry struct {
 	mu       sync.Mutex
 	service  string
@@ -45,6 +48,8 @@ type telemetry struct {
 	requests map[string]uint64
 	routes   map[string]*observation
 	queries  observation
+	ready    int
+	probedAt time.Time
 }
 
 func NewHandler(cfg Config, store StockStore, client *http.Client, logger *slog.Logger) (http.Handler, error) {
@@ -116,6 +121,10 @@ func NewHandler(cfg Config, store StockStore, client *http.Client, logger *slog.
 			_, err = store.Stock(ctx)
 		} else {
 			_, err = fetch(ctx, "/health/ready")
+		}
+		// A disconnected caller does not establish dependency failure.
+		if r.Context().Err() == nil {
+			metrics.recordReadiness(err == nil)
 		}
 		if err != nil {
 			respond(w, 503, map[string]string{"error": "dependency or demo schema unavailable"})
@@ -241,12 +250,29 @@ func (o *observation) record(seconds float64) {
 		}
 	}
 }
+func (m *telemetry) recordReadiness(ready bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.probedAt = time.Now()
+	m.ready = 0
+	if ready {
+		m.ready = 1
+	}
+}
+
 func (m *telemetry) serve(w http.ResponseWriter, _ *http.Request) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	w.Header().Set("Content-Type", "text/plain; version=0.0.4; charset=utf-8")
 	_, _ = fmt.Fprintln(w, "# HELP demo_service_info Explicit demo instance identity.\n# TYPE demo_service_info gauge")
-	_, _ = fmt.Fprintf(w, "demo_service_info{project=%q,service=%q,env=%q,host=%q,container=%q,release=%q,runtime_type=\"docker-compose\"} 1\n", m.identity.Project, m.identity.Service, m.identity.Environment, m.identity.Host, m.identity.Container, m.identity.Release)
+	labels := fmt.Sprintf("{project=%q,service=%q,env=%q,host=%q,container=%q,release=%q,runtime_type=\"docker-compose\"}", m.identity.Project, m.identity.Service, m.identity.Environment, m.identity.Host, m.identity.Container, m.identity.Release)
+	_, _ = fmt.Fprintf(w, "demo_service_info%s 1\n", labels)
+	if !m.probedAt.IsZero() && time.Since(m.probedAt) < readinessTTL {
+		_, _ = fmt.Fprintln(w, "# HELP demo_service_ready Result of the last dependency readiness check (1 ready, 0 unavailable).\n# TYPE demo_service_ready gauge")
+		_, _ = fmt.Fprintf(w, "demo_service_ready%s %d\n", labels, m.ready)
+		_, _ = fmt.Fprintln(w, "# HELP demo_service_readiness_timestamp_seconds Unix time of the last completed dependency readiness check.\n# TYPE demo_service_readiness_timestamp_seconds gauge")
+		_, _ = fmt.Fprintf(w, "demo_service_readiness_timestamp_seconds%s %d\n", labels, m.probedAt.Unix())
+	}
 	_, _ = fmt.Fprintln(w, "# HELP demo_http_requests_total Completed business requests.\n# TYPE demo_http_requests_total counter")
 	for key, count := range m.requests {
 		parts := strings.Split(key, "\x00")
