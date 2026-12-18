@@ -9,47 +9,51 @@ import (
 
 // Only a positive observation can contradict the exclusion of alternatives.
 // Stable traffic alone cannot rule out resource pressure or shorter bursts.
-func slowSQLTrafficCounterEvidenceIDs(candidate Candidate, correlated []string, items map[string]Evidence, scope *ServiceScope) []string {
+func slowSQLCounterEvidenceIDs(candidate Candidate, correlated []string, items map[string]Evidence, metrics map[queryMetadata][]Evidence, scope *ServiceScope) (trafficIDs, hostIDs []string) {
 	if scope == nil || scope.ServiceID != candidate.EntityID || scope.Environment == "" || scope.ServiceSlug == "" ||
 		len(correlated) != 3 || len(candidate.latencyLogPairs) != 1 {
-		return nil
+		return nil, nil
 	}
 	pair := candidate.latencyLogPairs[0]
 	if !pair.complete {
-		return nil
+		return nil, nil
 	}
 	rates := completeServiceMetric(items, *scope, serviceRequestRateTemplateID, "requests_per_second", "route")
-	if rates == nil {
-		return nil
-	}
 	db := completeServiceMetric(items, *scope, latencyTemplateID, "seconds", "operation")
 	service := completeServiceMetric(items, *scope, serviceLatencyTemplateID, "seconds", "route")
 	if db == nil || service == nil || db.item.ID != pair.latencyID || !slices.Contains(correlated, service.item.ID) ||
-		!db.alignedWith(service) || !db.alignedWith(rates) {
-		return nil
+		!db.alignedWith(service) {
+		return nil, nil
 	}
 
-	// Aligned, gap-free grids make the first timestamp sufficient to
-	// identify all three samples surrounding the scoped slow query.
+	// Only match events on the same three consecutive samples as both
+	// latency rises. A traffic surge and host pressure can occur independently.
 	starts := make(map[time.Time]bool)
 	for _, rise := range pair.rises {
 		if rise.scoped {
 			starts[rise.first.UTC()] = true
 		}
 	}
+	matched := make(map[time.Time]bool)
 	for route, latencies := range service.series {
-		traffic := rates.series[route]
-		for i := 0; i+2 < min(len(latencies), len(traffic)); i++ {
-			if !starts[latencies[i].Timestamp.UTC()] {
+		var traffic []prometheus.Sample
+		if rates != nil && db.alignedWith(rates) {
+			traffic = rates.series[route]
+		}
+		for i := 0; i+2 < len(latencies); i++ {
+			at := latencies[i].Timestamp.UTC()
+			if !starts[at] || !risingTriplet(latencies[i:i+3]) {
 				continue
 			}
-			if risingTriplet(latencies[i:i+3]) && risingTriplet(traffic[i:i+3]) &&
+			matched[at] = true
+			if i+2 < len(traffic) && risingTriplet(traffic[i:i+3]) &&
 				traffic[i].Value > 0 && traffic[i+2].Value >= 2*traffic[i].Value {
-				return []string{rates.item.ID}
+				trafficIDs = []string{rates.item.ID}
 			}
 		}
 	}
-	return nil
+	hostIDs = slowQueryHostPressureIDs(pair.rises, matched, db, metrics, *scope)
+	return trafficIDs, hostIDs
 }
 
 func (grid *serviceMetricGrid) alignedWith(other *serviceMetricGrid) bool {

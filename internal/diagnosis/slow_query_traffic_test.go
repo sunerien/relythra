@@ -13,16 +13,41 @@ import (
 
 const slowTrafficID = "99999999-9999-4999-8999-999999999999"
 
+func slowQuerySamples(start time.Time, values ...float64) []prometheus.Sample {
+	var points []prometheus.Sample
+	for i, v := range values {
+		points = append(points, prometheus.Sample{Timestamp: start.Add(time.Duration(i) * time.Minute), Value: v})
+	}
+	return points
+}
+
+func slowQueryAlternativeFixture(t *testing.T, start time.Time) AnalysisInput {
+	t.Helper()
+	end := start.Add(3 * time.Minute)
+	samples := func(values ...float64) []prometheus.Sample { return slowQuerySamples(start, values...) }
+	route := func(values ...float64) []byte { return mustPrometheusSummary(t, samples(values...), "route", "/stock") }
+	scope := &ServiceScope{InvestigationID: ruleTestInvestigationID, ProjectID: memoryDeploymentProjectID, ProjectSlug: "shop", ServiceID: ruleTestServiceID, ServiceSlug: "checkout-api", Environment: "prod"}
+	metric := func(id, template, unit string, summary []byte) Evidence {
+		item := ruleLatencyEvidence(t, id, ruleTestInvestigationID, ruleTestServiceID, "COMPLETE", start, end, start)
+		item.QueryParameters = marshalMemoryRestart(t, serviceMetricParameters{TemplateID: template, TemplateVersion: 1, Service: scope.ServiceSlug, Environment: scope.Environment, QueryType: "range", Unit: unit, Step: "1m"})
+		item.IndependenceGroup = "prometheus:" + template + ":v1"
+		item.ValueSummary = summary
+		return item
+	}
+	log := ruleSlowQueryEvidence(t, slowQueryEvidenceID, ruleTestInvestigationID, ruleTestServiceID, "COMPLETE", start, end, start.Add(time.Minute))
+	log.ValueSummary = marshalMemoryRestart(t, lokiSummary{Entries: []loki.Entry{{Timestamp: start.Add(time.Minute), Labels: map[string]string{"service": "checkout-api", "env": "prod"}, Line: slowQueryLine(slowQueryMessage)}}})
+	input := AnalysisInput{Scope: scope, InvestigationID: scope.InvestigationID, Evidence: []Evidence{
+		metric(latencyEvidenceID, latencyTemplateID, "seconds", mustPrometheusSummary(t, samples(.1, .2, .3, .3), "operation", "SELECT")),
+		log, metric(serviceLatencyEvidenceID, serviceLatencyTemplateID, "seconds", route(.1, .2, .3, .3)),
+		metric(slowTrafficID, serviceRequestRateTemplateID, "requests_per_second", route(10, 15, 20, 20)),
+	}}
+	return input
+}
+
 func TestSlowQueryTrafficAlternative(t *testing.T) {
 	start := time.Date(2026, 11, 18, 2, 0, 0, 0, time.UTC)
 	end := start.Add(3 * time.Minute)
-	samples := func(values ...float64) []prometheus.Sample {
-		var points []prometheus.Sample
-		for i, v := range values {
-			points = append(points, prometheus.Sample{Timestamp: start.Add(time.Duration(i) * time.Minute), Value: v})
-		}
-		return points
-	}
+	samples := func(values ...float64) []prometheus.Sample { return slowQuerySamples(start, values...) }
 	route := func(values ...float64) []byte { return mustPrometheusSummary(t, samples(values...), "route", "/stock") }
 	for _, tc := range []struct {
 		name   string
@@ -89,21 +114,7 @@ func TestSlowQueryTrafficAlternative(t *testing.T) {
 		}, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			scope := &ServiceScope{InvestigationID: ruleTestInvestigationID, ProjectID: memoryDeploymentProjectID, ProjectSlug: "shop", ServiceID: ruleTestServiceID, ServiceSlug: "checkout-api", Environment: "prod"}
-			metric := func(id, template, unit string, summary []byte) Evidence {
-				item := ruleLatencyEvidence(t, id, ruleTestInvestigationID, ruleTestServiceID, "COMPLETE", start, end, start)
-				item.QueryParameters = marshalMemoryRestart(t, serviceMetricParameters{TemplateID: template, TemplateVersion: 1, Service: scope.ServiceSlug, Environment: scope.Environment, QueryType: "range", Unit: unit, Step: "1m"})
-				item.IndependenceGroup = "prometheus:" + template + ":v1"
-				item.ValueSummary = summary
-				return item
-			}
-			log := ruleSlowQueryEvidence(t, slowQueryEvidenceID, ruleTestInvestigationID, ruleTestServiceID, "COMPLETE", start, end, start.Add(time.Minute))
-			log.ValueSummary = marshalMemoryRestart(t, lokiSummary{Entries: []loki.Entry{{Timestamp: start.Add(time.Minute), Labels: map[string]string{"service": "checkout-api", "env": "prod"}, Line: slowQueryLine(slowQueryMessage)}}})
-			input := AnalysisInput{Scope: scope, InvestigationID: scope.InvestigationID, Evidence: []Evidence{
-				metric(latencyEvidenceID, latencyTemplateID, "seconds", mustPrometheusSummary(t, samples(.1, .2, .3, .3), "operation", "SELECT")),
-				log, metric(serviceLatencyEvidenceID, serviceLatencyTemplateID, "seconds", route(.1, .2, .3, .3)),
-				metric(slowTrafficID, serviceRequestRateTemplateID, "requests_per_second", route(10, 15, 20, 20)),
-			}}
+			input := slowQueryAlternativeFixture(t, start)
 			tc.change(&input)
 			result, err := Analyze(context.Background(), input)
 			if err != nil || len(result.Candidates) != 1 {
