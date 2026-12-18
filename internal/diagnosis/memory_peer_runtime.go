@@ -67,9 +67,17 @@ func assessPeerControl(memory runtimeMemoryObservation, peer PeerRuntime, target
 	return result
 }
 
+// Only timing-safe snapshots may support a release comparison. Descriptive
+// peer facts remain available even when other gaps prevent a proof.
+type releaseControlMetrics struct {
+	stableStarts   map[string]float64
+	startID, oomID string
+}
+
 // Decode each matching metric once per memory snapshot, independently of the
 // number or order of peers. Only peers with comparable memory are emitted.
-func peerRuntimeByContainer(memory Evidence, metadata queryMetadata, metrics map[queryMetadata][]Evidence) map[string]PeerRuntime {
+func peerRuntimeByContainer(memory Evidence, metadata queryMetadata, metrics map[queryMetadata][]Evidence) (map[string]PeerRuntime, releaseControlMetrics) {
+	controls := releaseControlMetrics{stableStarts: make(map[string]float64)}
 	checks := make(map[string]PeerRuntime)
 	for _, template := range []string{containerStartTimeTemplateID, containerOOMTemplateID} {
 		item, ok := alignedRuntimeMetric(memory, metadata, metrics, template)
@@ -80,6 +88,13 @@ func peerRuntimeByContainer(memory Evidence, metadata queryMetadata, metrics map
 		if json.Unmarshal(item.ValueSummary, &summary) != nil ||
 			slices.Contains(summary.Gaps, "runtime_entities_truncated") || slices.Contains(summary.Gaps, "runtime_duplicate_series") {
 			continue
+		}
+		if allowsMemoryTiming(item.Completeness, summary) {
+			if template == containerStartTimeTemplateID {
+				controls.startID = item.ID
+			} else {
+				controls.oomID = item.ID
+			}
 		}
 		step := runtimeMetricStep(item)
 		for _, obs := range mappedContainerMeasurements(summary, metadata) {
@@ -96,6 +111,9 @@ func peerRuntimeByContainer(memory Evidence, metadata queryMetadata, metrics map
 				changed, valid := peerStartTimeChanged(samples)
 				if !valid {
 					continue
+				}
+				if !changed {
+					controls.stableStarts[obs.EntityID] = samples[0].Value
 				}
 				check.StartTimeChanged = &changed
 				check.StartTimeEvidenceID = item.ID
@@ -114,7 +132,7 @@ func peerRuntimeByContainer(memory Evidence, metadata queryMetadata, metrics map
 			checks[obs.EntityID] = check
 		}
 	}
-	return checks
+	return checks, controls
 }
 
 // A replacement start must fall after the previous evaluation and no later
