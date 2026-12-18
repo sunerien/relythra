@@ -230,6 +230,25 @@ describe("investigation workbench", () => {
       expect.objectContaining({ signal: expect.any(AbortSignal) }),
     );
   });
+  it("shows HIGH configuration confidence alongside the causality gap", async () => {
+    mockAPI({
+      [`/api/v1/investigations/${investigationID}/diagnosis`]: async () => response({
+        ...diagnosis,
+        candidates: [{
+          ...diagnosis.candidates[0],
+          rule_id: "configuration-error-log-signal.v1",
+          fault_type: "CONFIGURATION_ERROR_LOG_SIGNAL",
+          confidence: "HIGH",
+          missing_requirements: ["configuration_error_causality_unproven"],
+        }],
+      }),
+    });
+    render(<App />);
+    openInvestigation();
+    expect(await screen.findByText("HIGH · 定性等级")).toBeInTheDocument();
+    expect(screen.getByText("configuration_error_causality_unproven")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: `支持证据 ${evidence.id}` })).toBeInTheDocument();
+  });
   it("renders container identity for the low-confidence restart signal", async () => {
     mockAPI({
       [`/api/v1/investigations/${investigationID}/diagnosis`]: async () => response({

@@ -23,6 +23,7 @@ type LokiEvidenceContext struct {
 type lokiQueryParameters struct {
 	TemplateID      string `json:"template_id"`
 	TemplateVersion int    `json:"template_version"`
+	FirstPage       bool   `json:"first_page,omitempty"`
 	Direction       string `json:"direction"`
 	Severity        string `json:"severity"`
 	Limit           int    `json:"limit"`
@@ -60,7 +61,7 @@ func FromLokiResult(
 	}
 	queryParameters, err := json.Marshal(lokiQueryParameters{
 		TemplateID: result.TemplateID, TemplateVersion: result.TemplateVersion,
-		Direction: result.Direction, Severity: result.Severity, Limit: result.Limit,
+		FirstPage: result.FirstPage, Direction: result.Direction, Severity: result.Severity, Limit: result.Limit,
 		ResponseSHA256: result.ResponseSHA256,
 	})
 	if err != nil {

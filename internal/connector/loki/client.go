@@ -120,6 +120,7 @@ type Result struct {
 	ResponseSHA256  string        `json:"response_sha256"`
 	Entries         []Entry       `json:"entries"`
 	Warnings        []string      `json:"warnings"`
+	FirstPage       bool          `json:"first_page,omitempty"`
 	NextCursor      string        `json:"next_cursor,omitempty"`
 	Empty           bool          `json:"empty"`
 	Partial         bool          `json:"partial"`
@@ -299,7 +300,7 @@ func (connector *Connector) Query(ctx context.Context, target Target, query data
 		TemplateID: query.TemplateID, TemplateVersion: query.Version, Query: logQL,
 		Start: query.Start.UTC(), End: query.End.UTC(), Direction: query.Direction, Severity: query.Severity,
 		Limit: query.Limit, Duration: time.Since(started), SourceReference: requestURL,
-		ResponseSHA256: responseHash, Entries: page, Warnings: warnings, NextCursor: nextCursor,
+		ResponseSHA256: responseHash, Entries: page, Warnings: warnings, FirstPage: cursor == nil, NextCursor: nextCursor,
 		Empty: len(entries) == 0, Partial: partial, TimeSkew: timeSkew,
 	}, nil
 }
