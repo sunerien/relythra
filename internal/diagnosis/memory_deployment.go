@@ -30,6 +30,7 @@ type memoryDeploymentWitness struct {
 type memoryTimeline struct {
 	memory       Evidence
 	startID      string
+	startedAt    float64
 	samples      []prometheusconnector.Sample
 	metadata     queryMetadata
 	containerID  string
@@ -89,7 +90,7 @@ func findMemoryTimeline(candidate Candidate, items map[string]Evidence, scope *S
 		return nil
 	}
 	return &memoryTimeline{
-		memory: memory, startID: starts[0].ID, samples: samples, metadata: metadata,
+		memory: memory, startID: starts[0].ID, startedAt: startSamples[0].Value, samples: samples, metadata: metadata,
 		containerID: candidate.EntityID, oomSnapshots: oomSnapshots,
 	}
 }
@@ -114,6 +115,38 @@ func (timeline *memoryTimeline) deploymentWitness(deployments []Evidence) *memor
 	return &memoryDeploymentWitness{
 		status:      ProofStatusSatisfied,
 		evidenceIDs: uniqueSorted([]string{timeline.memory.ID, timeline.startID, deployment.ID}),
+		samples:     samples,
+	}
+}
+
+// With multiple deployments the target must have started during its own
+// verified rollout. Unlike an in-place update, this incarnation has no
+// pre-rollout baseline. Require a flat post-rollout interval before the rise.
+func (timeline *memoryTimeline) rolloutWitness(target Evidence, readinessID string) *memoryDeploymentWitness {
+	if timeline.startedAt < unixSeconds(target.ObservedStart) || timeline.startedAt > unixSeconds(target.ObservedEnd) ||
+		target.ObservedEnd.After(timeline.memory.ObservedStart) {
+		return nil
+	}
+	samples := timeline.samples
+	// The completion instant itself does not count toward the baseline.
+	firstRise, baselinePoints := 0, 0
+	for firstRise < len(samples) && samples[firstRise].Value == samples[0].Value {
+		if samples[firstRise].Timestamp.After(target.ObservedEnd) {
+			baselinePoints++
+		}
+		firstRise++
+	}
+	if baselinePoints < 3 || len(samples)-firstRise < 3 {
+		return nil
+	}
+	for i := firstRise; i < len(samples); i++ {
+		if samples[i].Value <= samples[i-1].Value {
+			return nil
+		}
+	}
+	return &memoryDeploymentWitness{
+		status:      ProofStatusSatisfied,
+		evidenceIDs: uniqueSorted([]string{timeline.memory.ID, timeline.startID, readinessID, target.ID}),
 		samples:     samples,
 	}
 }
@@ -317,7 +350,7 @@ func continuousContainerIncarnation(memory, start Evidence, samples, starts []pr
 		return false
 	}
 	startedAt := starts[0].Value
-	if startedAt <= 0 || startedAt > float64(memory.ObservedStart.Unix()) {
+	if startedAt <= 0 || startedAt > unixSeconds(memory.ObservedStart) {
 		return false
 	}
 	for _, sample := range starts {

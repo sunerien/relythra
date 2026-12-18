@@ -16,7 +16,7 @@ var (
 
 type releaseDeployments struct {
 	ids     []string
-	started map[string]time.Time
+	byLabel map[string]Evidence
 }
 
 // Match only an exact set of corroborated labels and completed deployments.
@@ -34,7 +34,7 @@ func matchedReleaseDeployments(events []Evidence, releases matchedReleases, star
 	}
 
 	releaseIDs, commits, digests := map[string]bool{}, map[string]bool{}, map[string]bool{}
-	matched := &releaseDeployments{started: make(map[string]time.Time)}
+	matched := &releaseDeployments{byLabel: make(map[string]Evidence)}
 	for _, event := range events {
 		var identity struct {
 			ReleaseID   string `json:"release_id"`
@@ -53,7 +53,7 @@ func matchedReleaseDeployments(events []Evidence, releases matchedReleases, star
 		commits[identity.CommitSHA] = true
 		digests[identity.ImageDigest] = true
 		matched.ids = append(matched.ids, event.ID)
-		matched.started[identity.Version] = event.ObservedStart
+		matched.byLabel[identity.Version] = event
 	}
 	sort.Strings(matched.ids)
 	return matched
@@ -70,7 +70,7 @@ func (d *releaseDeployments) isolatedLabel(observations []runtimeMemoryObservati
 		id := obs.Observation.EntityID
 		label := releases.byContainer[id]
 		start, ok := metrics.stableStarts[id]
-		if !ok || label == "" || start < unixSeconds(d.started[label]) {
+		if !ok || label == "" || start < unixSeconds(d.byLabel[label].ObservedStart) {
 			return ""
 		}
 		if obs.Increasing {
