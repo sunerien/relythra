@@ -11,15 +11,16 @@ import (
 // CrossReleaseGrowth covers the observed labels of one mapped group. It
 // neither verifies image versions nor attributes growth to a deployment.
 type CrossReleaseGrowth struct {
-	AllLabelsConcurrent      *bool      `json:"all_labels_concurrent"`
-	Missing                  string     `json:"missing,omitempty"`
-	LabelCount               int        `json:"label_count,omitempty"`
-	ReadinessEvidenceID      string     `json:"readiness_evidence_id,omitempty"`
-	DeploymentEvidenceIDs    []string   `json:"deployment_evidence_ids,omitempty"`
-	ControlMetricEvidenceIDs []string   `json:"control_metric_evidence_ids,omitempty"`
-	Start                    *time.Time `json:"start,omitempty"`
-	End                      *time.Time `json:"end,omitempty"`
-	GrowingContainerIDs      []string   `json:"growing_container_ids,omitempty"`
+	AllLabelsConcurrent             *bool      `json:"all_labels_concurrent"`
+	Missing                         string     `json:"missing,omitempty"`
+	LabelCount                      int        `json:"label_count,omitempty"`
+	ReadinessEvidenceID             string     `json:"readiness_evidence_id,omitempty"`
+	DeploymentEvidenceIDs           []string   `json:"deployment_evidence_ids,omitempty"`
+	TargetLabelDeploymentEvidenceID string     `json:"target_label_deployment_evidence_id,omitempty"`
+	ControlMetricEvidenceIDs        []string   `json:"control_metric_evidence_ids,omitempty"`
+	Start                           *time.Time `json:"start,omitempty"`
+	End                             *time.Time `json:"end,omitempty"`
+	GrowingContainerIDs             []string   `json:"growing_container_ids,omitempty"`
 }
 
 // Search all triples once per snapshot. Pairwise overlaps may be disjoint.

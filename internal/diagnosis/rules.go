@@ -21,7 +21,7 @@ import (
 )
 
 const (
-	RuleSetVersion               = "v0.23.0"
+	RuleSetVersion               = "v0.24.0"
 	RuleSlowQueryLatency         = "slow-query-latency-correlation.v1"
 	RuleContainerMemoryGrowth    = "container-memory-growth-trend.v1"
 	RuleConfigurationErrorSignal = "configuration-error-log-signal.v1"
@@ -808,6 +808,7 @@ func Analyze(ctx context.Context, input AnalysisInput) (AnalysisResult, error) {
 					growth.DeploymentEvidenceIDs = deployments.ids
 				} else if isolatedLabel != "" && releases.byContainer[observation.Observation.EntityID] == isolatedLabel {
 					growth.DeploymentEvidenceIDs = deployments.ids
+					growth.TargetLabelDeploymentEvidenceID = deployments.byLabel[isolatedLabel].ID
 					growth.ControlMetricEvidenceIDs = uniqueSorted([]string{controls.startID, controls.oomID})
 				}
 			}
@@ -1051,7 +1052,12 @@ func attachCandidateProof(candidate *Candidate, evidence []Evidence, serviceLate
 			releaseSupportIDs, releaseCounterIDs = candidate.PeerComparison.Snapshots[0].releaseIsolationEvidence()
 		}
 		if timeline := findMemoryTimeline(*candidate, evidenceByID, scope, investigationID); timeline != nil {
-			deployment = timeline.deploymentWitness(memoryDeployments)
+			if len(releaseSupportIDs) > 0 {
+				growth := candidate.PeerComparison.Snapshots[0].CrossReleaseGrowth
+				deployment = timeline.rolloutWitness(evidenceByID[growth.TargetLabelDeploymentEvidenceID], growth.ReadinessEvidenceID)
+			} else {
+				deployment = timeline.deploymentWitness(memoryDeployments)
+			}
 			if deployment != nil && deployment.status == ProofStatusSatisfied {
 				memoryTrafficIDs = memoryTrafficProofEvidenceIDs(deployment, evidenceByID, *scope)
 			}
@@ -1150,6 +1156,11 @@ func attachCandidateProof(candidate *Candidate, evidence []Evidence, serviceLate
 		proof.Reasons = append(proof.Reasons, "memory_growth_predates_deployment")
 		sort.Strings(proof.Reasons)
 		proof.Explanation += " Memory growth was already observable before deployment and continued across the release."
+	}
+	if deployment != nil && deployment.status == ProofStatusSatisfied && len(releaseSupportIDs) > 0 {
+		proof.Reasons = append(proof.Reasons, "growth_after_matched_rollout")
+		sort.Strings(proof.Reasons)
+		proof.Explanation += " The observed container started during the rollout matching its label. Memory held a flat baseline after completion, then rose through the end of the window."
 	}
 	if oom != nil {
 		proof.Reasons = append(proof.Reasons, "oom_window_after_memory_growth")

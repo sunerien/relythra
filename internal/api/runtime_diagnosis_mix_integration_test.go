@@ -32,12 +32,17 @@ func TestDiagnosisFromPersistedIsolatedRelease(t *testing.T) {
 	runMixedRuntimeDiagnosis(t, isolatedGrowth)
 }
 
+func TestDiagnosisFromPersistedTimedRelease(t *testing.T) {
+	runMixedRuntimeDiagnosis(t, timedRelease)
+}
+
 type runtimeScenario int
 
 const (
 	mixedRestart runtimeScenario = iota
 	concurrentGrowth
 	isolatedGrowth
+	timedRelease
 )
 
 func runMixedRuntimeDiagnosis(t *testing.T, scenario runtimeScenario) {
@@ -51,6 +56,9 @@ func runMixedRuntimeDiagnosis(t *testing.T, scenario runtimeScenario) {
 		t.Fatal(err)
 	}
 	start := time.Date(2026, 11, 24, 5, 0, 0, 0, time.UTC)
+	if scenario == timedRelease {
+		start = start.Add(500 * time.Millisecond)
+	}
 	end := start.Add(5 * time.Minute)
 	restartAt := start.Add(2*time.Minute + 30*time.Second)
 	oldStart, newStart := start.Add(-time.Hour), start.Add(2*time.Minute)
@@ -79,12 +87,21 @@ func runMixedRuntimeDiagnosis(t *testing.T, scenario runtimeScenario) {
 		{Timestamp: start.Add(time.Minute), Value: float64(oldStart.Unix())},
 		{Timestamp: end, Value: float64(newStart.Unix())},
 	}
+	isolated := scenario == isolatedGrowth || scenario == timedRelease
+	targetMemory := []float64{100, 120, 140, 140, 140}
+	if scenario == timedRelease {
+		targetMemory = []float64{100, 100, 110, 120, 130}
+	}
 	peerMemory := []float64{200, 200, 200, 200, 200}
 	peerReadiness := []float64{1, 1, 0, 1, 1}
 	peerOOM := []float64{0, 0, 0, 0, 0.75}
 	if scenario != mixedRestart {
 		// The release comparison needs an unambiguous container incarnation.
 		first := float64(oldStart.Unix())
+		if scenario == timedRelease {
+			// Startup, rollout completion and the first sample share a second.
+			first = float64(start.Add(-250*time.Millisecond).UnixMilli()) / 1000
+		}
 		targetStarts = fullSamples([]float64{first, first, first, first, first})
 		if scenario == concurrentGrowth {
 			peerMemory = []float64{200, 220, 240, 240, 240}
@@ -115,7 +132,7 @@ func runMixedRuntimeDiagnosis(t *testing.T, scenario runtimeScenario) {
 			case "prometheus.runtime.container.memory.v1":
 				result.Empty = false
 				result.Series = []prometheus.Series{
-					{Labels: map[string]string{"id": targetCgroup, "host_id": hostID}, Samples: fullSamples([]float64{100, 120, 140, 140, 140})},
+					{Labels: map[string]string{"id": targetCgroup, "host_id": hostID}, Samples: fullSamples(targetMemory)},
 					{Labels: map[string]string{"id": peerCgroup, "host_id": hostID}, Samples: fullSamples(peerMemory)},
 				}
 			case "prometheus.runtime.container.oom_events.v1":
@@ -218,6 +235,23 @@ func runMixedRuntimeDiagnosis(t *testing.T, scenario runtimeScenario) {
 		t.Fatalf("persist readiness: %v, inserted=%v", err, inserted)
 	}
 
+	var trafficID, targetDeploymentID string
+	if scenario == timedRelease {
+		traffic, created, err := repository.PersistPrometheusEvidence(ctx, prometheus.Result{
+			TemplateID: "prometheus.service.request_rate.v1", TemplateVersion: 1,
+			Service: "checkout-api", Environment: "prod", QueryType: "range", Unit: "requests_per_second",
+			Query: "fixed request rate query", SourceReference: prometheusReference,
+			Start: start, End: end, Step: time.Minute,
+			Series: []prometheus.Series{{Labels: map[string]string{"route": "/checkout"}, Samples: fullSamples([]float64{10, 10, 10, 10, 10})}},
+		}, evidence.PrometheusEvidenceContext{
+			InvestigationID: investigationID, EntityType: "SERVICE", EntityID: serviceID, CollectedAt: end.Add(time.Minute),
+		}, filter)
+		if err != nil || !created {
+			t.Fatalf("persist traffic: %v, created=%v", err, created)
+		}
+		trafficID = traffic.ID
+	}
+
 	var deploymentIDs []string
 	if scenario != mixedRestart {
 		registration, err := repository.GetInvestigationContext(ctx, investigationID)
@@ -227,6 +261,9 @@ func runMixedRuntimeDiagnosis(t *testing.T, scenario runtimeScenario) {
 		commits := []string{strings.Repeat("1", 40), strings.Repeat("2", 64)}
 		for j, version := range []string{"release-42", "release-43"} {
 			finished := start.Add(-time.Duration(2-j) * time.Hour)
+			if scenario == timedRelease && version == "release-43" {
+				finished = start.Add(-time.Millisecond)
+			}
 			record, err := store.DeploymentEvidence(ctx, store.DeploymentEvent{
 				ID:        fmt.Sprintf("10000000-1111-4111-8111-%012d", j),
 				ReleaseID: fmt.Sprintf("20000000-1111-4111-8111-%012d", j),
@@ -244,6 +281,9 @@ func runMixedRuntimeDiagnosis(t *testing.T, scenario runtimeScenario) {
 			if err != nil || !created {
 				t.Fatalf("persist deployment: %v, created=%v", err, created)
 			}
+			if version == "release-43" {
+				targetDeploymentID = item.ID
+			}
 			deploymentIDs = append(deploymentIDs, item.ID)
 		}
 		slices.Sort(deploymentIDs)
@@ -260,7 +300,7 @@ func runMixedRuntimeDiagnosis(t *testing.T, scenario runtimeScenario) {
 		t.Fatal(err)
 	}
 	wantCandidates := 3
-	if scenario == isolatedGrowth {
+	if isolated {
 		wantCandidates = 2
 	}
 	if envelope.Data.Status != diagnosis.StatusCandidatesFound || len(envelope.Data.Candidates) != wantCandidates {
@@ -294,8 +334,11 @@ func runMixedRuntimeDiagnosis(t *testing.T, scenario runtimeScenario) {
 	wantSupport := []string{evidenceIDsByTemplate["prometheus.runtime.container.memory.v1"]}
 	controlIDs := []string{evidenceIDsByTemplate["prometheus.runtime.container.start_time.v1"], evidenceIDsByTemplate["prometheus.runtime.container.oom_events.v1"]}
 	slices.Sort(controlIDs)
-	if scenario == isolatedGrowth {
+	if isolated {
 		wantSupport = append(wantSupport, controlIDs...)
+		if scenario == timedRelease {
+			wantSupport = append(wantSupport, trafficID)
+		}
 		wantSupport = append(wantSupport, readiness.ID)
 		wantSupport = append(wantSupport, deploymentIDs...)
 		slices.Sort(wantSupport)
@@ -310,13 +353,28 @@ func runMixedRuntimeDiagnosis(t *testing.T, scenario runtimeScenario) {
 	}
 	peerSnapshot := memoryCandidate.PeerComparison.Snapshots[0]
 	cross := peerSnapshot.CrossReleaseGrowth
-	if scenario == isolatedGrowth {
-		if cross.AllLabelsConcurrent == nil || *cross.AllLabelsConcurrent || !slices.Equal(cross.DeploymentEvidenceIDs, deploymentIDs) ||
+	if isolated {
+		if cross.TargetLabelDeploymentEvidenceID != targetDeploymentID || cross.AllLabelsConcurrent == nil || *cross.AllLabelsConcurrent || !slices.Equal(cross.DeploymentEvidenceIDs, deploymentIDs) ||
 			!slices.Equal(cross.ControlMetricEvidenceIDs, controlIDs) || len(memoryCandidate.ContradictEvidenceIDs) != 0 || memoryCandidate.Proof == nil ||
 			!slices.Equal(memoryCandidate.Proof.SupportEvidenceIDs, wantSupport) || memoryCandidate.Proof.IndependentSourceGroupCount != 2 ||
 			!slices.Contains(memoryCandidate.Proof.Reasons, "growth_observed_on_one_release_label") ||
 			!slices.Contains(memoryCandidate.Proof.Reasons, "partial_evidence") {
 			t.Fatalf("lost scoped release support: %+v, %+v", cross, memoryCandidate.Proof)
+		}
+		proof := memoryCandidate.Proof
+		if slices.Contains(proof.Reasons, "growth_after_matched_rollout") != (scenario == timedRelease) {
+			t.Fatalf("unexpected timing explanation: %+v", proof)
+		}
+		if scenario == timedRelease {
+			wantTiming := []string{targetDeploymentID, readiness.ID, evidenceIDsByTemplate["prometheus.runtime.container.memory.v1"], evidenceIDsByTemplate["prometheus.runtime.container.start_time.v1"]}
+			slices.Sort(wantTiming)
+			for name, ids := range map[string][]string{"growth_started_after_deployment": wantTiming, "traffic_spike_checked": {trafficID}} {
+				if !slices.ContainsFunc(proof.Assessments, func(a diagnosis.ProofAssessment) bool {
+					return a.ObligationID == name && a.Status == diagnosis.ProofStatusSatisfied && slices.Equal(a.EvidenceIDs, ids)
+				}) {
+					t.Fatalf("missing %s evidence: %+v", name, proof)
+				}
+			}
 		}
 	}
 	if scenario == concurrentGrowth {
@@ -325,7 +383,7 @@ func runMixedRuntimeDiagnosis(t *testing.T, scenario runtimeScenario) {
 		}
 		want := append(slices.Clone(deploymentIDs), readiness.ID)
 		slices.Sort(want)
-		if cross.AllLabelsConcurrent == nil || !*cross.AllLabelsConcurrent || !slices.Equal(cross.DeploymentEvidenceIDs, deploymentIDs) ||
+		if cross.TargetLabelDeploymentEvidenceID != "" || cross.AllLabelsConcurrent == nil || !*cross.AllLabelsConcurrent || !slices.Equal(cross.DeploymentEvidenceIDs, deploymentIDs) ||
 			!slices.Equal(memoryCandidate.ContradictEvidenceIDs, want) || memoryCandidate.Proof == nil ||
 			!slices.Contains(memoryCandidate.Proof.Reasons, "concurrent_growth_across_deployed_releases") {
 			t.Fatalf("lost deploy counterevidence: %+v, %+v", cross, memoryCandidate.Proof)
