@@ -2,7 +2,9 @@ package demo
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
+	"embed"
 	"errors"
 	"fmt"
 	"github.com/Weiki886/relythra/internal/config"
@@ -16,15 +18,39 @@ import (
 	"time"
 )
 
+//go:embed queries/stock.sql queries/delay.sql
+var queryFiles embed.FS
+
+type staticQuery struct {
+	statement   string
+	fingerprint string
+}
+
+func embeddedQuery(path string) staticQuery {
+	data, err := queryFiles.ReadFile(path)
+	if err != nil {
+		// Both paths are required at compile time by go:embed.
+		panic(err)
+	}
+	statement := string(data)
+	digest := sha256.Sum256([]byte("internal/demo/" + path + "\n" + statement))
+	return staticQuery{statement: statement, fingerprint: fmt.Sprintf("%x", digest)}
+}
+
+var (
+	stockQuery = embeddedQuery("queries/stock.sql")
+	delayQuery = embeddedQuery("queries/delay.sql")
+)
+
 type postgresStock struct{ db *sql.DB }
 
 func (s postgresStock) Stock(ctx context.Context) (int, error) {
 	var q int
-	err := s.db.QueryRowContext(ctx, "SELECT quantity FROM demo_stock WHERE sku = 'demo-sku' AND schema_version = 1").Scan(&q)
+	err := s.db.QueryRowContext(ctx, stockQuery.statement).Scan(&q)
 	return q, err
 }
 func (s postgresStock) SlowQuery(ctx context.Context) error {
-	_, err := s.db.ExecContext(ctx, "SELECT pg_sleep(0.2)")
+	_, err := s.db.ExecContext(ctx, delayQuery.statement)
 	return err
 }
 

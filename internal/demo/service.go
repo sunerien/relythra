@@ -79,7 +79,14 @@ func NewHandler(cfg Config, store StockStore, client *http.Client, logger *slog.
 	logger = logger.With("project", cfg.Project, "service", cfg.Service, "env", cfg.Environment, "release", cfg.Release, "host", cfg.Host, "container", cfg.Container, "runtime_type", "docker-compose")
 	metrics := &telemetry{service: cfg.Service, identity: cfg, requests: map[string]uint64{}, routes: map[string]*observation{}}
 	if cfg.Service == "inventory" {
-		store = observedStock{store: store, metrics: metrics, logger: logger}
+		observed := observedStock{store: store, metrics: metrics, stockLogger: logger, delayLogger: logger}
+		// Only the built-in store executes the embedded statements.
+		switch store.(type) {
+		case postgresStock, *postgresStock:
+			observed.stockLogger = logger.With("query_sha256", stockQuery.fingerprint)
+			observed.delayLogger = logger.With("query_sha256", delayQuery.fingerprint)
+		}
+		store = observed
 	}
 	mux := http.NewServeMux()
 	fetch := func(ctx context.Context, path string) (int, error) {
@@ -201,22 +208,22 @@ func NewHandler(cfg Config, store StockStore, client *http.Client, logger *slog.
 // observedStock measures database calls, including failures, independently of
 // HTTP response encoding and upstream request latency.
 type observedStock struct {
-	store   StockStore
-	metrics *telemetry
-	logger  *slog.Logger
+	store                    StockStore
+	metrics                  *telemetry
+	stockLogger, delayLogger *slog.Logger
 }
 
 func (s observedStock) Stock(ctx context.Context) (int, error) {
 	started := time.Now()
 	quantity, err := s.store.Stock(ctx)
-	s.metrics.recordQuery(time.Since(started), err, s.logger)
+	s.metrics.recordQuery(time.Since(started), err, s.stockLogger)
 	return quantity, err
 }
 
 func (s observedStock) SlowQuery(ctx context.Context) error {
 	started := time.Now()
 	err := s.store.SlowQuery(ctx)
-	s.metrics.recordQuery(time.Since(started), err, s.logger)
+	s.metrics.recordQuery(time.Since(started), err, s.delayLogger)
 	return err
 }
 

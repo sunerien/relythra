@@ -254,7 +254,7 @@ func orderedMemoryDeploymentSamples(item Evidence, input []prometheusconnector.S
 
 // Never select a preferred correction or silently drop a failed deployment.
 // Timing needs exactly one event. Label comparison needs one per version.
-func scopedMemoryDeployments(items []Evidence, scope *ServiceScope) []Evidence {
+func scopedDeployments(items []Evidence, scope *ServiceScope) []Evidence {
 	if scope == nil {
 		return nil
 	}

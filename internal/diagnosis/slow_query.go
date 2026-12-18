@@ -16,10 +16,11 @@ import (
 const slowQueryThreshold = 150 * time.Millisecond
 
 type slowQueryEvent struct {
-	at        time.Time
-	operation string
-	hostID    string
-	scoped    bool
+	at                   time.Time
+	operation            string
+	release, fingerprint string
+	hostID               string
+	scoped               bool
 }
 
 type slowQueryLog struct {
@@ -46,9 +47,10 @@ func slowQueryEvents(summary lokiSummary, start, end time.Time, scope *ServiceSc
 			line.Truncated || line.Trust != "untrusted_data" || line.Source != "loki" || len(line.Content) > loki.MaxLogLineBytes {
 			continue
 		}
-		if operation, hostID := slowQueryIdentity(line.Content, entry.Labels, scope); operation != "" {
-			scoped := scope != nil && entry.Labels["service"] == scope.ServiceSlug && entry.Labels["env"] == scope.Environment
-			events = append(events, slowQueryEvent{at: entry.Timestamp, operation: operation, scoped: scoped, hostID: hostID})
+		event := slowQueryIdentity(line.Content, entry.Labels, scope)
+		if event.operation != "" {
+			event.at = entry.Timestamp
+			events = append(events, event)
 		}
 	}
 	return events
@@ -56,10 +58,10 @@ func slowQueryEvents(summary lokiSummary, start, end time.Time, scope *ServiceSc
 
 // Decode only top-level, case-sensitive fields. Never let a duplicate key
 // overwrite a failed or unrelated event, even when its name is escaped.
-func slowQueryIdentity(content string, stream map[string]string, scope *ServiceScope) (string, string) {
+func slowQueryIdentity(content string, stream map[string]string, scope *ServiceScope) slowQueryEvent {
 	d := json.NewDecoder(strings.NewReader(content))
 	if tok, err := d.Token(); err != nil || tok != json.Delim('{') {
-		return "", ""
+		return slowQueryEvent{}
 	}
 	seen := make(map[string]bool)
 	labels := make(map[string]string)
@@ -70,7 +72,7 @@ func slowQueryIdentity(content string, stream map[string]string, scope *ServiceS
 		tok, err := d.Token()
 		key, ok := tok.(string)
 		if err != nil || !ok || seen[key] {
-			return "", ""
+			return slowQueryEvent{}
 		}
 		seen[key] = true
 		var extra json.RawMessage
@@ -79,14 +81,14 @@ func slowQueryIdentity(content string, stream map[string]string, scope *ServiceS
 		case "project", "service", "env":
 			var value string
 			if d.Decode(&value) != nil || value == "" {
-				return "", ""
+				return slowQueryEvent{}
 			}
 			labels[key] = value
 			continue
-		case "host", "runtime_type", "host_id":
+		case "host", "runtime_type", "host_id", "release", "query_sha256":
 			// Malformed optional identity must not discard a valid slow query.
 			if d.Decode(&extra) != nil {
-				return "", ""
+				return slowQueryEvent{}
 			}
 			var value string
 			if json.Unmarshal(extra, &value) != nil {
@@ -106,21 +108,27 @@ func slowQueryIdentity(content string, stream map[string]string, scope *ServiceS
 			dest = &extra
 		}
 		if d.Decode(dest) != nil {
-			return "", ""
+			return slowQueryEvent{}
 		}
 	}
 	if tok, err := d.Token(); err != nil || tok != json.Delim('}') {
-		return "", ""
+		return slowQueryEvent{}
 	}
 	if _, err := d.Token(); err != io.EOF || message != "slow query observed" || !success ||
 		durationMS < float64(slowQueryThreshold.Milliseconds()) || !scope.matchesQueryLabels(labels) {
-		return "", ""
+		return slowQueryEvent{}
 	}
 	switch operation {
 	case "SELECT", "INSERT", "UPDATE", "DELETE":
-		return operation, slowQueryHostID(stream, labels, scope)
+		event := slowQueryEvent{operation: operation, hostID: slowQueryHostID(stream, labels, scope),
+			scoped: scope != nil && stream["service"] == scope.ServiceSlug && stream["env"] == scope.Environment}
+		if event.scoped && operation == "SELECT" && scope.ProjectSlug != "" && stream["project"] == scope.ProjectSlug &&
+			stream["release"] == labels["release"] && validDiffSHA256(labels["query_sha256"]) {
+			event.release, event.fingerprint = labels["release"], labels["query_sha256"]
+		}
+		return event
 	}
-	return "", ""
+	return slowQueryEvent{}
 }
 
 // Alloy copies the emitting host and runtime into stream labels. Only
@@ -191,9 +199,8 @@ func readLatency(item matchedEvidence, scope *ServiceScope) (observedLatency, bo
 }
 
 type slowQueryRise struct {
-	first, last, at time.Time
-	hostID          string
-	scoped          bool
+	first, last time.Time
+	slowQueryEvent
 }
 
 // Keep the exact log time and the enclosing three database samples. Later
@@ -212,7 +219,7 @@ func (db observedLatency) matchSlowQueries(events []slowQueryEvent, start, end t
 				}
 				matched = true
 				if series.risesAt(i, event.at, start, end) {
-					rises = append(rises, slowQueryRise{first: series.Samples[i-2].Timestamp, last: sample.Timestamp, at: event.at, scoped: event.scoped, hostID: event.hostID})
+					rises = append(rises, slowQueryRise{first: series.Samples[i-2].Timestamp, last: sample.Timestamp, slowQueryEvent: event})
 				}
 			}
 		}
