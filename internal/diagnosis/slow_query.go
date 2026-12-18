@@ -18,6 +18,7 @@ const slowQueryThreshold = 150 * time.Millisecond
 type slowQueryEvent struct {
 	at        time.Time
 	operation string
+	scoped    bool
 }
 
 type slowQueryLog struct {
@@ -45,7 +46,8 @@ func slowQueryEvents(summary lokiSummary, start, end time.Time, scope *ServiceSc
 			continue
 		}
 		if operation := slowQueryOperation(line.Content, scope); operation != "" {
-			events = append(events, slowQueryEvent{entry.Timestamp, operation})
+			scoped := scope != nil && entry.Labels["service"] == scope.ServiceSlug && entry.Labels["env"] == scope.Environment
+			events = append(events, slowQueryEvent{at: entry.Timestamp, operation: operation, scoped: scoped})
 		}
 	}
 	return events
@@ -162,6 +164,7 @@ func readLatency(item matchedEvidence, scope *ServiceScope) (observedLatency, bo
 
 type slowQueryRise struct {
 	first, last, at time.Time
+	scoped          bool
 }
 
 // Keep the exact log time and the enclosing three database samples. Later
@@ -180,7 +183,7 @@ func (db observedLatency) matchSlowQueries(events []slowQueryEvent, start, end t
 				}
 				matched = true
 				if series.risesAt(i, event.at, start, end) {
-					rises = append(rises, slowQueryRise{series.Samples[i-2].Timestamp, sample.Timestamp, event.at})
+					rises = append(rises, slowQueryRise{first: series.Samples[i-2].Timestamp, last: sample.Timestamp, at: event.at, scoped: event.scoped})
 				}
 			}
 		}
