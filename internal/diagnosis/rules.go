@@ -22,7 +22,7 @@ import (
 )
 
 const (
-	RuleSetVersion               = "v0.27.0"
+	RuleSetVersion               = "v0.28.0"
 	RuleSlowQueryLatency         = "slow-query-latency-correlation.v1"
 	RuleContainerMemoryGrowth    = "container-memory-growth-trend.v1"
 	RuleConfigurationErrorSignal = "configuration-error-log-signal.v1"
@@ -1086,6 +1086,11 @@ func attachCandidateProof(candidate *Candidate, evidence []Evidence, serviceLate
 			}
 		}
 	}
+	var correlatedIDs, trafficCounterIDs []string
+	if candidate.FaultType == ProofFaultSlowSQL {
+		correlatedIDs = slowSQLCorrelatedLatencyProofEvidenceIDs(*candidate, evidenceByID, serviceLatencyEvidence)
+		trafficCounterIDs = slowSQLTrafficCounterEvidenceIDs(*candidate, correlatedIDs, evidenceByID, scope)
+	}
 	for _, id := range append(append([]string(nil), policy.MinimumObligationIDs...), policy.HighConfidenceObligationIDs...) {
 		var proofIDs []string
 		status := ProofStatusSatisfied
@@ -1104,9 +1109,12 @@ func attachCandidateProof(candidate *Candidate, evidence []Evidence, serviceLate
 		} else if candidate.FaultType == ProofFaultSlowSQL && id == "database_query_latency_increased" {
 			proofIDs = slowSQLLatencyIncreaseProofEvidenceIDs(*candidate, evidenceByID)
 		} else if candidate.FaultType == ProofFaultSlowSQL && id == "service_and_query_latency_rise_correlated" {
-			proofIDs = slowSQLCorrelatedLatencyProofEvidenceIDs(*candidate, evidenceByID, serviceLatencyEvidence)
+			proofIDs = correlatedIDs
 			candidate.SupportEvidenceIDs = appendUnique(candidate.SupportEvidenceIDs, proofIDs...)
 			sort.Strings(candidate.SupportEvidenceIDs)
+		}
+		if id == "resource_and_traffic_alternatives_checked" && len(trafficCounterIDs) > 0 {
+			status, proofIDs = ProofStatusContradicted, trafficCounterIDs
 		}
 		if deployment != nil && id == "growth_started_after_deployment" {
 			status, proofIDs = deployment.status, deployment.evidenceIDs
@@ -1174,6 +1182,11 @@ func attachCandidateProof(candidate *Candidate, evidence []Evidence, serviceLate
 			sort.Strings(proof.Reasons)
 			proof.Explanation += " The sampled dependency probes passed and the general error log contained only the same repeated configuration error. Transient or unmonitored failures remain possible. This does not establish causality."
 		}
+	}
+	if len(trafficCounterIDs) > 0 {
+		proof.Reasons = append(proof.Reasons, "concurrent_route_traffic_surge")
+		sort.Strings(proof.Reasons)
+		proof.Explanation += " The five-minute request rate at least doubled over three rising samples on a route whose latency rose alongside database latency. Increased load is a possible alternative. The query cannot be attributed to a specific request."
 	}
 	if deployment != nil && deployment.status == ProofStatusContradicted {
 		proof.Reasons = append(proof.Reasons, "memory_growth_predates_deployment")
