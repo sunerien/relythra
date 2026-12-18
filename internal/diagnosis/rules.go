@@ -22,7 +22,7 @@ import (
 )
 
 const (
-	RuleSetVersion               = "v0.29.0"
+	RuleSetVersion               = "v0.30.0"
 	RuleSlowQueryLatency         = "slow-query-latency-correlation.v1"
 	RuleContainerMemoryGrowth    = "container-memory-growth-trend.v1"
 	RuleConfigurationErrorSignal = "configuration-error-log-signal.v1"
@@ -755,7 +755,7 @@ func Analyze(ctx context.Context, input AnalysisInput) (AnalysisResult, error) {
 		sort.Strings(candidate.MissingRequirements)
 		result.Candidates = append(result.Candidates, *candidate)
 	}
-	memoryDeployments := scopedMemoryDeployments(input.Evidence, input.Scope)
+	serviceDeployments := scopedDeployments(input.Evidence, input.Scope)
 	runtimeMemoryCandidates := make(map[string]*Candidate)
 	for _, memory := range runtimeMemoryEvidence {
 		metadata, _, err := registeredTemplate(memory.evidence)
@@ -780,7 +780,7 @@ func Analyze(ctx context.Context, input AnalysisInput) (AnalysisResult, error) {
 		var deployments *releaseDeployments
 		var isolatedLabel string
 		if len(comparisonMetrics[metadata]) == 1 && allowsMemoryTiming(memory.evidence.Completeness, summary) && explicitMemorySampleValues(memory.evidence) {
-			deployments = matchedReleaseDeployments(memoryDeployments, releases, memory.evidence.ObservedStart)
+			deployments = matchedReleaseDeployments(serviceDeployments, releases, memory.evidence.ObservedStart)
 			if deployments != nil {
 				isolatedLabel = deployments.isolatedLabel(observations, releases, peerRuntime, controls)
 			}
@@ -1019,7 +1019,7 @@ func Analyze(ctx context.Context, input AnalysisInput) (AnalysisResult, error) {
 		return result.Candidates[left].RuleID < result.Candidates[right].RuleID
 	})
 	for index := range result.Candidates {
-		if err := attachCandidateProof(&result.Candidates[index], input.Evidence, serviceLatencyEvidence, memoryDeployments, comparisonMetrics, input.InvestigationID, input.Scope); err != nil {
+		if err := attachCandidateProof(&result.Candidates[index], input.Evidence, serviceLatencyEvidence, serviceDeployments, comparisonMetrics, input.InvestigationID, input.Scope); err != nil {
 			return AnalysisResult{}, err
 		}
 	}
@@ -1030,7 +1030,7 @@ func Analyze(ctx context.Context, input AnalysisInput) (AnalysisResult, error) {
 	return result, nil
 }
 
-func attachCandidateProof(candidate *Candidate, evidence []Evidence, serviceLatencyEvidence []observedLatency, memoryDeployments []Evidence, comparisonMetrics map[queryMetadata][]Evidence, investigationID string, scope *ServiceScope) error {
+func attachCandidateProof(candidate *Candidate, evidence []Evidence, serviceLatencyEvidence []observedLatency, serviceDeployments []Evidence, comparisonMetrics map[queryMetadata][]Evidence, investigationID string, scope *ServiceScope) error {
 	policy, supported := LookupProofPolicy(candidate.FaultType)
 	if !supported {
 		return nil
@@ -1071,7 +1071,7 @@ func attachCandidateProof(candidate *Candidate, evidence []Evidence, serviceLate
 				growth := candidate.PeerComparison.Snapshots[0].CrossReleaseGrowth
 				deployment = timeline.rolloutWitness(evidenceByID[growth.TargetLabelDeploymentEvidenceID], growth.ReadinessEvidenceID)
 			} else {
-				deployment = timeline.deploymentWitness(memoryDeployments)
+				deployment = timeline.deploymentWitness(serviceDeployments)
 			}
 			if deployment != nil && deployment.status == ProofStatusSatisfied {
 				memoryTrafficIDs = memoryTrafficProofEvidenceIDs(deployment, evidenceByID, *scope)
@@ -1086,10 +1086,11 @@ func attachCandidateProof(candidate *Candidate, evidence []Evidence, serviceLate
 			}
 		}
 	}
-	var correlatedIDs, trafficCounterIDs, hostCounterIDs []string
+	var correlatedIDs []string
+	var sqlChecks slowQueryChecks
 	if candidate.FaultType == ProofFaultSlowSQL {
 		correlatedIDs = slowSQLCorrelatedLatencyProofEvidenceIDs(*candidate, evidenceByID, serviceLatencyEvidence)
-		trafficCounterIDs, hostCounterIDs = slowSQLCounterEvidenceIDs(*candidate, correlatedIDs, evidenceByID, comparisonMetrics, scope)
+		sqlChecks = checkSlowQueryRises(*candidate, correlatedIDs, evidenceByID, comparisonMetrics, serviceDeployments, scope)
 	}
 	for _, id := range append(append([]string(nil), policy.MinimumObligationIDs...), policy.HighConfidenceObligationIDs...) {
 		var proofIDs []string
@@ -1113,8 +1114,12 @@ func attachCandidateProof(candidate *Candidate, evidence []Evidence, serviceLate
 			candidate.SupportEvidenceIDs = appendUnique(candidate.SupportEvidenceIDs, proofIDs...)
 			sort.Strings(candidate.SupportEvidenceIDs)
 		}
-		if id == "resource_and_traffic_alternatives_checked" && len(trafficCounterIDs)+len(hostCounterIDs) > 0 {
-			status, proofIDs = ProofStatusContradicted, uniqueSorted(append(trafficCounterIDs, hostCounterIDs...))
+		if id == "relevant_deployment_change" && len(sqlChecks.changeIDs) > 0 {
+			proofIDs = sqlChecks.changeIDs
+			candidate.SupportEvidenceIDs = uniqueSorted(append(candidate.SupportEvidenceIDs, proofIDs...))
+		}
+		if id == "resource_and_traffic_alternatives_checked" && len(sqlChecks.trafficIDs)+len(sqlChecks.hostIDs) > 0 {
+			status, proofIDs = ProofStatusContradicted, uniqueSorted(append(sqlChecks.trafficIDs, sqlChecks.hostIDs...))
 		}
 		if deployment != nil && id == "growth_started_after_deployment" {
 			status, proofIDs = deployment.status, deployment.evidenceIDs
@@ -1183,12 +1188,17 @@ func attachCandidateProof(candidate *Candidate, evidence []Evidence, serviceLate
 			proof.Explanation += " The sampled dependency probes passed and the general error log contained only the same repeated configuration error. Transient or unmonitored failures remain possible. This does not establish causality."
 		}
 	}
-	if len(hostCounterIDs) > 0 {
+	if len(sqlChecks.changeIDs) > 0 {
+		proof.Reasons = append(proof.Reasons, "deployed_query_change_matched")
+		sort.Strings(proof.Reasons)
+		proof.Explanation += " The slow query fingerprint matches a changed SQL file in the commit deployed before the latency rise. The logged release matches the deployment. This links the query to a change without establishing causality."
+	}
+	if len(sqlChecks.hostIDs) > 0 {
 		proof.Reasons = append(proof.Reasons, "concurrent_host_resource_pressure")
 		sort.Strings(proof.Reasons)
 		proof.Explanation += " CPU usage and load rose while available memory fell on the host that logged the slow query. These changes coincided with rising service and database latency. They do not establish saturation or identify the database host."
 	}
-	if len(trafficCounterIDs) > 0 {
+	if len(sqlChecks.trafficIDs) > 0 {
 		proof.Reasons = append(proof.Reasons, "concurrent_route_traffic_surge")
 		sort.Strings(proof.Reasons)
 		proof.Explanation += " The five-minute request rate at least doubled over three rising samples on a route whose latency rose alongside database latency. Increased load is a possible alternative. The query cannot be attributed to a specific request."
