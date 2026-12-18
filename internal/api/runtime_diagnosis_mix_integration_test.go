@@ -21,14 +21,26 @@ import (
 )
 
 func TestDiagnosisFromPersistedMixedRuntimePressureMemoryAndRestartEvidence(t *testing.T) {
-	runMixedRuntimeDiagnosis(t, false)
+	runMixedRuntimeDiagnosis(t, mixedRestart)
 }
 
 func TestDiagnosisFromPersistedConcurrentDeployments(t *testing.T) {
-	runMixedRuntimeDiagnosis(t, true)
+	runMixedRuntimeDiagnosis(t, concurrentGrowth)
 }
 
-func runMixedRuntimeDiagnosis(t *testing.T, concurrent bool) {
+func TestDiagnosisFromPersistedIsolatedRelease(t *testing.T) {
+	runMixedRuntimeDiagnosis(t, isolatedGrowth)
+}
+
+type runtimeScenario int
+
+const (
+	mixedRestart runtimeScenario = iota
+	concurrentGrowth
+	isolatedGrowth
+)
+
+func runMixedRuntimeDiagnosis(t *testing.T, scenario runtimeScenario) {
 	t.Helper()
 	db := openDiagnosisTestDB(t)
 	ctx := context.Background()
@@ -68,11 +80,18 @@ func runMixedRuntimeDiagnosis(t *testing.T, concurrent bool) {
 		{Timestamp: end, Value: float64(newStart.Unix())},
 	}
 	peerMemory := []float64{200, 200, 200, 200, 200}
-	if concurrent {
+	peerReadiness := []float64{1, 1, 0, 1, 1}
+	peerOOM := []float64{0, 0, 0, 0, 0.75}
+	if scenario != mixedRestart {
 		// The release comparison needs an unambiguous container incarnation.
 		first := float64(oldStart.Unix())
 		targetStarts = fullSamples([]float64{first, first, first, first, first})
-		peerMemory = []float64{200, 220, 240, 240, 240}
+		if scenario == concurrentGrowth {
+			peerMemory = []float64{200, 220, 240, 240, 240}
+		} else {
+			peerReadiness[2] = 1
+			peerOOM[4] = 0
+		}
 	}
 	collector, err := runtimeconnector.NewCollector(
 		diagnosisRuntimeMetrics(func(query datasource.NormalizedQuery) prometheus.Result {
@@ -103,7 +122,7 @@ func runMixedRuntimeDiagnosis(t *testing.T, concurrent bool) {
 				result.Empty = false
 				result.Series = []prometheus.Series{
 					{Labels: map[string]string{"id": targetCgroup, "host_id": hostID}, Samples: makeSamples([]float64{0, 0, 0})},
-					{Labels: map[string]string{"id": peerCgroup, "host_id": hostID}, Samples: fullSamples([]float64{0, 0, 0, 0, 0.75})},
+					{Labels: map[string]string{"id": peerCgroup, "host_id": hostID}, Samples: fullSamples(peerOOM)},
 				}
 			case "prometheus.runtime.container.start_time.v1":
 				result.Empty = false
@@ -186,7 +205,7 @@ func runMixedRuntimeDiagnosis(t *testing.T, concurrent bool) {
 		Series: []prometheus.Series{{
 			Labels: map[string]string{"project": "diagnosis", "service": "checkout-api", "env": "prod", "runtime_type": "docker-compose",
 				"host_id": hostID, "container": "checkout-peer-1", "release": "release-42"},
-			Samples: fullSamples([]float64{1, 1, 0, 1, 1}),
+			Samples: fullSamples(peerReadiness),
 		}, {
 			Labels: map[string]string{"project": "diagnosis", "service": "checkout-api", "env": "prod", "runtime_type": "docker-compose",
 				"host_id": hostID, "container": "checkout-target-1", "release": "release-43"},
@@ -200,7 +219,7 @@ func runMixedRuntimeDiagnosis(t *testing.T, concurrent bool) {
 	}
 
 	var deploymentIDs []string
-	if concurrent {
+	if scenario != mixedRestart {
 		registration, err := repository.GetInvestigationContext(ctx, investigationID)
 		if err != nil {
 			t.Fatal(err)
@@ -240,7 +259,11 @@ func runMixedRuntimeDiagnosis(t *testing.T, concurrent bool) {
 	if err := json.Unmarshal(response.Body.Bytes(), &envelope); err != nil {
 		t.Fatal(err)
 	}
-	if envelope.Data.Status != diagnosis.StatusCandidatesFound || len(envelope.Data.Candidates) != 3 {
+	wantCandidates := 3
+	if scenario == isolatedGrowth {
+		wantCandidates = 2
+	}
+	if envelope.Data.Status != diagnosis.StatusCandidatesFound || len(envelope.Data.Candidates) != wantCandidates {
 		t.Fatalf("mixed Runtime candidates = %+v", envelope.Data)
 	}
 	findCandidate := func(ruleID, entityID string) *diagnosis.Candidate {
@@ -268,17 +291,35 @@ func runMixedRuntimeDiagnosis(t *testing.T, concurrent bool) {
 		t.Fatalf("host pressure Evidence IDs = %v, want %v", hostCandidate.SupportEvidenceIDs, expectedHostIDs)
 	}
 
+	wantSupport := []string{evidenceIDsByTemplate["prometheus.runtime.container.memory.v1"]}
+	controlIDs := []string{evidenceIDsByTemplate["prometheus.runtime.container.start_time.v1"], evidenceIDsByTemplate["prometheus.runtime.container.oom_events.v1"]}
+	slices.Sort(controlIDs)
+	if scenario == isolatedGrowth {
+		wantSupport = append(wantSupport, controlIDs...)
+		wantSupport = append(wantSupport, readiness.ID)
+		wantSupport = append(wantSupport, deploymentIDs...)
+		slices.Sort(wantSupport)
+	}
 	memoryCandidate := findCandidate(diagnosis.RuleContainerMemoryGrowth, targetContainerID)
 	if memoryCandidate == nil || memoryCandidate.EntityType != "CONTAINER" || memoryCandidate.Confidence != diagnosis.ConfidenceLow ||
 		!slices.Contains(memoryCandidate.MissingRequirements, "memory_leak_causality_unproven") ||
 		!slices.Contains(memoryCandidate.MissingRequirements, "peer_health_not_established") ||
-		!slices.Equal(memoryCandidate.SupportEvidenceIDs, []string{evidenceIDsByTemplate["prometheus.runtime.container.memory.v1"]}) ||
+		!slices.Equal(memoryCandidate.SupportEvidenceIDs, wantSupport) ||
 		memoryCandidate.PeerComparison == nil || len(memoryCandidate.PeerComparison.Snapshots) != 1 {
 		t.Fatalf("container memory candidate overstated or lost evidence: %+v", envelope.Data.Candidates)
 	}
 	peerSnapshot := memoryCandidate.PeerComparison.Snapshots[0]
 	cross := peerSnapshot.CrossReleaseGrowth
-	if concurrent {
+	if scenario == isolatedGrowth {
+		if cross.AllLabelsConcurrent == nil || *cross.AllLabelsConcurrent || !slices.Equal(cross.DeploymentEvidenceIDs, deploymentIDs) ||
+			!slices.Equal(cross.ControlMetricEvidenceIDs, controlIDs) || len(memoryCandidate.ContradictEvidenceIDs) != 0 || memoryCandidate.Proof == nil ||
+			!slices.Equal(memoryCandidate.Proof.SupportEvidenceIDs, wantSupport) || memoryCandidate.Proof.IndependentSourceGroupCount != 2 ||
+			!slices.Contains(memoryCandidate.Proof.Reasons, "growth_observed_on_one_release_label") ||
+			!slices.Contains(memoryCandidate.Proof.Reasons, "partial_evidence") {
+			t.Fatalf("lost scoped release support: %+v, %+v", cross, memoryCandidate.Proof)
+		}
+	}
+	if scenario == concurrentGrowth {
 		if findCandidate(diagnosis.RuleContainerMemoryGrowth, peerContainerID) == nil {
 			t.Fatal("missing peer growth candidate")
 		}
@@ -289,6 +330,8 @@ func runMixedRuntimeDiagnosis(t *testing.T, concurrent bool) {
 			!slices.Contains(memoryCandidate.Proof.Reasons, "concurrent_growth_across_deployed_releases") {
 			t.Fatalf("lost deploy counterevidence: %+v, %+v", cross, memoryCandidate.Proof)
 		}
+	}
+	if scenario != mixedRestart {
 		for _, private := range []string{"release-42", "release-43", "sha256:", strings.Repeat("1", 40), strings.Repeat("2", 64)} {
 			if strings.Contains(response.Body.String(), private) {
 				t.Fatalf("diagnosis leaked %q", private)

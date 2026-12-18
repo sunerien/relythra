@@ -21,7 +21,7 @@ import (
 )
 
 const (
-	RuleSetVersion               = "v0.22.0"
+	RuleSetVersion               = "v0.23.0"
 	RuleSlowQueryLatency         = "slow-query-latency-correlation.v1"
 	RuleContainerMemoryGrowth    = "container-memory-growth-trend.v1"
 	RuleConfigurationErrorSignal = "configuration-error-log-signal.v1"
@@ -776,12 +776,16 @@ func Analyze(ctx context.Context, input AnalysisInput) (AnalysisResult, error) {
 			return AnalysisResult{}, err
 		}
 		hostMemory := alignedHostMemory(memory.evidence, metadata, comparisonMetrics)
-		peerRuntime := peerRuntimeByContainer(memory.evidence, metadata, comparisonMetrics)
+		peerRuntime, controls := peerRuntimeByContainer(memory.evidence, metadata, comparisonMetrics)
 		releases := attachPeerReadiness(peerRuntime, memory.evidence, metadata, summary, input.Scope, readinessEvidence)
 		crossRelease := releaseGrowthByContainer(observations, summary, releases)
-		var deploymentIDs []string
+		var deployments *releaseDeployments
+		var isolatedLabel string
 		if len(comparisonMetrics[metadata]) == 1 && allowsMemoryTiming(memory.evidence.Completeness, summary) {
-			deploymentIDs = matchedReleaseDeployments(memoryDeployments, releases, memory.evidence.ObservedStart)
+			deployments = matchedReleaseDeployments(memoryDeployments, releases, memory.evidence.ObservedStart)
+			if deployments != nil {
+				isolatedLabel = deployments.isolatedLabel(observations, releases, peerRuntime, controls)
+			}
 		}
 		byContainer := make(map[string]runtimeMemoryObservation, len(observations))
 		for _, observation := range observations {
@@ -798,8 +802,14 @@ func Analyze(ctx context.Context, input AnalysisInput) (AnalysisResult, error) {
 				ObservedContainerIDs: []string{}, IncreasingContainerIDs: []string{},
 				NoIncreasingTrendContainerIDs: []string{}, UnavailableContainerIDs: []string{},
 				ConcurrentGrowth: []ConcurrentMemoryGrowth{}}
-			if concurrent := comparison.CrossReleaseGrowth.AllLabelsConcurrent; concurrent != nil && *concurrent {
-				comparison.CrossReleaseGrowth.DeploymentEvidenceIDs = deploymentIDs
+			growth := &comparison.CrossReleaseGrowth
+			if deployments != nil && growth.AllLabelsConcurrent != nil {
+				if *growth.AllLabelsConcurrent {
+					growth.DeploymentEvidenceIDs = deployments.ids
+				} else if isolatedLabel != "" && releases.byContainer[observation.Observation.EntityID] == isolatedLabel {
+					growth.DeploymentEvidenceIDs = deployments.ids
+					growth.ControlMetricEvidenceIDs = uniqueSorted([]string{controls.startID, controls.oomID})
+				}
 			}
 			for peerID, links := range observation.PeerLinks {
 				peer, exists := byContainer[peerID]
@@ -1034,16 +1044,11 @@ func attachCandidateProof(candidate *Candidate, evidence []Evidence, serviceLate
 	proofEvidenceSeen := make(map[string]struct{}, len(candidate.SupportEvidenceIDs))
 	var deployment *memoryDeploymentWitness
 	var oom *memoryOOMWitness
-	var memoryTrafficIDs, memoryEventIDs, releaseCounterIDs []string
+	var memoryTrafficIDs, memoryEventIDs, releaseCounterIDs, releaseSupportIDs []string
 	if candidate.FaultType == ProofFaultMemoryLeak {
 		memoryEventIDs = memoryRestartProofEvidenceIDs(candidate.memoryRestartWitnesses)
 		if candidate.PeerComparison != nil && len(candidate.PeerComparison.Snapshots) == 1 {
-			growth := candidate.PeerComparison.Snapshots[0].CrossReleaseGrowth
-			if len(growth.DeploymentEvidenceIDs) > 0 {
-				// Memory already supports the growth signal. Only the additional
-				// identity and deployment references challenge release isolation.
-				releaseCounterIDs = append([]string{growth.ReadinessEvidenceID}, growth.DeploymentEvidenceIDs...)
-			}
+			releaseSupportIDs, releaseCounterIDs = candidate.PeerComparison.Snapshots[0].releaseIsolationEvidence()
 		}
 		if timeline := findMemoryTimeline(*candidate, evidenceByID, scope, investigationID); timeline != nil {
 			deployment = timeline.deploymentWitness(memoryDeployments)
@@ -1097,8 +1102,14 @@ func attachCandidateProof(candidate *Candidate, evidence []Evidence, serviceLate
 				sort.Strings(candidate.SupportEvidenceIDs)
 			}
 		}
-		if id == "growth_isolated_to_one_release_label" && len(releaseCounterIDs) > 0 {
-			status, proofIDs = ProofStatusContradicted, releaseCounterIDs
+		if id == "growth_isolated_to_one_release_label" {
+			if len(releaseCounterIDs) > 0 {
+				status, proofIDs = ProofStatusContradicted, releaseCounterIDs
+			} else if len(releaseSupportIDs) > 0 {
+				proofIDs = releaseSupportIDs
+				candidate.SupportEvidenceIDs = appendUnique(candidate.SupportEvidenceIDs, proofIDs...)
+				sort.Strings(candidate.SupportEvidenceIDs)
+			}
 		}
 		if candidate.FaultType == ProofFaultMemoryLeak && id == "oom_or_restart_after_growth" {
 			proofIDs = memoryEventIDs
@@ -1160,6 +1171,11 @@ func attachCandidateProof(candidate *Candidate, evidence []Evidence, serviceLate
 		proof.Reasons = append(proof.Reasons, "concurrent_growth_across_deployed_releases")
 		sort.Strings(proof.Reasons)
 		proof.Explanation += " Each label matches a distinct successful deployment, commit and image digest. Each deployment finished by the start of the observation window. This weighs against growth isolated to one release."
+	}
+	if len(releaseSupportIDs) > 0 {
+		proof.Reasons = append(proof.Reasons, "growth_observed_on_one_release_label")
+		sort.Strings(proof.Reasons)
+		proof.Explanation += " Only one observed release label showed growth. Every sampled peer on other labels passed the control checks and had non-increasing memory. This does not establish continuous health, running image identity or deployment causality."
 	}
 	candidate.Confidence = proof.Confidence
 	candidate.ContradictEvidenceIDs = proof.ContradictEvidenceIDs
