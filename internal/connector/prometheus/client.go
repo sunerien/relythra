@@ -279,7 +279,7 @@ func (connector *Connector) Query(ctx context.Context, target Target, query data
 	totalPoints := 0
 	allSeriesStale := true
 	staleAfter := max(2*query.Step, 2*time.Minute)
-	seenReadiness := make(map[[4]string]struct{})
+	seenInstances := make(map[[4]string]struct{})
 	for index, rawSeries := range parsed.Data.Result {
 		if index >= query.MaxSeries {
 			result.Partial = true
@@ -297,24 +297,24 @@ func (connector *Connector) Query(ctx context.Context, target Target, query data
 			addWarning(&result.Warnings, "one or more series had no valid samples")
 			continue
 		}
-		if query.TemplateID == readinessTemplateID {
-			labels, ok := readinessLabels(series.Labels, query)
-			if !ok || len(series.Samples) != len(rawSeries.Values) || !validReadinessSamples(series.Samples, query) {
+		if query.TemplateID == readinessTemplateID || query.TemplateID == poolWaitsTemplateID {
+			labels, ok := instanceLabels(series.Labels, query)
+			if !ok || len(series.Samples) != len(rawSeries.Values) || !validInstanceSamples(series.Samples, query) {
 				result.Partial = true
-				addWarning(&result.Warnings, "invalid readiness identity or samples")
+				addWarning(&result.Warnings, "invalid instance identity or samples")
 				continue
 			}
 			series.Labels = labels
 			// Service, environment and runtime are fixed by this query.
 			key := [4]string{labels["project"], labels["host_id"], labels["container"], labels["release"]}
-			if _, duplicate := seenReadiness[key]; duplicate {
+			if _, duplicate := seenInstances[key]; duplicate {
 				result.Partial = true
-				addWarning(&result.Warnings, "duplicate readiness instance identity")
+				addWarning(&result.Warnings, "duplicate instance identity")
 			}
-			seenReadiness[key] = struct{}{}
+			seenInstances[key] = struct{}{}
 			if queryType == datasource.QueryTypeRange && len(series.Samples) != int(query.End.Sub(query.Start)/query.Step)+1 {
 				result.Partial = true
-				addWarning(&result.Warnings, "incomplete readiness sample grid")
+				addWarning(&result.Warnings, "incomplete instance sample grid")
 			}
 		}
 		if totalPoints+len(series.Samples) > datasource.MaxQueryTotalPoints {
@@ -445,11 +445,14 @@ func parseSeries(raw rawSeries, maxPoints int) (Series, error) {
 	return series, nil
 }
 
-const readinessTemplateID = "prometheus.service.readiness.v1"
+const (
+	readinessTemplateID = "prometheus.service.readiness.v1"
+	poolWaitsTemplateID = "prometheus.database.pool_waits.v1"
+)
 
 // Keep the explicit application identity, never the scrape address or arbitrary
 // exporter labels. A target label can shadow a conflicting exported label.
-func readinessLabels(labels map[string]string, query datasource.NormalizedQuery) (map[string]string, bool) {
+func instanceLabels(labels map[string]string, query datasource.NormalizedQuery) (map[string]string, bool) {
 	if labels["service"] != query.Service || labels["env"] != query.Environment ||
 		labels["job"] != "demo" || labels["runtime_type"] != "docker-compose" || labels["host"] != labels["host_id"] {
 		return nil, false
@@ -472,9 +475,20 @@ func readinessLabels(labels map[string]string, query datasource.NormalizedQuery)
 	return identity, true
 }
 
-func validReadinessSamples(samples []Sample, query datasource.NormalizedQuery) bool {
+// ValidPoolWaitCount accepts only nonnegative counts in the exact integer
+// range of the sample representation, including when replaying stored data.
+func ValidPoolWaitCount(value float64) bool {
+	return value >= 0 && value < 1<<53 && math.Trunc(value) == value
+}
+
+func validInstanceSamples(samples []Sample, query datasource.NormalizedQuery) bool {
 	for i, sample := range samples {
-		if sample.Value != 0 && sample.Value != 1 {
+		if query.TemplateID == poolWaitsTemplateID {
+			// A reset makes the process history ambiguous for this snapshot.
+			if !ValidPoolWaitCount(sample.Value) || (i > 0 && sample.Value < samples[i-1].Value) {
+				return false
+			}
+		} else if sample.Value != 0 && sample.Value != 1 {
 			return false
 		}
 		if query.QueryType == datasource.QueryTypeInstant {
@@ -504,6 +518,13 @@ func buildExpression(query datasource.NormalizedQuery) (string, string, error) {
 		return failures + " / clamp_min(" + all + ", 1e-12)", "ratio", nil
 	case "prometheus.service.request_rate.v1":
 		return "sum by (route) (rate(demo_http_requests_total{" + selector + "}[5m]))", "requests_per_second", nil
+	case poolWaitsTemplateID:
+		// Limit lookback to three demo scrape intervals without aggregating peers.
+		scope := "{" + selector + `,job="demo",runtime_type="docker-compose"}`
+		waits := "db_client_pool_waits_total" + scope
+		age := "(time() - timestamp(" + waits + "))"
+		return waits + " and (demo_service_info" + scope + " == 1)" +
+			" and (" + age + " >= 0) and (" + age + " < 15)", "waits", nil
 	case readinessTemplateID:
 		// Full label-set matching keeps different releases and replicas separate.
 		scope := "{" + selector + `,job="demo",runtime_type="docker-compose"}`

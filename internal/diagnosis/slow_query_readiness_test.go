@@ -115,17 +115,7 @@ func TestSlowQueryDependencyProbes(t *testing.T) {
 		}, failed},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			input := slowQueryAlternativeFixture(t, start)
-			entry := loki.Entry{Timestamp: start.Add(time.Minute), Labels: map[string]string{"project": "shop", "service": "checkout-api", "env": "prod", "host": "node-a", "container": "app-1", "release": "v1", "runtime_type": "docker-compose"},
-				Line: slowQueryLine(`{"host":"node-a","container":"app-1","release":"v1","runtime_type":"docker-compose",` + slowQueryMessage[1:])}
-			series := []prometheus.Series{{Labels: maps.Clone(entry.Labels), Samples: slowQuerySamples(start, 1, 1, 1, 1)}}
-			delete(series[0].Labels, "host")
-			series[0].Labels["host_id"] = "node-a"
-			probe := &input.Evidence[3]
-			probe.ID = queryProbeID
-			probe.IndependenceGroup = "prometheus:" + readinessTemplateID + ":v1"
-			probe.QueryParameters = marshalMemoryRestart(t, serviceMetricParameters{TemplateID: readinessTemplateID, TemplateVersion: 1, Service: "checkout-api", Environment: "prod", QueryType: "range", Unit: "boolean", Step: "1m"})
-			probe.ValueSummary = marshalMemoryRestart(t, prometheusSummary{Series: series})
+			input, entry, series := slowQueryInstanceFixture(t, start, readinessTemplateID, "boolean")
 			f := fixture{input, []loki.Entry{entry}, series}
 			if tc.edit != nil {
 				tc.edit(&f)
@@ -159,4 +149,20 @@ func TestSlowQueryDependencyProbes(t *testing.T) {
 			}
 		})
 	}
+}
+
+func slowQueryInstanceFixture(t *testing.T, start time.Time, template, unit string) (AnalysisInput, loki.Entry, []prometheus.Series) {
+	t.Helper()
+	input := slowQueryAlternativeFixture(t, start)
+	entry := loki.Entry{Timestamp: start.Add(time.Minute), Labels: map[string]string{"project": "shop", "service": "checkout-api", "env": "prod", "host": "node-a", "container": "app-1", "release": "v1", "runtime_type": "docker-compose"},
+		Line: slowQueryLine(`{"host":"node-a","container":"app-1","release":"v1","runtime_type":"docker-compose",` + slowQueryMessage[1:])}
+	series := []prometheus.Series{{Labels: maps.Clone(entry.Labels), Samples: slowQuerySamples(start, 1, 1, 1, 1)}}
+	delete(series[0].Labels, "host")
+	series[0].Labels["host_id"] = "node-a"
+	probe := &input.Evidence[3]
+	probe.ID = queryProbeID
+	probe.IndependenceGroup = "prometheus:" + template + ":v1"
+	probe.QueryParameters = marshalMemoryRestart(t, serviceMetricParameters{TemplateID: template, TemplateVersion: 1, Service: "checkout-api", Environment: "prod", QueryType: "range", Unit: unit, Step: "1m"})
+	probe.ValueSummary = marshalMemoryRestart(t, prometheusSummary{Series: series})
+	return input, entry, series
 }

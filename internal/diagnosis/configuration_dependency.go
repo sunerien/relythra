@@ -92,8 +92,8 @@ type configurationProbes struct {
 func configurationReadyInstance(item Evidence, scope ServiceScope, version string) *configurationProbes {
 	var query serviceMetricParameters
 	var probes struct {
-		Series   []readinessSeries `json:"series"`
-		Warnings []string          `json:"warnings"`
+		Series   []instanceSeries `json:"series"`
+		Warnings []string         `json:"warnings"`
 	}
 	step := runtimeMetricStep(item)
 	_, points, err := runtimeconnector.BoundedQueryLimits(item.ObservedEnd.Sub(item.ObservedStart), step)

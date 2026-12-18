@@ -21,6 +21,7 @@ from demo_assertions import (
     assert_demo_alert_rules,
     assert_github_evidence_timeline,
     assert_loki_evidence_timeline,
+    assert_pool_wait_evidence_timeline,
     assert_prometheus_evidence_timeline,
     assert_readiness_evidence_timeline,
     assert_runtime_evidence_timeline,
@@ -475,7 +476,7 @@ def prometheus_evidence(investigation_id):
         assert status == 200, ("Prometheus timeline read", status, raw[:200])
         envelope = json.loads(raw)
         assert envelope.get("data") is not None, "Prometheus timeline response has no data"
-        for check in (assert_prometheus_evidence_timeline, assert_readiness_evidence_timeline):
+        for check in (assert_prometheus_evidence_timeline, assert_readiness_evidence_timeline, assert_pool_wait_evidence_timeline):
             item = check(envelope["data"], investigation_id)
             assert item.get("id"), "Prometheus Evidence has no ID"
             status, raw = http(28080, f"/api/v1/evidence/{item['id']}")
@@ -485,7 +486,7 @@ def prometheus_evidence(investigation_id):
             check({"investigation_id": investigation_id, "items": [detail]}, investigation_id)
 
     eventually(collected, timeout=180)
-    print(f"Worker Prometheus latency and readiness Evidence verified for Investigation {investigation_id}")
+    print(f"Worker Prometheus latency, readiness and connection pool Evidence verified for Investigation {investigation_id}")
 
 
 def loki_evidence(investigation_id, service_id):

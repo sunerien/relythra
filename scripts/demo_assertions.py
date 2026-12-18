@@ -8,6 +8,7 @@ import urllib.parse
 
 PROMETHEUS_LATENCY_TEMPLATE = "prometheus.service.latency.v1"
 PROMETHEUS_READINESS_TEMPLATE = "prometheus.service.readiness.v1"
+POOL_WAITS_TEMPLATE = "prometheus.database.pool_waits.v1"
 DATABASE_LATENCY_TEMPLATE = "prometheus.database.query_latency.v1"
 LOKI_REQUEST_TEMPLATE = "loki.service.slow_queries.v1"
 GITHUB_DEMO_REPOSITORY = "sunerien/relythra"
@@ -321,7 +322,7 @@ def prometheus_mapping_payload(project_id, service_id):
         "environment": "demo",
         "source_type": "PROMETHEUS",
         "public_settings": {"endpoint": "http://observability-gateway:9090"},
-        "template_ids": [PROMETHEUS_LATENCY_TEMPLATE, DATABASE_LATENCY_TEMPLATE, PROMETHEUS_READINESS_TEMPLATE],
+        "template_ids": [PROMETHEUS_LATENCY_TEMPLATE, DATABASE_LATENCY_TEMPLATE, PROMETHEUS_READINESS_TEMPLATE, POOL_WAITS_TEMPLATE],
         "secret_ref": "file:/run/relythra-secrets/observability_token",
     }
 
@@ -361,10 +362,20 @@ def assert_prometheus_evidence_timeline(timeline, investigation_id):
 
 
 def assert_readiness_evidence_timeline(timeline, investigation_id):
-    assert timeline.get("investigation_id") == investigation_id, "readiness investigation mismatch"
+    return _instance_metric(timeline, investigation_id, PROMETHEUS_READINESS_TEMPLATE,
+                            lambda value: type(value) in (int, float) and value in (0, 1))
+
+
+def assert_pool_wait_evidence_timeline(timeline, investigation_id):
+    return _instance_metric(timeline, investigation_id, POOL_WAITS_TEMPLATE,
+                            lambda value: type(value) is int and 0 <= value < 2**53)
+
+
+def _instance_metric(timeline, investigation_id, template, valid):
+    assert timeline.get("investigation_id") == investigation_id, "instance metric investigation mismatch"
     for item in timeline.get("items", []):
         params = item.get("query_parameters") or {}
-        if item.get("source_type") != "PROMETHEUS" or params.get("template_id") != PROMETHEUS_READINESS_TEMPLATE:
+        if item.get("source_type") != "PROMETHEUS" or params.get("template_id") != template:
             continue
         if params.get("service") != "inventory" or params.get("environment") != "demo":
             continue
@@ -375,12 +386,11 @@ def assert_readiness_evidence_timeline(timeline, investigation_id):
             if not labels.get("container") or any(labels.get(k) != v for k, v in expected.items()):
                 continue
             samples = series.get("samples")
-            if samples and all(
-                sample.get("timestamp") and type(sample.get("value")) in (int, float)
-                and sample["value"] in (0, 1) for sample in samples
-            ):
+            if template == POOL_WAITS_TEMPLATE and (params.get("unit") != "waits" or labels.get("runtime_type") != "docker-compose"):
+                continue
+            if samples and all(sample.get("timestamp") and valid(sample.get("value")) for sample in samples):
                 return item
-    raise AssertionError("missing Inventory readiness samples with instance and release labels")
+    raise AssertionError(f"missing inventory instance samples for {template}")
 
 
 def assert_finite_latency_response(response):

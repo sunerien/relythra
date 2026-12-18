@@ -66,6 +66,14 @@ curl --fail --get \
 
 Prometheus 每 5 秒抓取两个示例服务、Worker、node_exporter、cAdvisor 和 Alloy，共 6 个 targets。业务请求指标只有固定路由和状态标签；`demo_service_info` 单独提供与日志一致的实例、版本与环境标签，探活/任意路径不会引入高基数。P95 需要多次业务请求与至少两个抓取点；没有数据不是健康零值。工作台 API 的真实业务指标尚未实现，当前只抓 Worker 心跳。
 
+### 查看数据库连接池等待
+
+inventory 在 `/metrics` 导出 `db_client_pool_waits_total`。它直接读取 Go `database/sql` 的 `DBStats.WaitCount`，统计进程内等待过连接的次数，包括等待后取消的请求。抓取不会查询数据库，不记录连接串或 SQL。orders 没有业务数据库连接池，因而不导出该指标。
+
+部署新版 inventory、API 和 Worker 后，在 inventory 的 Prometheus 映射 `template_ids` 中加入 `prometheus.database.pool_waits.v1`，保留其他已授权模板。已有映射不会自动启用。回滚前先移除该模板。隔离演练自动配置该模板，Runtime 场景会核对停止 inventory 前的样本和证据深链。
+
+在调查时间线选择 `PROMETHEUS` 并打开该模板的证据详情。`unit` 为 `waits`，同一实例的样本值是累计次数。模板只保留与 `demo_service_info` 标签一致、抓取时间距采样时刻不足 15 秒的计数。采样之间的变化只能定位到抓取间隔。计数缺失、回退或不完整时，诊断无法用它判断持续排队。详见[诊断规则](../README.md)。
+
 ### 查看依赖就绪状态
 
 Compose 每 5 秒请求一次 `/health/ready`。inventory 检查数据库和库存数据，orders 检查 inventory 的就绪接口。两个服务都把最近完成的探测结果写入 `demo_service_ready`（成功为 1，失败为 0），并用 `demo_service_readiness_timestamp_seconds` 记录探测完成时的 Unix 秒数。两个指标沿用 `demo_service_info` 的全部实例和发布标签。抓取 `/metrics` 不发起探测，业务请求和存活检查也不刷新时间。

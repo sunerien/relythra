@@ -66,7 +66,7 @@ func TestOrdersCallsInventoryAndRecordsTelemetry(t *testing.T) {
 			t.Fatalf("missing %s: %s", want, metrics)
 		}
 	}
-	if strings.Contains(metrics, "db_client_query_duration_seconds") {
+	if strings.Contains(metrics, "db_client_") {
 		t.Fatal("orders emitted database telemetry for an HTTP upstream call")
 	}
 	decoder := json.NewDecoder(&logs)

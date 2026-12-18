@@ -155,6 +155,17 @@ func runPersistedSlowQueryChange(t *testing.T, ready bool) {
 	if ambiguous := read(); !slices.Equal(ambiguous.SupportEvidenceIDs, ids) || len(ambiguous.ContradictEvidenceIDs) != 0 {
 		t.Fatalf("ambiguous probes: %+v", ambiguous.Proof)
 	}
+	pool := probe
+	pool.TemplateID = "prometheus.database.pool_waits.v1"
+	pool.Unit = "waits"
+	pool.Query = "private pool waits"
+	pool.Series = slices.Clone(probe.Series)
+	pool.Series[0].Samples = []prometheus.Sample{{Timestamp: start, Value: 2}, {Timestamp: start.Add(time.Minute), Value: 3}, {Timestamp: end, Value: 5}}
+	poolID := persist(evidence.FromPrometheusResult(ctx, pool, evidence.PrometheusEvidenceContext{InvestigationID: investigationID, EntityType: "SERVICE", EntityID: serviceID, CollectedAt: end}, filter))
+	if waits := read(); !slices.Equal(waits.SupportEvidenceIDs, ids) || !slices.Equal(waits.ContradictEvidenceIDs, []string{poolID}) ||
+		!slices.Contains(waits.Proof.Reasons, "concurrent_database_pool_waits") || waits.Proof.IndependentSourceGroupCount != 3 {
+		t.Fatalf("pool contention: %+v", waits.Proof)
+	}
 	event.EventVersion++
 	event.SourceConsistency = "UNVERIFIED"
 	saveDeployment()

@@ -8,13 +8,13 @@ import (
 )
 
 type slowQueryChecks struct {
-	trafficIDs, hostIDs, changeIDs []string
-	probeID, probeStatus           string
+	trafficIDs, hostIDs, poolIDs, changeIDs []string
+	probeID, probeStatus                    string
 }
 
 // All checks must use the same aligned latency grids and qualifying events.
 func checkSlowQueryRises(candidate Candidate, correlated []string, items map[string]Evidence,
-	metrics map[queryMetadata][]Evidence, deployments, readiness []Evidence, scope *ServiceScope) slowQueryChecks {
+	metrics map[queryMetadata][]Evidence, deployments []Evidence, instances instanceMetrics, scope *ServiceScope) slowQueryChecks {
 	var checks slowQueryChecks
 	if scope == nil || scope.ServiceID != candidate.EntityID || scope.Environment == "" || scope.ServiceSlug == "" ||
 		len(correlated) != 3 || len(candidate.latencyLogPairs) != 1 {
@@ -33,7 +33,7 @@ func checkSlowQueryRises(candidate Candidate, correlated []string, items map[str
 	}
 
 	// Only match events on the same three consecutive samples as both
-	// latency rises. A traffic surge and host pressure can occur independently.
+	// latency rises. Resource pressure and traffic can vary independently.
 	// Keep unscoped events for readiness coverage. They cannot establish
 	// a traffic match or borrow the identity of another event.
 	scopedStarts := make(map[time.Time]bool)
@@ -61,7 +61,8 @@ func checkSlowQueryRises(candidate Candidate, correlated []string, items map[str
 		}
 	}
 	checks.hostIDs = slowQueryHostPressureIDs(pair.rises, matched, db, metrics, *scope)
-	checks.probeID, checks.probeStatus = slowQueryProbeAssessment(pair.rises, matched, db, readiness, *scope)
+	checks.probeID, checks.probeStatus = slowQueryProbeAssessment(pair.rises, matched, db, instances.readiness, *scope)
+	checks.poolIDs = slowQueryPoolWaitIDs(pair.rises, matched, db, instances.poolWaits, *scope)
 	checks.changeIDs = slowQueryChangeIDs(pair.rises, matched, items, deployments, *scope)
 	return checks
 }
