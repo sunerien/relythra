@@ -50,10 +50,13 @@ class RuntimeMemoryCapacityTests(unittest.TestCase):
         spec = importlib.util.spec_from_file_location("demo_capacity_assert", ROOT / "scripts/demo-assert.py")
         smoke = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(smoke)
-        payload = {"status": "success", "data": {"result": [{"value": [1, "100"]}]}}
-        with patch.object(smoke, "http", return_value=(200, json.dumps(payload).encode())):
-            with self.assertRaisesRegex(AssertionError, "serialized Evidence capacity"):
-                smoke.runtime_memory_worker_series_count()
+        with open(ROOT / "test/fixtures/runtime-demo-memory-capacity.json", encoding="utf-8") as source:
+            capacity = json.load(source)["max_raw_cgroups"]
+        for count in (capacity + 1, 100):
+            payload = {"status": "success", "data": {"result": [{"value": [1, str(count)]}]}}
+            with self.subTest(count=count), patch.object(smoke, "http", return_value=(200, json.dumps(payload).encode())):
+                with self.assertRaisesRegex(AssertionError, "serialized Evidence capacity"):
+                    smoke.runtime_memory_worker_series_count()
 
     def test_preflight_accepts_shared_serializer_verified_capacity(self):
         spec = importlib.util.spec_from_file_location("demo_capacity_assert", ROOT / "scripts/demo-assert.py")
@@ -64,6 +67,23 @@ class RuntimeMemoryCapacityTests(unittest.TestCase):
         payload = {"status": "success", "data": {"result": [{"value": [1, str(capacity)]}]}}
         with patch.object(smoke, "http", return_value=(200, json.dumps(payload).encode())):
             self.assertEqual(smoke.runtime_memory_worker_series_count(), capacity)
+
+    def test_baseline_accepts_65_series_on_reused_volume(self):
+        spec = importlib.util.spec_from_file_location("demo_capacity_assert", ROOT / "scripts/demo-assert.py")
+        smoke = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(smoke)
+        payload = {"status": "success", "data": {"result": [{"value": [1, "65"]}]}}
+        history = {"/raw/cgroup/current": [(100.0, 64), (220.0, 64), (340.0, 64)]}
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "baseline.json"
+            with patch.object(smoke, "http", return_value=(200, json.dumps(payload).encode())), \
+                 patch.object(smoke, "runtime_memory_history_snapshot", return_value=history), \
+                 patch.object(smoke, "runtime_memory_snapshot", return_value={"/raw/cgroup/current": 64}), \
+                 patch.object(smoke.time, "monotonic", side_effect=[0, 0, 421]), \
+                 patch.object(smoke.time, "sleep") as sleep:
+                smoke.runtime_memory_baseline(str(path))
+            self.assertEqual(json.loads(path.read_text()), {"/raw/cgroup/current": 64})
+            sleep.assert_not_called()
 
     def test_baseline_waits_for_retained_series_to_fit_capacity(self):
         spec = importlib.util.spec_from_file_location("demo_capacity_assert", ROOT / "scripts/demo-assert.py")
