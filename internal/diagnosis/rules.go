@@ -21,7 +21,7 @@ import (
 )
 
 const (
-	RuleSetVersion               = "v0.24.0"
+	RuleSetVersion               = "v0.25.0"
 	RuleSlowQueryLatency         = "slow-query-latency-correlation.v1"
 	RuleContainerMemoryGrowth    = "container-memory-growth-trend.v1"
 	RuleConfigurationErrorSignal = "configuration-error-log-signal.v1"
@@ -103,6 +103,7 @@ type Candidate struct {
 	latencyLogPairs            []latencyLogEvidencePair
 	latencyIncreaseEvidenceIDs []string
 	memoryRestartWitnesses     []memoryRestartWitness
+	memoryHostControlIDs       []string
 }
 
 type memoryRestartWitness struct {
@@ -167,6 +168,7 @@ type lokiSummary struct {
 }
 
 type runtimeMeasurementObservation struct {
+	Instance         string                       `json:"instance,omitempty"`
 	ReadinessBinding json.RawMessage              `json:"readiness_binding,omitempty"`
 	EntityType       string                       `json:"entity_type"`
 	EntityID         string                       `json:"entity_id"`
@@ -429,7 +431,7 @@ func Analyze(ctx context.Context, input AnalysisInput) (AnalysisResult, error) {
 			// Count matching snapshots before filtering by quality. A later
 			// correction cannot be distinguished from the original record.
 			switch metadata.TemplateID {
-			case containerOOMTemplateID, containerStartTimeTemplateID, hostMemoryTemplateID, "prometheus.runtime.container.memory.v1":
+			case containerOOMTemplateID, containerStartTimeTemplateID, hostMemoryTemplateID, hostCPUtemplateID, hostLoadTemplateID, "prometheus.runtime.container.memory.v1":
 				comparisonMetrics[metadata] = append(comparisonMetrics[metadata], item)
 			}
 			if metadata.TemplateID == "prometheus.runtime.container.memory.v1" {
@@ -775,17 +777,21 @@ func Analyze(ctx context.Context, input AnalysisInput) (AnalysisResult, error) {
 		if err != nil {
 			return AnalysisResult{}, err
 		}
-		hostMemory := alignedHostMemory(memory.evidence, metadata, comparisonMetrics)
+		hostMemory := alignedHostMetric(memory.evidence, metadata, comparisonMetrics, hostMemoryTemplateID)
 		peerRuntime, controls := peerRuntimeByContainer(memory.evidence, metadata, comparisonMetrics)
 		releases := attachPeerReadiness(peerRuntime, memory.evidence, metadata, summary, input.Scope, readinessEvidence)
 		crossRelease := releaseGrowthByContainer(observations, summary, releases)
 		var deployments *releaseDeployments
 		var isolatedLabel string
-		if len(comparisonMetrics[metadata]) == 1 && allowsMemoryTiming(memory.evidence.Completeness, summary) {
+		if len(comparisonMetrics[metadata]) == 1 && allowsMemoryTiming(memory.evidence.Completeness, summary) && explicitMemorySampleValues(memory.evidence) {
 			deployments = matchedReleaseDeployments(memoryDeployments, releases, memory.evidence.ObservedStart)
 			if deployments != nil {
 				isolatedLabel = deployments.isolatedLabel(observations, releases, peerRuntime, controls)
 			}
+		}
+		var hostControlIDs []string
+		if isolatedLabel != "" {
+			hostControlIDs = hostMemory.controlEvidenceIDs(memory.evidence, metadata, comparisonMetrics)
 		}
 		byContainer := make(map[string]runtimeMemoryObservation, len(observations))
 		for _, observation := range observations {
@@ -854,6 +860,10 @@ func Analyze(ctx context.Context, input AnalysisInput) (AnalysisResult, error) {
 					PeerComparison:      &PeerMemoryComparison{Snapshots: []PeerMemorySnapshot{}},
 				}
 				runtimeMemoryCandidates[key] = candidate
+			}
+			if len(hostControlIDs) > 0 && len(growth.ControlMetricEvidenceIDs) > 0 {
+				ids := append([]string{comparison.EvidenceID, growth.ReadinessEvidenceID}, growth.ControlMetricEvidenceIDs...)
+				candidate.memoryHostControlIDs = uniqueSorted(append(ids, hostControlIDs...))
 			}
 			candidate.memoryRestartWitnesses = append(candidate.memoryRestartWitnesses,
 				findMemoryRestartWitnesses(memory, metadata, observation.Observation, containerStartChanges, containerRestartEvents)...)
@@ -1117,6 +1127,11 @@ func attachCandidateProof(candidate *Candidate, evidence []Evidence, serviceLate
 				sort.Strings(candidate.SupportEvidenceIDs)
 			}
 		}
+		if id == "healthy_peer_or_host_comparison" && len(releaseSupportIDs) > 0 {
+			proofIDs = candidate.memoryHostControlIDs
+			candidate.SupportEvidenceIDs = appendUnique(candidate.SupportEvidenceIDs, proofIDs...)
+			sort.Strings(candidate.SupportEvidenceIDs)
+		}
 		if candidate.FaultType == ProofFaultMemoryLeak && id == "oom_or_restart_after_growth" {
 			proofIDs = memoryEventIDs
 			candidate.SupportEvidenceIDs = appendUnique(candidate.SupportEvidenceIDs, proofIDs...)
@@ -1187,6 +1202,11 @@ func attachCandidateProof(candidate *Candidate, evidence []Evidence, serviceLate
 		proof.Reasons = append(proof.Reasons, "growth_observed_on_one_release_label")
 		sort.Strings(proof.Reasons)
 		proof.Explanation += " Only one observed release label showed growth. Every sampled peer on other labels passed the control checks and had non-increasing memory. This does not establish continuous health, running image identity or deployment causality."
+	}
+	if len(releaseSupportIDs) > 0 && len(candidate.memoryHostControlIDs) > 0 {
+		proof.Reasons = append(proof.Reasons, "sampled_host_and_peer_control")
+		sort.Strings(proof.Reasons)
+		proof.Explanation += " On the same host, available memory stayed positive and never fell, and neither CPU usage nor load rose between samples. This comparison does not establish spare capacity or prove a memory leak."
 	}
 	candidate.Confidence = proof.Confidence
 	candidate.ContradictEvidenceIDs = proof.ContradictEvidenceIDs

@@ -124,5 +124,8 @@ func memoryTrafficProofEvidenceIDs(witness *memoryDeploymentWitness, items map[s
 			return nil
 		}
 	}
+	if !explicitMemorySampleValues(traffic) {
+		return nil
+	}
 	return []string{traffic.ID}
 }

@@ -89,7 +89,7 @@ func peerRuntimeByContainer(memory Evidence, metadata queryMetadata, metrics map
 			slices.Contains(summary.Gaps, "runtime_entities_truncated") || slices.Contains(summary.Gaps, "runtime_duplicate_series") {
 			continue
 		}
-		if allowsMemoryTiming(item.Completeness, summary) {
+		if allowsMemoryTiming(item.Completeness, summary) && explicitMemorySampleValues(item) {
 			if template == containerStartTimeTemplateID {
 				controls.startID = item.ID
 			} else {

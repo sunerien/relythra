@@ -3,6 +3,7 @@ package diagnosis
 import (
 	"encoding/json"
 	"slices"
+	"strings"
 	"time"
 
 	prometheusconnector "github.com/Weiki886/relythra/internal/connector/prometheus"
@@ -21,8 +22,9 @@ type HostMemoryDecline struct {
 	End   time.Time `json:"end"`
 }
 
-type hostMemoryCurve struct {
+type hostMetricCurve struct {
 	hostID, evidenceID string
+	controlInstance    string
 	samples            []prometheusconnector.Sample
 }
 
@@ -52,8 +54,8 @@ func alignedRuntimeMetric(memory Evidence, metadata queryMetadata, metrics map[q
 	return match, step != 0 && step == runtimeMetricStep(match)
 }
 
-func alignedHostMemory(memory Evidence, metadata queryMetadata, metrics map[queryMetadata][]Evidence) *hostMemoryCurve {
-	host, ok := alignedRuntimeMetric(memory, metadata, metrics, hostMemoryTemplateID)
+func alignedHostMetric(memory Evidence, metadata queryMetadata, metrics map[queryMetadata][]Evidence, template string) *hostMetricCurve {
+	host, ok := alignedRuntimeMetric(memory, metadata, metrics, template)
 	if !ok {
 		return nil
 	}
@@ -74,10 +76,45 @@ func alignedHostMemory(memory Evidence, metadata queryMetadata, metrics map[quer
 	if !ok || !completeRuntimeGrid(host, runtimeMetricStep(host), samples) {
 		return nil
 	}
-	return &hostMemoryCurve{hostID: metadata.HostID, evidenceID: host.ID, samples: samples}
+	curve := &hostMetricCurve{hostID: metadata.HostID, evidenceID: host.ID, samples: samples}
+	// Preserve the descriptive comparison for older snapshots. Formal
+	// controls also need an identifiable scrape instance and a unique grid.
+	metadata.TemplateID = template
+	last := samples[len(samples)-1].Timestamp
+	if len(metrics[metadata]) == 1 && host.Completeness == memory.Completeness && allowsMemoryTiming(host.Completeness, summary) &&
+		explicitMemorySampleValues(host) &&
+		strings.TrimSpace(obs.Instance) != "" && strings.TrimSpace(m.SourceReference) != "" &&
+		obs.LastObservedAt != nil && obs.LastObservedAt.Equal(last) && m.Delay == host.ObservedEnd.Sub(last) &&
+		(obs.Stale == nil || !*obs.Stale) {
+		curve.controlInstance = obs.Instance
+	}
+	return curve
 }
 
-func (host *hostMemoryCurve) compare(target runtimeMemoryObservation) *HostMemoryComparison {
+// A control checks for a competing trend, not absolute spare capacity.
+// Require every adjacent pair, including the baseline before growth.
+func (available *hostMetricCurve) controlEvidenceIDs(memory Evidence, metadata queryMetadata, metrics map[queryMetadata][]Evidence) []string {
+	if available == nil || available.controlInstance == "" {
+		return nil
+	}
+	cpu := alignedHostMetric(memory, metadata, metrics, hostCPUtemplateID)
+	load := alignedHostMetric(memory, metadata, metrics, hostLoadTemplateID)
+	if cpu == nil || load == nil || cpu.controlInstance != available.controlInstance || load.controlInstance != available.controlInstance {
+		return nil
+	}
+	for i, point := range available.samples {
+		if point.Value <= 0 {
+			return nil
+		}
+		if i > 0 && (point.Value < available.samples[i-1].Value || cpu.samples[i].Value > cpu.samples[i-1].Value ||
+			load.samples[i].Value > load.samples[i-1].Value) {
+			return nil
+		}
+	}
+	return []string{available.evidenceID, cpu.evidenceID, load.evidenceID}
+}
+
+func (host *hostMetricCurve) compare(target runtimeMemoryObservation) *HostMemoryComparison {
 	if host == nil || !target.CompleteGrid {
 		return nil
 	}
