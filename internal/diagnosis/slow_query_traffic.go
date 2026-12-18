@@ -9,11 +9,12 @@ import (
 
 type slowQueryChecks struct {
 	trafficIDs, hostIDs, changeIDs []string
+	probeID, probeStatus           string
 }
 
-// All three checks must use the same aligned latency grids and qualifying events.
+// All checks must use the same aligned latency grids and qualifying events.
 func checkSlowQueryRises(candidate Candidate, correlated []string, items map[string]Evidence,
-	metrics map[queryMetadata][]Evidence, deployments []Evidence, scope *ServiceScope) slowQueryChecks {
+	metrics map[queryMetadata][]Evidence, deployments, readiness []Evidence, scope *ServiceScope) slowQueryChecks {
 	var checks slowQueryChecks
 	if scope == nil || scope.ServiceID != candidate.EntityID || scope.Environment == "" || scope.ServiceSlug == "" ||
 		len(correlated) != 3 || len(candidate.latencyLogPairs) != 1 {
@@ -33,11 +34,12 @@ func checkSlowQueryRises(candidate Candidate, correlated []string, items map[str
 
 	// Only match events on the same three consecutive samples as both
 	// latency rises. A traffic surge and host pressure can occur independently.
-	starts := make(map[time.Time]bool)
+	// Keep unscoped events for readiness coverage. They cannot establish
+	// a traffic match or borrow the identity of another event.
+	scopedStarts := make(map[time.Time]bool)
 	for _, rise := range pair.rises {
-		if rise.scoped {
-			starts[rise.first.UTC()] = true
-		}
+		at := rise.first.UTC()
+		scopedStarts[at] = scopedStarts[at] || rise.scoped
 	}
 	matched := make(map[time.Time]bool)
 	for route, latencies := range service.series {
@@ -47,17 +49,19 @@ func checkSlowQueryRises(candidate Candidate, correlated []string, items map[str
 		}
 		for i := 0; i+2 < len(latencies); i++ {
 			at := latencies[i].Timestamp.UTC()
-			if !starts[at] || !risingTriplet(latencies[i:i+3]) {
+			scoped, exists := scopedStarts[at]
+			if !exists || !risingTriplet(latencies[i:i+3]) {
 				continue
 			}
 			matched[at] = true
-			if i+2 < len(traffic) && risingTriplet(traffic[i:i+3]) &&
+			if scoped && i+2 < len(traffic) && risingTriplet(traffic[i:i+3]) &&
 				traffic[i].Value > 0 && traffic[i+2].Value >= 2*traffic[i].Value {
 				checks.trafficIDs = []string{rates.item.ID}
 			}
 		}
 	}
 	checks.hostIDs = slowQueryHostPressureIDs(pair.rises, matched, db, metrics, *scope)
+	checks.probeID, checks.probeStatus = slowQueryProbeAssessment(pair.rises, matched, db, readiness, *scope)
 	checks.changeIDs = slowQueryChangeIDs(pair.rises, matched, items, deployments, *scope)
 	return checks
 }
