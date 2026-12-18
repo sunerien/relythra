@@ -9,6 +9,7 @@ import (
 	"math"
 	"path"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -21,7 +22,7 @@ import (
 )
 
 const (
-	RuleSetVersion               = "v0.25.0"
+	RuleSetVersion               = "v0.26.0"
 	RuleSlowQueryLatency         = "slow-query-latency-correlation.v1"
 	RuleContainerMemoryGrowth    = "container-memory-growth-trend.v1"
 	RuleConfigurationErrorSignal = "configuration-error-log-signal.v1"
@@ -1053,6 +1054,15 @@ func attachCandidateProof(candidate *Candidate, evidence []Evidence, serviceLate
 		Assessments:     []ProofAssessment{},
 	}
 	proofEvidenceSeen := make(map[string]struct{}, len(candidate.SupportEvidenceIDs))
+	var configurationChangeIDs, configurationControlIDs []string
+	if candidate.FaultType == ProofFaultConfiguration {
+		var err error
+		configurationChangeIDs, err = matchingConfigurationChangeProofEvidenceIDs(*candidate, evidenceByID, investigationID)
+		if err != nil {
+			return err
+		}
+		configurationControlIDs = configurationDependencyEvidenceIDs(candidate.EntityID, configurationChangeIDs, evidenceByID, scope, investigationID)
+	}
 	var deployment *memoryDeploymentWitness
 	var oom *memoryOOMWitness
 	var memoryTrafficIDs, memoryEventIDs, releaseCounterIDs, releaseSupportIDs []string
@@ -1093,13 +1103,9 @@ func attachCandidateProof(candidate *Candidate, evidence []Evidence, serviceLate
 				return err
 			}
 		} else if candidate.FaultType == ProofFaultConfiguration && id == "matching_configuration_change" {
-			var err error
-			proofIDs, err = matchingConfigurationChangeProofEvidenceIDs(*candidate, evidenceByID, investigationID)
-			if err != nil {
-				return err
-			}
-			candidate.SupportEvidenceIDs = appendUnique(candidate.SupportEvidenceIDs, proofIDs...)
-			sort.Strings(candidate.SupportEvidenceIDs)
+			proofIDs = configurationChangeIDs
+		} else if candidate.FaultType == ProofFaultConfiguration && id == "dependency_network_alternatives_checked" {
+			proofIDs = configurationControlIDs
 		} else if candidate.FaultType == ProofFaultSlowSQL && id == "database_query_latency_increased" {
 			proofIDs = slowSQLLatencyIncreaseProofEvidenceIDs(*candidate, evidenceByID)
 		} else if candidate.FaultType == ProofFaultSlowSQL && id == "service_and_query_latency_rise_correlated" {
@@ -1166,6 +1172,17 @@ func attachCandidateProof(candidate *Candidate, evidence []Evidence, serviceLate
 	proof, err := EvaluateProofs(proofInput)
 	if err != nil {
 		return err
+	}
+	if candidate.FaultType == ProofFaultConfiguration {
+		candidate.SupportEvidenceIDs = uniqueSorted(append(candidate.SupportEvidenceIDs, proof.SupportEvidenceIDs...))
+		if len(configurationControlIDs) > 0 {
+			candidate.MissingRequirements = slices.DeleteFunc(candidate.MissingRequirements, func(gap string) bool {
+				return gap == "independent_configuration_corroboration"
+			})
+			proof.Reasons = append(proof.Reasons, "configuration_dependency_probes_ready")
+			sort.Strings(proof.Reasons)
+			proof.Explanation += " The sampled dependency probes passed and the general error log contained only the same repeated configuration error. Transient or unmonitored failures remain possible. This does not establish causality."
+		}
 	}
 	if deployment != nil && deployment.status == ProofStatusContradicted {
 		proof.Reasons = append(proof.Reasons, "memory_growth_predates_deployment")

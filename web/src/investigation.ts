@@ -323,7 +323,7 @@ export function parseDiagnosis(value: unknown) {
         rule_id: text(candidate.rule_id),
         fault_type: text(candidate.fault_type),
         entity_id: candidateEntityID(entity_type, candidate.entity_id),
-        confidence: choice(candidate.confidence, ["LOW", "MEDIUM"] as const),
+        confidence: choice(candidate.confidence, ["LOW", "MEDIUM", "HIGH"] as const),
         support_evidence_ids: list(candidate.support_evidence_ids, id),
         contradict_evidence_ids: list(candidate.contradict_evidence_ids, id),
         missing_requirements: list(candidate.missing_requirements, text),

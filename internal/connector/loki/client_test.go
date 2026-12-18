@@ -93,12 +93,12 @@ func TestQueryPaginatesBoundedSnapshotAndRejectsExpiredCursor(t *testing.T) {
 	if err != nil {
 		t.Fatalf("first page: %v", err)
 	}
-	if len(first.Entries) != 2 || first.NextCursor == "" {
+	if !first.FirstPage || len(first.Entries) != 2 || first.NextCursor == "" {
 		t.Fatalf("first page = %+v", first)
 	}
 	query.Cursor = first.NextCursor
 	second, err := connector.Query(context.Background(), Target{Endpoint: server.URL}, query)
-	if err != nil || len(second.Entries) != 1 || second.NextCursor != "" || *calls != 2 {
+	if err != nil || second.FirstPage || len(second.Entries) != 1 || second.NextCursor != "" || *calls != 2 {
 		t.Fatalf("second page = %+v, err=%v calls=%d", second, err, *calls)
 	}
 

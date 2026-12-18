@@ -36,6 +36,7 @@ func lokiObservation() (loki.Result, LokiEvidenceContext) {
 func TestFromLokiPreservesObservation(t *testing.T) {
 	result, observation := lokiObservation()
 	zone := time.FixedZone("source", 8*60*60)
+	result.FirstPage = true
 	result.Start, result.End = result.Start.In(zone), result.End.In(zone)
 	observation.CollectedAt = observation.CollectedAt.In(zone)
 	result.Entries[0].Timestamp = result.Entries[0].Timestamp.In(zone)
@@ -54,6 +55,7 @@ func TestFromLokiPreservesObservation(t *testing.T) {
 		t.Fatalf("metadata: %+v", record)
 	}
 	var parameters struct {
+		FirstPage       bool   `json:"first_page"`
 		TemplateID      string `json:"template_id"`
 		TemplateVersion int    `json:"template_version"`
 		Direction       string `json:"direction"`
@@ -64,7 +66,7 @@ func TestFromLokiPreservesObservation(t *testing.T) {
 	if err := json.Unmarshal(record.QueryParameters, &parameters); err != nil {
 		t.Fatal(err)
 	}
-	if parameters.TemplateID != result.TemplateID || parameters.TemplateVersion != 1 || parameters.Direction != "backward" || parameters.Severity != "error" || parameters.Limit != 100 || parameters.ResponseSHA256 != result.ResponseSHA256 {
+	if !parameters.FirstPage || parameters.TemplateID != result.TemplateID || parameters.TemplateVersion != 1 || parameters.Direction != "backward" || parameters.Severity != "error" || parameters.Limit != 100 || parameters.ResponseSHA256 != result.ResponseSHA256 {
 		t.Fatalf("query snapshot: %+v", parameters)
 	}
 	var summary struct {

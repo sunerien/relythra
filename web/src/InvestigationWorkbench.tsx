@@ -240,7 +240,7 @@ function Diagnosis({
             </span>
           </div>
           <p className="muted">
-            候选仅表示证据关联，不证明发布或 SQL 导致故障；置信等级不是概率。
+            置信等级表示证据对候选的支持程度。即使等级为 HIGH，也不能据此确认故障原因或推算概率。
           </p>
           {resource.data.evidence_truncated && (
             <p className="notice">
