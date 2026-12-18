@@ -297,7 +297,7 @@ func (connector *Connector) Query(ctx context.Context, target Target, query data
 			addWarning(&result.Warnings, "one or more series had no valid samples")
 			continue
 		}
-		if query.TemplateID == readinessTemplateID || query.TemplateID == poolWaitsTemplateID {
+		if query.TemplateID == readinessTemplateID || query.TemplateID == poolWaitsTemplateID || query.TemplateID == lockWaitsTemplateID {
 			labels, ok := instanceLabels(series.Labels, query)
 			if !ok || len(series.Samples) != len(rawSeries.Values) || !validInstanceSamples(series.Samples, query) {
 				result.Partial = true
@@ -448,6 +448,7 @@ func parseSeries(raw rawSeries, maxPoints int) (Series, error) {
 const (
 	readinessTemplateID = "prometheus.service.readiness.v1"
 	poolWaitsTemplateID = "prometheus.database.pool_waits.v1"
+	lockWaitsTemplateID = "prometheus.database.lock_waits.v1"
 )
 
 // Keep the explicit application identity, never the scrape address or arbitrary
@@ -475,17 +476,17 @@ func instanceLabels(labels map[string]string, query datasource.NormalizedQuery) 
 	return identity, true
 }
 
-// ValidPoolWaitCount accepts only nonnegative counts in the exact integer
+// ValidWaitCount accepts only nonnegative counts in the exact integer
 // range of the sample representation, including when replaying stored data.
-func ValidPoolWaitCount(value float64) bool {
+func ValidWaitCount(value float64) bool {
 	return value >= 0 && value < 1<<53 && math.Trunc(value) == value
 }
 
 func validInstanceSamples(samples []Sample, query datasource.NormalizedQuery) bool {
 	for i, sample := range samples {
-		if query.TemplateID == poolWaitsTemplateID {
+		if query.TemplateID == poolWaitsTemplateID || query.TemplateID == lockWaitsTemplateID {
 			// A reset makes the process history ambiguous for this snapshot.
-			if !ValidPoolWaitCount(sample.Value) || (i > 0 && sample.Value < samples[i-1].Value) {
+			if !ValidWaitCount(sample.Value) || (i > 0 && sample.Value < samples[i-1].Value) {
 				return false
 			}
 		} else if sample.Value != 0 && sample.Value != 1 {
@@ -518,10 +519,13 @@ func buildExpression(query datasource.NormalizedQuery) (string, string, error) {
 		return failures + " / clamp_min(" + all + ", 1e-12)", "ratio", nil
 	case "prometheus.service.request_rate.v1":
 		return "sum by (route) (rate(demo_http_requests_total{" + selector + "}[5m]))", "requests_per_second", nil
-	case poolWaitsTemplateID:
+	case poolWaitsTemplateID, lockWaitsTemplateID:
 		// Limit lookback to three demo scrape intervals without aggregating peers.
 		scope := "{" + selector + `,job="demo",runtime_type="docker-compose"}`
 		waits := "db_client_pool_waits_total" + scope
+		if query.TemplateID == lockWaitsTemplateID {
+			waits = "db_client_lock_waits_observed_total" + scope
+		}
 		age := "(time() - timestamp(" + waits + "))"
 		return waits + " and (demo_service_info" + scope + " == 1)" +
 			" and (" + age + " >= 0) and (" + age + " < 15)", "waits", nil

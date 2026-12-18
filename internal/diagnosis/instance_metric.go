@@ -8,7 +8,7 @@ import (
 )
 
 type instanceMetrics struct {
-	readiness, poolWaits []Evidence
+	readiness, poolWaits, lockWaits []Evidence
 }
 
 type instanceSeries struct {
@@ -43,7 +43,7 @@ func alignedInstanceMetric(anchor Evidence, scope *ServiceScope, items []Evidenc
 
 type instanceKey struct{ host, container string }
 
-// Both instance signals must match the same scope and complete latency grid.
+// Instance signals must match the same scope and complete latency grid.
 // Reject ambiguous peers before looking up any particular slow query.
 func indexSlowQueryInstances(item Evidence, grid *serviceMetricGrid, scope ServiceScope, valid func(instanceSeries, time.Time, time.Duration, int) bool) map[instanceKey]instanceSeries {
 	var snapshot struct {

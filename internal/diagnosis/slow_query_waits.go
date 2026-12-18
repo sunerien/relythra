@@ -6,7 +6,10 @@ import (
 	"github.com/Weiki886/relythra/internal/connector/prometheus"
 )
 
-const poolWaitsTemplateID = "prometheus.database.pool_waits.v1"
+const (
+	poolWaitsTemplateID = "prometheus.database.pool_waits.v1"
+	lockWaitsTemplateID = "prometheus.database.lock_waits.v1"
+)
 
 func validWaitSeries(series instanceSeries, start time.Time, step time.Duration, points int) bool {
 	if len(series.Samples) != points {
@@ -15,7 +18,7 @@ func validWaitSeries(series instanceSeries, start time.Time, step time.Duration,
 	var previous float64
 	for i, sample := range series.Samples {
 		if !sample.Timestamp.Equal(start.Add(time.Duration(i)*step)) || sample.Value == nil ||
-			!prometheus.ValidPoolWaitCount(*sample.Value) || *sample.Value < previous {
+			!prometheus.ValidWaitCount(*sample.Value) || *sample.Value < previous {
 			return false
 		}
 		previous = *sample.Value
@@ -23,8 +26,8 @@ func validWaitSeries(series instanceSeries, start time.Time, step time.Duration,
 	return true
 }
 
-func slowQueryPoolWaitIDs(rises []slowQueryRise, matched map[time.Time]bool, grid *serviceMetricGrid, waits []Evidence, scope ServiceScope) []string {
-	item, ok := alignedInstanceMetric(grid.item, &scope, waits, poolWaitsTemplateID, "waits")
+func slowQueryWaitIDs(rises []slowQueryRise, matched map[time.Time]bool, grid *serviceMetricGrid, waits []Evidence, template string, scope ServiceScope) []string {
+	item, ok := alignedInstanceMetric(grid.item, &scope, waits, template, "waits")
 	if !ok || len(matched) == 0 {
 		return nil
 	}

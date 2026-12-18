@@ -97,3 +97,109 @@ func TestInventoryPoolWaitCounter(t *testing.T) {
 		t.Fatalf("scrape changed pool usage: %+v", stats)
 	}
 }
+
+func TestInventoryLockWaitCounter(t *testing.T) {
+	url := os.Getenv("RELYTHRA_TEST_DATABASE_URL")
+	if url == "" {
+		t.Skip("RELYTHRA_TEST_DATABASE_URL is not set")
+	}
+	stock, err := openPostgresStock(url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stock.close()
+	stock.db.SetMaxOpenConns(1)
+	h, err := NewHandler(demoConfig("inventory"), stock, nil, slog.Default())
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Keep the test relation local to the business connection. The lock is
+	// held on another connection and released even if the test fails.
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	blocker, err := sql.Open("pgx", url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer blocker.Close()
+	tx, err := blocker.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	var key int
+	if err := tx.QueryRowContext(ctx, "SELECT pg_backend_pid()").Scan(&key); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tx.ExecContext(ctx, "SELECT pg_advisory_xact_lock(1717,$1)", key); err != nil {
+		t.Fatal(err)
+	}
+	view := fmt.Sprintf(`CREATE TEMP VIEW demo_stock AS SELECT 42 AS quantity,'demo-sku' AS sku,1 AS schema_version FROM pg_advisory_xact_lock(1717,%d)`, key)
+	if _, err := stock.db.ExecContext(ctx, view); err != nil {
+		t.Fatal(err)
+	}
+	if err := stock.SlowQuery(ctx); err != nil {
+		t.Fatal(err)
+	}
+	count := func(n int) bool {
+		body := request(h, "/metrics").Body.String()
+		const metric = `db_client_lock_waits_observed_total{project="relythra-demo",service="inventory",env="demo",host="demo-host",container="test-container",release="baseline",runtime_type="docker-compose"}`
+		return strings.Contains(body, fmt.Sprintf("%s %d\n", metric, n))
+	}
+	if !count(0) {
+		t.Fatal("expected a zero lock count after pg_sleep")
+	}
+	result := make(chan error, 1)
+	go func() { _, err := stock.Stock(ctx); result <- err }()
+	for !count(1) {
+		select {
+		case err := <-result:
+			t.Fatalf("query returned before the lock was observed: %v", err)
+		case <-ctx.Done():
+			t.Fatal("no lock observation")
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
+	if err := tx.Rollback(); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-result; err != nil {
+		t.Fatal(err)
+	}
+	if n, err := stock.Stock(ctx); n != 42 || err != nil {
+		t.Fatalf("recovered stock: %d %v", n, err)
+	}
+	if !count(1) || stock.db.Stats().WaitCount != 0 {
+		t.Fatal("lock observation altered pool contention or was counted twice")
+	}
+}
+
+func TestUnavailableLockObserverLeavesQueryAlone(t *testing.T) {
+	url := os.Getenv("RELYTHRA_TEST_DATABASE_URL")
+	if url == "" {
+		t.Skip("RELYTHRA_TEST_DATABASE_URL is not set")
+	}
+	stock, err := openPostgresStock(url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stock.close()
+	if err := stock.locks.db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	var logs bytes.Buffer
+	cfg := demoConfig("inventory")
+	cfg.EnableFaults = true
+	h, err := NewHandler(cfg, &stock, nil, slog.New(slog.NewJSONHandler(&logs, nil)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res := request(h, "/internal/test/slow-query"); res.Code != http.StatusOK {
+		t.Fatalf("failed observer changed query result: %d", res.Code)
+	}
+	metrics := request(h, "/metrics").Body.String()
+	if stock.locks.observed.Load() != 0 || !strings.Contains(metrics, "db_client_lock_waits_observed_total{") ||
+		strings.Contains(logs.String()+metrics, "database is closed") || strings.Contains(logs.String()+metrics, "pg_stat_activity") {
+		t.Fatal("observer failure produced a lock observation or leaked diagnostics")
+	}
+}

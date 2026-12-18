@@ -74,6 +74,14 @@ inventory 在 `/metrics` 导出 `db_client_pool_waits_total`。它直接读取 G
 
 在调查时间线选择 `PROMETHEUS` 并打开该模板的证据详情。`unit` 为 `waits`，同一实例的样本值是累计次数。模板只保留与 `demo_service_info` 标签一致、抓取时间距采样时刻不足 15 秒的计数。采样之间的变化只能定位到抓取间隔。计数缺失、回退或不完整时，诊断无法用它判断持续排队。详见[诊断规则](../README.md)。
 
+### 查看 PostgreSQL 锁等待
+
+inventory 从连接池获得连接后开始计时。库存读取或演示延迟查询执行满 150 毫秒时，服务用同一只读账号在独立连接上检查一次 [PostgreSQL 会话状态](https://www.postgresql.org/docs/17/monitoring-stats.html#MONITORING-PG-STAT-ACTIVITY-VIEW)。检查限定当前库、当前用户和正在执行这次调用的后端进程。仅在会话处于 `active` 且 `wait_event_type` 为 `Lock` 时，`db_client_lock_waits_observed_total` 增加一次。`pg_sleep` 延迟和连接池排队本身不会增加此计数。
+
+观测池按需使用至多一个额外连接，业务池仍为四个连接。每次检查限时 250 毫秒，调用结束即取消，不等待探测结果。`/metrics` 只读取累计次数，不触发查询，不输出进程号、SQL 或账号。采样前已解除的锁、探测失败和超时都可能造成漏计。一次观测后即使业务调用最终失败也保留计数。
+
+更新 inventory、API 和 Worker 后，在 inventory 的 Prometheus 映射 `template_ids` 中显式加入 `prometheus.database.lock_waits.v1`。映射仅控制 Worker 采集，inventory 自身随新版启动观测。隔离演练会授权该模板并在 Runtime 场景检查时间线和详情。回滚时先移除模板，再恢复服务版本。既有账号权限、业务表和数据卷无需变更。
+
 ### 查看依赖就绪状态
 
 Compose 每 5 秒请求一次 `/health/ready`。inventory 检查数据库和库存数据，orders 检查 inventory 的就绪接口。两个服务都把最近完成的探测结果写入 `demo_service_ready`（成功为 1，失败为 0），并用 `demo_service_readiness_timestamp_seconds` 记录探测完成时的 Unix 秒数。两个指标沿用 `demo_service_info` 的全部实例和发布标签。抓取 `/metrics` 不发起探测，业务请求和存活检查也不刷新时间。

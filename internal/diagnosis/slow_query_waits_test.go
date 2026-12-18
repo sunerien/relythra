@@ -14,6 +14,15 @@ import (
 )
 
 func TestSlowQueryPoolWaits(t *testing.T) {
+	testSlowQueryWaits(t, "prometheus.database.pool_waits.v1", "concurrent_database_pool_waits")
+}
+
+func TestSlowQueryLockWaits(t *testing.T) {
+	testSlowQueryWaits(t, "prometheus.database.lock_waits.v1", "concurrent_database_lock_waits")
+}
+
+func testSlowQueryWaits(t *testing.T, template, reason string) {
+	t.Helper()
 	start := time.Date(2026, 11, 18, 2, 0, 0, 123000000, time.UTC)
 	for _, tc := range []struct {
 		name string
@@ -29,7 +38,7 @@ func TestSlowQueryPoolWaits(t *testing.T) {
 		{"no synchronized rise", false}, {"unregistered", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			input, entry, series := slowQueryInstanceFixture(t, start, "prometheus.database.pool_waits.v1", "waits")
+			input, entry, series := slowQueryInstanceFixture(t, start, template, "waits")
 			item := input.Evidence[3]
 			values := func(counts ...float64) { series[0].Samples = slowQuerySamples(start, counts...) }
 			values(0, 1, 3, 3)
@@ -127,7 +136,7 @@ func TestSlowQueryPoolWaits(t *testing.T) {
 			}
 			if a.Status != status || !slices.Equal(a.EvidenceIDs, ids) || !slices.Equal(c.ContradictEvidenceIDs, ids) || !slices.Equal(c.Proof.ContradictEvidenceIDs, ids) ||
 				slices.Contains(c.SupportEvidenceIDs, item.ID) || c.Proof.IndependentSourceGroupCount != 2 || c.Confidence == ConfidenceHigh ||
-				slices.Contains(c.Proof.Reasons, "concurrent_database_pool_waits") != tc.want || slices.Contains(c.Proof.Reasons, "significant_contradiction") != tc.want {
+				slices.Contains(c.Proof.Reasons, reason) != tc.want || slices.Contains(c.Proof.Reasons, "significant_contradiction") != tc.want {
 				t.Fatalf("assessment=%+v proof=%+v", a, c.Proof)
 			}
 			slices.Reverse(input.Evidence)

@@ -635,7 +635,16 @@ func TestReadinessQueryRejectsInvalidSeriesAndMarksGaps(t *testing.T) {
 }
 
 func TestPoolWaitQuery(t *testing.T) {
-	q := validQuery("prometheus.database.pool_waits.v1")
+	testWaitQuery(t, "prometheus.database.pool_waits.v1", "db_client_pool_waits_total")
+}
+
+func TestLockWaitQuery(t *testing.T) {
+	testWaitQuery(t, "prometheus.database.lock_waits.v1", "db_client_lock_waits_observed_total")
+}
+
+func testWaitQuery(t *testing.T, template, metric string) {
+	t.Helper()
+	q := validQuery(template)
 	q.Start = q.End.Add(-q.Step)
 	const valid = `{"status":"success","data":{"resultType":"matrix","result":[{"metric":{"job":"demo","project":"shop","env":"prod","service":"checkout-api","host_id":"node","host":"node","runtime_type":"docker-compose","release":"v1","container":"app","instance":"private"},"values":[[1793772270,"2"],[1793772300,"4"]]}]}}`
 	for _, tc := range []struct {
@@ -664,7 +673,7 @@ func TestPoolWaitQuery(t *testing.T) {
 				t.Fatalf("unexpected pool evidence: %+v", result)
 			}
 			const selector = `{service="checkout-api",env="prod",job="demo",runtime_type="docker-compose"}`
-			for _, term := range []string{"db_client_pool_waits_total" + selector, "demo_service_info" + selector + " == 1", "time() - timestamp(db_client_pool_waits_total" + selector, ">= 0", "< 15"} {
+			for _, term := range []string{metric + selector, "demo_service_info" + selector + " == 1", "time() - timestamp(" + metric + selector, ">= 0", "< 15"} {
 				if !strings.Contains(result.Query, term) {
 					t.Fatalf("missing %s in %s", term, result.Query)
 				}
