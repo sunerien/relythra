@@ -22,7 +22,7 @@ import (
 )
 
 const (
-	RuleSetVersion               = "v0.28.0"
+	RuleSetVersion               = "v0.29.0"
 	RuleSlowQueryLatency         = "slow-query-latency-correlation.v1"
 	RuleContainerMemoryGrowth    = "container-memory-growth-trend.v1"
 	RuleConfigurationErrorSignal = "configuration-error-log-signal.v1"
@@ -1019,7 +1019,7 @@ func Analyze(ctx context.Context, input AnalysisInput) (AnalysisResult, error) {
 		return result.Candidates[left].RuleID < result.Candidates[right].RuleID
 	})
 	for index := range result.Candidates {
-		if err := attachCandidateProof(&result.Candidates[index], input.Evidence, serviceLatencyEvidence, memoryDeployments, input.InvestigationID, input.Scope); err != nil {
+		if err := attachCandidateProof(&result.Candidates[index], input.Evidence, serviceLatencyEvidence, memoryDeployments, comparisonMetrics, input.InvestigationID, input.Scope); err != nil {
 			return AnalysisResult{}, err
 		}
 	}
@@ -1030,7 +1030,7 @@ func Analyze(ctx context.Context, input AnalysisInput) (AnalysisResult, error) {
 	return result, nil
 }
 
-func attachCandidateProof(candidate *Candidate, evidence []Evidence, serviceLatencyEvidence []observedLatency, memoryDeployments []Evidence, investigationID string, scope *ServiceScope) error {
+func attachCandidateProof(candidate *Candidate, evidence []Evidence, serviceLatencyEvidence []observedLatency, memoryDeployments []Evidence, comparisonMetrics map[queryMetadata][]Evidence, investigationID string, scope *ServiceScope) error {
 	policy, supported := LookupProofPolicy(candidate.FaultType)
 	if !supported {
 		return nil
@@ -1086,10 +1086,10 @@ func attachCandidateProof(candidate *Candidate, evidence []Evidence, serviceLate
 			}
 		}
 	}
-	var correlatedIDs, trafficCounterIDs []string
+	var correlatedIDs, trafficCounterIDs, hostCounterIDs []string
 	if candidate.FaultType == ProofFaultSlowSQL {
 		correlatedIDs = slowSQLCorrelatedLatencyProofEvidenceIDs(*candidate, evidenceByID, serviceLatencyEvidence)
-		trafficCounterIDs = slowSQLTrafficCounterEvidenceIDs(*candidate, correlatedIDs, evidenceByID, scope)
+		trafficCounterIDs, hostCounterIDs = slowSQLCounterEvidenceIDs(*candidate, correlatedIDs, evidenceByID, comparisonMetrics, scope)
 	}
 	for _, id := range append(append([]string(nil), policy.MinimumObligationIDs...), policy.HighConfidenceObligationIDs...) {
 		var proofIDs []string
@@ -1113,8 +1113,8 @@ func attachCandidateProof(candidate *Candidate, evidence []Evidence, serviceLate
 			candidate.SupportEvidenceIDs = appendUnique(candidate.SupportEvidenceIDs, proofIDs...)
 			sort.Strings(candidate.SupportEvidenceIDs)
 		}
-		if id == "resource_and_traffic_alternatives_checked" && len(trafficCounterIDs) > 0 {
-			status, proofIDs = ProofStatusContradicted, trafficCounterIDs
+		if id == "resource_and_traffic_alternatives_checked" && len(trafficCounterIDs)+len(hostCounterIDs) > 0 {
+			status, proofIDs = ProofStatusContradicted, uniqueSorted(append(trafficCounterIDs, hostCounterIDs...))
 		}
 		if deployment != nil && id == "growth_started_after_deployment" {
 			status, proofIDs = deployment.status, deployment.evidenceIDs
@@ -1182,6 +1182,11 @@ func attachCandidateProof(candidate *Candidate, evidence []Evidence, serviceLate
 			sort.Strings(proof.Reasons)
 			proof.Explanation += " The sampled dependency probes passed and the general error log contained only the same repeated configuration error. Transient or unmonitored failures remain possible. This does not establish causality."
 		}
+	}
+	if len(hostCounterIDs) > 0 {
+		proof.Reasons = append(proof.Reasons, "concurrent_host_resource_pressure")
+		sort.Strings(proof.Reasons)
+		proof.Explanation += " CPU usage and load rose while available memory fell on the host that logged the slow query. These changes coincided with rising service and database latency. They do not establish saturation or identify the database host."
 	}
 	if len(trafficCounterIDs) > 0 {
 		proof.Reasons = append(proof.Reasons, "concurrent_route_traffic_surge")
