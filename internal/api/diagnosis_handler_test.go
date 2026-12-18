@@ -156,8 +156,8 @@ func diagnosisTimeline() store.InvestigationTimeline {
 	start := time.Date(2026, 11, 18, 2, 0, 0, 0, time.UTC)
 	serviceID := "44444444-4444-4444-8444-444444444444"
 	items := []store.InvestigationTimelineItem{
-		{Evidence: store.Evidence{ID: evidenceID, SourceType: "PROMETHEUS", QueryParameters: json.RawMessage(`{"template_id":"prometheus.database.query_latency.v1","template_version":1}`), ValueSummary: json.RawMessage(`{"series":[{"samples":[{"timestamp":"2026-11-18T02:02:00Z","value":0.25}]}]}`), IndependenceGroup: "prometheus:prometheus.database.query_latency.v1:v1"}},
-		{Evidence: store.Evidence{ID: deploymentID, SourceType: "LOKI", QueryParameters: json.RawMessage(`{"template_id":"loki.service.slow_queries.v1","template_version":1}`), ValueSummary: json.RawMessage(`{"entries":[{"timestamp":"2026-11-18T02:03:00Z","line":{"trust":"untrusted_data","source":"loki","content":"private-log"}}]}`), IndependenceGroup: "loki:loki.service.slow_queries.v1:v1"}},
+		{Evidence: store.Evidence{ID: evidenceID, SourceType: "PROMETHEUS", QueryParameters: json.RawMessage(`{"template_id":"prometheus.database.query_latency.v1","template_version":1}`), ValueSummary: json.RawMessage(`{"series":[{"labels":{"operation":"SELECT"},"samples":[{"timestamp":"2026-11-18T02:02:00Z","value":0.25}]}]}`), IndependenceGroup: "prometheus:prometheus.database.query_latency.v1:v1"}},
+		{Evidence: store.Evidence{ID: deploymentID, SourceType: "LOKI", QueryParameters: json.RawMessage(`{"template_id":"loki.service.slow_queries.v1","template_version":1}`), ValueSummary: json.RawMessage(`{"entries":[{"timestamp":"2026-11-18T02:03:00Z","line":{"trust":"untrusted_data","source":"loki","content":"{\"msg\":\"slow query observed\",\"operation\":\"SELECT\",\"duration_ms\":250,\"success\":true,\"detail\":\"private-log\"}"}}]}`), IndependenceGroup: "loki:loki.service.slow_queries.v1:v1"}},
 	}
 	for i := range items {
 		items[i].InvestigationID = reportID

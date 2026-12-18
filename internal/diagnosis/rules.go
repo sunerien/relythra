@@ -22,7 +22,7 @@ import (
 )
 
 const (
-	RuleSetVersion               = "v0.26.0"
+	RuleSetVersion               = "v0.27.0"
 	RuleSlowQueryLatency         = "slow-query-latency-correlation.v1"
 	RuleContainerMemoryGrowth    = "container-memory-growth-trend.v1"
 	RuleConfigurationErrorSignal = "configuration-error-log-signal.v1"
@@ -115,6 +115,7 @@ type memoryRestartWitness struct {
 }
 
 type latencyLogEvidencePair struct {
+	rises     []slowQueryRise
 	latencyID string
 	logID     string
 	complete  bool
@@ -389,7 +390,9 @@ func Analyze(ctx context.Context, input AnalysisInput) (AnalysisResult, error) {
 	}
 
 	seenIDs := make(map[string]struct{}, len(input.Evidence))
-	var latencyEvidence, serviceLatencyEvidence, memoryEvidence, slowQueryEvidence, configurationErrorEvidence []matchedEvidence
+	var latencyEvidence, serviceLatencyEvidence []observedLatency
+	var slowQueryEvidence []slowQueryLog
+	var memoryEvidence, configurationErrorEvidence []matchedEvidence
 	runtimeMemoryEvidence := make([]matchedEvidence, 0)
 	var readinessEvidence []Evidence
 	comparisonMetrics := make(map[queryMetadata][]Evidence)
@@ -542,16 +545,17 @@ func Analyze(ctx context.Context, input AnalysisInput) (AnalysisResult, error) {
 				independenceMismatch = true
 				continue
 			}
-			var summary prometheusSummary
-			if err := json.Unmarshal(item.ValueSummary, &summary); err != nil {
-				return AnalysisResult{}, fmt.Errorf("%w: decode Prometheus Evidence summary", ErrInvalidInput)
+			latency, usable, err := readLatency(entry, input.Scope)
+			if err != nil {
+				return AnalysisResult{}, err
 			}
-			if hasLatencySample(summary, item.ObservedStart, item.ObservedEnd) {
-				if metadata.TemplateID == serviceLatencyTemplateID {
-					serviceLatencyEvidence = append(serviceLatencyEvidence, entry)
-				} else {
-					latencyEvidence = append(latencyEvidence, entry)
-				}
+			if !usable {
+				continue
+			}
+			if metadata.TemplateID == serviceLatencyTemplateID {
+				serviceLatencyEvidence = append(serviceLatencyEvidence, latency)
+			} else {
+				latencyEvidence = append(latencyEvidence, latency)
 			}
 		case item.SourceType == "PROMETHEUS" && metadata.TemplateID == containerMemoryTemplateID:
 			memorySourcePresent = true
@@ -587,8 +591,8 @@ func Analyze(ctx context.Context, input AnalysisInput) (AnalysisResult, error) {
 			if err := json.Unmarshal(item.ValueSummary, &summary); err != nil {
 				return AnalysisResult{}, fmt.Errorf("%w: decode Loki Evidence summary", ErrInvalidInput)
 			}
-			if hasLogEntryInWindow(summary, item.ObservedStart, item.ObservedEnd) {
-				slowQueryEvidence = append(slowQueryEvidence, entry)
+			if events := slowQueryEvents(summary, item.ObservedStart, item.ObservedEnd, input.Scope); len(events) > 0 {
+				slowQueryEvidence = append(slowQueryEvidence, slowQueryLog{entry, events})
 			}
 		case item.SourceType == "LOKI" && metadata.TemplateID == configurationErrorTemplateID:
 			configurationErrorSourcePresent = true
@@ -669,12 +673,11 @@ func Analyze(ctx context.Context, input AnalysisInput) (AnalysisResult, error) {
 				missing["overlapping_observation"] = struct{}{}
 				continue
 			}
-			if !hasLatencySampleInWindow(latency.evidence.ValueSummary, windowStart, windowEnd) ||
-				!hasSlowQueryInWindow(slowQuery.evidence.ValueSummary, windowStart, windowEnd) {
-				missing["slow_query_log_in_window"] = struct{}{}
+			matched, rises := latency.matchSlowQueries(slowQuery.events, windowStart, windowEnd)
+			if !matched {
+				missing["slow_query_observation_pair"] = struct{}{}
 				continue
 			}
-
 			candidate := byService[serviceID]
 			if candidate == nil {
 				candidate = &Candidate{
@@ -686,23 +689,12 @@ func Analyze(ctx context.Context, input AnalysisInput) (AnalysisResult, error) {
 			}
 			candidate.SupportEvidenceIDs = appendUnique(candidate.SupportEvidenceIDs, latency.evidence.ID, slowQuery.evidence.ID)
 			candidate.latencyLogPairs = append(candidate.latencyLogPairs, latencyLogEvidencePair{
+				rises:     rises,
 				latencyID: latency.evidence.ID,
 				logID:     slowQuery.evidence.ID,
 				complete:  latency.complete && slowQuery.complete,
 			})
-			var latencySummary prometheusSummary
-			if err := json.Unmarshal(latency.evidence.ValueSummary, &latencySummary); err != nil {
-				return AnalysisResult{}, fmt.Errorf("%w: decode Prometheus Evidence summary", ErrInvalidInput)
-			}
-			var slowQuerySummary lokiSummary
-			if err := json.Unmarshal(slowQuery.evidence.ValueSummary, &slowQuerySummary); err != nil {
-				return AnalysisResult{}, fmt.Errorf("%w: decode Loki Evidence summary", ErrInvalidInput)
-			}
-			increased, err := hasIncreasingLatencyTrendNearSlowQuery(latencySummary, slowQuerySummary, windowStart, windowEnd)
-			if err != nil {
-				return AnalysisResult{}, err
-			}
-			if increased {
+			if len(rises) > 0 {
 				candidate.latencyIncreaseEvidenceIDs = appendUnique(candidate.latencyIncreaseEvidenceIDs, latency.evidence.ID)
 			}
 			if latency.complete && slowQuery.complete {
@@ -711,6 +703,9 @@ func Analyze(ctx context.Context, input AnalysisInput) (AnalysisResult, error) {
 		}
 	}
 
+	if len(byService) > 0 {
+		delete(missing, "slow_query_observation_pair")
+	}
 	serviceIDs := make([]string, 0, len(byService))
 	for id := range byService {
 		serviceIDs = append(serviceIDs, id)
@@ -1035,7 +1030,7 @@ func Analyze(ctx context.Context, input AnalysisInput) (AnalysisResult, error) {
 	return result, nil
 }
 
-func attachCandidateProof(candidate *Candidate, evidence []Evidence, serviceLatencyEvidence []matchedEvidence, memoryDeployments []Evidence, investigationID string, scope *ServiceScope) error {
+func attachCandidateProof(candidate *Candidate, evidence []Evidence, serviceLatencyEvidence []observedLatency, memoryDeployments []Evidence, investigationID string, scope *ServiceScope) error {
 	policy, supported := LookupProofPolicy(candidate.FaultType)
 	if !supported {
 		return nil
@@ -1109,11 +1104,7 @@ func attachCandidateProof(candidate *Candidate, evidence []Evidence, serviceLate
 		} else if candidate.FaultType == ProofFaultSlowSQL && id == "database_query_latency_increased" {
 			proofIDs = slowSQLLatencyIncreaseProofEvidenceIDs(*candidate, evidenceByID)
 		} else if candidate.FaultType == ProofFaultSlowSQL && id == "service_and_query_latency_rise_correlated" {
-			var err error
-			proofIDs, err = slowSQLCorrelatedLatencyProofEvidenceIDs(*candidate, evidenceByID, serviceLatencyEvidence)
-			if err != nil {
-				return err
-			}
+			proofIDs = slowSQLCorrelatedLatencyProofEvidenceIDs(*candidate, evidenceByID, serviceLatencyEvidence)
 			candidate.SupportEvidenceIDs = appendUnique(candidate.SupportEvidenceIDs, proofIDs...)
 			sort.Strings(candidate.SupportEvidenceIDs)
 		}
@@ -1608,89 +1599,33 @@ func configurationKeyProofEvidenceIDs(candidate Candidate, evidenceByID map[stri
 
 // Keep each three-source witness together. Selecting records independently can
 // hide a partial member or combine trends that cross different log entries.
-func slowSQLCorrelatedLatencyProofEvidenceIDs(candidate Candidate, evidenceByID map[string]Evidence, services []matchedEvidence) ([]string, error) {
-	completeIDs, partialIDs := []string{}, []string{}
+func slowSQLCorrelatedLatencyProofEvidenceIDs(candidate Candidate, evidenceByID map[string]Evidence, services []observedLatency) []string {
+	var completeIDs, partialIDs []string
 	for _, pair := range candidate.latencyLogPairs {
+		if len(pair.rises) == 0 {
+			continue
+		}
 		database, log := evidenceByID[pair.latencyID], evidenceByID[pair.logID]
-		var databaseSummary prometheusSummary
-		var logs lokiSummary
-		if err := json.Unmarshal(database.ValueSummary, &databaseSummary); err != nil {
-			return nil, fmt.Errorf("%w: decode database latency proof", ErrInvalidInput)
-		}
-		if err := json.Unmarshal(log.ValueSummary, &logs); err != nil {
-			return nil, fmt.Errorf("%w: decode slow query proof", ErrInvalidInput)
-		}
 		for _, service := range services {
 			if *service.evidence.EntityID != candidate.EntityID {
 				continue
 			}
 			start := maxTime(service.evidence.ObservedStart, maxTime(database.ObservedStart, log.ObservedStart))
 			end := minTime(service.evidence.ObservedEnd, minTime(database.ObservedEnd, log.ObservedEnd))
-			if end.Before(start) {
+			if !service.confirmsRise(pair.rises, start, end) {
 				continue
 			}
-			var summary prometheusSummary
-			if err := json.Unmarshal(service.evidence.ValueSummary, &summary); err != nil {
-				return nil, fmt.Errorf("%w: decode service latency proof", ErrInvalidInput)
-			}
-			for _, entry := range logs.Entries {
-				oneLog := lokiSummary{Entries: []lokiconnector.Entry{entry}}
-				databaseRises, err := hasIncreasingLatencyTrendNearSlowQuery(databaseSummary, oneLog, start, end)
-				if err != nil {
-					return nil, err
-				}
-				serviceRises, err := hasIncreasingLatencyTrendNearSlowQuery(summary, oneLog, start, end)
-				if err != nil {
-					return nil, err
-				}
-				if !databaseRises || !serviceRises {
-					continue
-				}
-				ids := []string{database.ID, log.ID, service.evidence.ID}
-				if pair.complete && service.complete {
-					completeIDs = append(completeIDs, ids...)
-				} else {
-					partialIDs = append(partialIDs, ids...)
-				}
-				break
+			if pair.complete && service.complete {
+				completeIDs = append(completeIDs, database.ID, log.ID, service.evidence.ID)
+			} else {
+				partialIDs = append(partialIDs, database.ID, log.ID, service.evidence.ID)
 			}
 		}
 	}
 	if len(completeIDs) > 0 {
-		return uniqueSorted(completeIDs), nil
+		return uniqueSorted(completeIDs)
 	}
-	return uniqueSorted(partialIDs), nil
-}
-
-func hasIncreasingLatencyTrendNearSlowQuery(summary prometheusSummary, logs lokiSummary, start, end time.Time) (bool, error) {
-	for _, series := range summary.Series {
-		samples := make([]prometheusconnector.Sample, 0, len(series.Samples))
-		for _, sample := range series.Samples {
-			if sample.Timestamp.IsZero() || math.IsNaN(sample.Value) || math.IsInf(sample.Value, 0) || sample.Value < 0 {
-				return false, fmt.Errorf("%w: invalid database latency sample", ErrInvalidInput)
-			}
-			if inWindow(sample.Timestamp, start, end) {
-				samples = append(samples, sample)
-			}
-		}
-		sort.SliceStable(samples, func(left, right int) bool {
-			return samples[left].Timestamp.Before(samples[right].Timestamp)
-		})
-		for index := 2; index < len(samples); index++ {
-			first, second, third := samples[index-2], samples[index-1], samples[index]
-			if !first.Timestamp.Before(second.Timestamp) || !second.Timestamp.Before(third.Timestamp) ||
-				!(first.Value < second.Value && second.Value < third.Value) {
-				continue
-			}
-			for _, entry := range logs.Entries {
-				if !entry.OutsideTimeWindow && inWindow(entry.Timestamp, start, end) &&
-					first.Timestamp.Before(entry.Timestamp) && !third.Timestamp.Before(entry.Timestamp) {
-					return true, nil
-				}
-			}
-		}
-	}
-	return false, nil
+	return uniqueSorted(partialIDs)
 }
 
 func isMinimumProofObligation(policy ProofPolicy, obligationID string) bool {
@@ -2185,17 +2120,6 @@ func hasIncreasingMemoryTrend(summary prometheusSummary, start, end time.Time) (
 	return false, nil
 }
 
-func hasLatencySample(summary prometheusSummary, start, end time.Time) bool {
-	for _, series := range summary.Series {
-		for _, sample := range series.Samples {
-			if inWindow(sample.Timestamp, start, end) {
-				return true
-			}
-		}
-	}
-	return false
-}
-
 func hasLogEntryInWindow(summary lokiSummary, start, end time.Time) bool {
 	for _, entry := range summary.Entries {
 		if !entry.OutsideTimeWindow && inWindow(entry.Timestamp, start, end) {
@@ -2203,16 +2127,6 @@ func hasLogEntryInWindow(summary lokiSummary, start, end time.Time) bool {
 		}
 	}
 	return false
-}
-
-func hasLatencySampleInWindow(raw json.RawMessage, start, end time.Time) bool {
-	var summary prometheusSummary
-	return json.Unmarshal(raw, &summary) == nil && hasLatencySample(summary, start, end)
-}
-
-func hasSlowQueryInWindow(raw json.RawMessage, start, end time.Time) bool {
-	var summary lokiSummary
-	return json.Unmarshal(raw, &summary) == nil && hasLogEntryInWindow(summary, start, end)
 }
 
 func inWindow(value, start, end time.Time) bool {
