@@ -21,7 +21,7 @@ import (
 )
 
 const (
-	RuleSetVersion               = "v0.20.0"
+	RuleSetVersion               = "v0.21.0"
 	RuleSlowQueryLatency         = "slow-query-latency-correlation.v1"
 	RuleContainerMemoryGrowth    = "container-memory-growth-trend.v1"
 	RuleConfigurationErrorSignal = "configuration-error-log-signal.v1"
@@ -126,6 +126,7 @@ type PeerMemoryComparison struct {
 // PeerMemorySnapshot keeps classifications scoped to the Evidence window that
 // supports them, so separate observations cannot create contradictory unions.
 type PeerMemorySnapshot struct {
+	CrossReleaseGrowth            CrossReleaseGrowth       `json:"cross_release_growth"`
 	EvidenceID                    string                   `json:"evidence_id"`
 	ObservedStart                 time.Time                `json:"observed_start"`
 	ObservedEnd                   time.Time                `json:"observed_end"`
@@ -776,6 +777,7 @@ func Analyze(ctx context.Context, input AnalysisInput) (AnalysisResult, error) {
 		hostMemory := alignedHostMemory(memory.evidence, metadata, comparisonMetrics)
 		peerRuntime := peerRuntimeByContainer(memory.evidence, metadata, comparisonMetrics)
 		releases := attachPeerReadiness(peerRuntime, memory.evidence, metadata, summary, input.Scope, readinessEvidence)
+		crossRelease := releaseGrowthByContainer(observations, summary, releases)
 		byContainer := make(map[string]runtimeMemoryObservation, len(observations))
 		for _, observation := range observations {
 			byContainer[observation.Observation.EntityID] = observation
@@ -785,6 +787,7 @@ func Analyze(ctx context.Context, input AnalysisInput) (AnalysisResult, error) {
 				continue
 			}
 			comparison := PeerMemorySnapshot{EvidenceID: memory.evidence.ID,
+				CrossReleaseGrowth:   crossRelease[observation.Observation.EntityID],
 				HostMemoryComparison: hostMemory.compare(observation),
 				ObservedStart:        memory.evidence.ObservedStart, ObservedEnd: memory.evidence.ObservedEnd,
 				ObservedContainerIDs: []string{}, IncreasingContainerIDs: []string{},
@@ -812,7 +815,7 @@ func Analyze(ctx context.Context, input AnalysisInput) (AnalysisResult, error) {
 			for _, id := range comparison.ObservedContainerIDs {
 				check := peerRuntime[id]
 				check.ContainerID = id
-				check.SampledControl = assessPeerControl(byContainer[id], check, releases[observation.Observation.EntityID], releases[id])
+				check.SampledControl = assessPeerControl(byContainer[id], check, releases.byContainer[observation.Observation.EntityID], releases.byContainer[id])
 				comparison.PeerRuntime = append(comparison.PeerRuntime, check)
 			}
 			sort.Strings(comparison.IncreasingContainerIDs)
@@ -1122,6 +1125,17 @@ func attachCandidateProof(candidate *Candidate, evidence []Evidence, serviceLate
 		proof.Reasons = append(proof.Reasons, "oom_window_after_memory_growth")
 		sort.Strings(proof.Reasons)
 		proof.Explanation += fmt.Sprintf(" Memory growth preceded a positive OOM estimate for (%s, %s]. The exact event time and count remain unknown.", oom.windowStart.Format(time.RFC3339Nano), oom.evaluation.Format(time.RFC3339Nano))
+	}
+	if candidate.PeerComparison != nil {
+		for _, snapshot := range candidate.PeerComparison.Snapshots {
+			concurrent := snapshot.CrossReleaseGrowth.AllLabelsConcurrent
+			if concurrent != nil && *concurrent {
+				proof.Reasons = append(proof.Reasons, "memory_growth_across_release_labels")
+				sort.Strings(proof.Reasons)
+				proof.Explanation += " Memory grew concurrently across the observed release labels in at least one snapshot. Check shared causes before attributing growth to a deployment. Image versions remain unverified."
+				break
+			}
+		}
 	}
 	candidate.Confidence = proof.Confidence
 	candidate.ContradictEvidenceIDs = proof.ContradictEvidenceIDs

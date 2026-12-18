@@ -12,23 +12,29 @@ import (
 
 const readinessTemplateID = "prometheus.service.readiness.v1"
 
+type matchedReleases struct {
+	byContainer      map[string]string
+	evidenceID       string
+	allSeriesMatched bool
+}
+
 // Readiness describes only the sampled dependency probes. Never infer a
 // container from a scrape label or count this as a separate health witness.
-func attachPeerReadiness(checks map[string]PeerRuntime, memory Evidence, metadata queryMetadata, summary runtimeSummary, scope *ServiceScope, items []Evidence) map[string]string {
+func attachPeerReadiness(checks map[string]PeerRuntime, memory Evidence, metadata queryMetadata, summary runtimeSummary, scope *ServiceScope, items []Evidence) matchedReleases {
 	if len(items) == 0 || scope == nil || scope.InvestigationID != memory.InvestigationID ||
 		!domain.IsID(scope.ProjectID) || !domain.IsID(scope.ServiceID) || scope.ProjectSlug == "" ||
 		scope.ServiceSlug != metadata.Service || scope.Environment == "" || scope.Environment != metadata.Environment ||
 		slices.Contains(summary.Gaps, "runtime_entities_truncated") || slices.Contains(summary.Gaps, "runtime_duplicate_series") {
-		return nil
+		return matchedReleases{}
 	}
 	item, ok := alignedReadiness(memory, scope, items)
 	if !ok {
-		return nil
+		return matchedReleases{}
 	}
 
 	bindings := uniqueReadinessBindings(summary)
 	if len(bindings) == 0 {
-		return nil
+		return matchedReleases{}
 	}
 	var probes struct {
 		Series   []readinessSeries `json:"series"`
@@ -38,7 +44,7 @@ func attachPeerReadiness(checks map[string]PeerRuntime, memory Evidence, metadat
 	_, points, err := runtimeconnector.BoundedQueryLimits(memory.ObservedEnd.Sub(memory.ObservedStart), step)
 	if err != nil || json.Unmarshal(item.ValueSummary, &probes) != nil || len(probes.Warnings) > 0 ||
 		len(probes.Series) > datasource.MaxQueryMaxSeries || points*len(probes.Series) > datasource.MaxQueryTotalPoints {
-		return nil
+		return matchedReleases{}
 	}
 	byName := make(map[string]*readinessSeries)
 	for i := range probes.Series {
@@ -71,7 +77,10 @@ func attachPeerReadiness(checks map[string]PeerRuntime, memory Evidence, metadat
 			releases[id] = binding.Release
 		}
 	}
-	return releases
+	return matchedReleases{
+		byContainer: releases, evidenceID: item.ID,
+		allSeriesMatched: len(releases) == len(byName),
+	}
 }
 
 // Include stale bindings when checking ambiguity. The caller only emits
