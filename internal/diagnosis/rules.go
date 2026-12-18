@@ -21,7 +21,7 @@ import (
 )
 
 const (
-	RuleSetVersion               = "v0.21.0"
+	RuleSetVersion               = "v0.22.0"
 	RuleSlowQueryLatency         = "slow-query-latency-correlation.v1"
 	RuleContainerMemoryGrowth    = "container-memory-growth-trend.v1"
 	RuleConfigurationErrorSignal = "configuration-error-log-signal.v1"
@@ -426,6 +426,12 @@ func Analyze(ctx context.Context, input AnalysisInput) (AnalysisResult, error) {
 			if item.EntityID == nil || !validHostID(*item.EntityID) {
 				return AnalysisResult{}, ErrInvalidInput
 			}
+			// Count matching snapshots before filtering by quality. A later
+			// correction cannot be distinguished from the original record.
+			switch metadata.TemplateID {
+			case containerOOMTemplateID, containerStartTimeTemplateID, hostMemoryTemplateID, "prometheus.runtime.container.memory.v1":
+				comparisonMetrics[metadata] = append(comparisonMetrics[metadata], item)
+			}
 			if metadata.TemplateID == "prometheus.runtime.container.memory.v1" {
 				if item.Completeness == "MISSING" || item.Completeness == "EXPIRED" {
 					continue
@@ -436,12 +442,6 @@ func Analyze(ctx context.Context, input AnalysisInput) (AnalysisResult, error) {
 				}
 				runtimeMemoryEvidence = append(runtimeMemoryEvidence, matchedEvidence{evidence: item, complete: item.Completeness == "COMPLETE"})
 				continue
-			}
-			// Count matching snapshots before filtering by quality. A later
-			// correction cannot be distinguished from the original record.
-			switch metadata.TemplateID {
-			case containerOOMTemplateID, containerStartTimeTemplateID, hostMemoryTemplateID:
-				comparisonMetrics[metadata] = append(comparisonMetrics[metadata], item)
 			}
 			switch metadata.TemplateID {
 			case containerOOMTemplateID:
@@ -757,6 +757,7 @@ func Analyze(ctx context.Context, input AnalysisInput) (AnalysisResult, error) {
 		sort.Strings(candidate.MissingRequirements)
 		result.Candidates = append(result.Candidates, *candidate)
 	}
+	memoryDeployments := scopedMemoryDeployments(input.Evidence, input.Scope)
 	runtimeMemoryCandidates := make(map[string]*Candidate)
 	for _, memory := range runtimeMemoryEvidence {
 		metadata, _, err := registeredTemplate(memory.evidence)
@@ -778,6 +779,10 @@ func Analyze(ctx context.Context, input AnalysisInput) (AnalysisResult, error) {
 		peerRuntime := peerRuntimeByContainer(memory.evidence, metadata, comparisonMetrics)
 		releases := attachPeerReadiness(peerRuntime, memory.evidence, metadata, summary, input.Scope, readinessEvidence)
 		crossRelease := releaseGrowthByContainer(observations, summary, releases)
+		var deploymentIDs []string
+		if len(comparisonMetrics[metadata]) == 1 && allowsMemoryTiming(memory.evidence.Completeness, summary) {
+			deploymentIDs = matchedReleaseDeployments(memoryDeployments, releases, memory.evidence.ObservedStart)
+		}
 		byContainer := make(map[string]runtimeMemoryObservation, len(observations))
 		for _, observation := range observations {
 			byContainer[observation.Observation.EntityID] = observation
@@ -793,6 +798,9 @@ func Analyze(ctx context.Context, input AnalysisInput) (AnalysisResult, error) {
 				ObservedContainerIDs: []string{}, IncreasingContainerIDs: []string{},
 				NoIncreasingTrendContainerIDs: []string{}, UnavailableContainerIDs: []string{},
 				ConcurrentGrowth: []ConcurrentMemoryGrowth{}}
+			if concurrent := comparison.CrossReleaseGrowth.AllLabelsConcurrent; concurrent != nil && *concurrent {
+				comparison.CrossReleaseGrowth.DeploymentEvidenceIDs = deploymentIDs
+			}
 			for peerID, links := range observation.PeerLinks {
 				peer, exists := byContainer[peerID]
 				if !exists || !observation.CompleteGrid || !peer.CompleteGrid ||
@@ -994,7 +1002,7 @@ func Analyze(ctx context.Context, input AnalysisInput) (AnalysisResult, error) {
 		return result.Candidates[left].RuleID < result.Candidates[right].RuleID
 	})
 	for index := range result.Candidates {
-		if err := attachCandidateProof(&result.Candidates[index], input.Evidence, serviceLatencyEvidence, input.InvestigationID, input.Scope); err != nil {
+		if err := attachCandidateProof(&result.Candidates[index], input.Evidence, serviceLatencyEvidence, memoryDeployments, input.InvestigationID, input.Scope); err != nil {
 			return AnalysisResult{}, err
 		}
 	}
@@ -1005,7 +1013,7 @@ func Analyze(ctx context.Context, input AnalysisInput) (AnalysisResult, error) {
 	return result, nil
 }
 
-func attachCandidateProof(candidate *Candidate, evidence []Evidence, serviceLatencyEvidence []matchedEvidence, investigationID string, scope *ServiceScope) error {
+func attachCandidateProof(candidate *Candidate, evidence []Evidence, serviceLatencyEvidence []matchedEvidence, memoryDeployments []Evidence, investigationID string, scope *ServiceScope) error {
 	policy, supported := LookupProofPolicy(candidate.FaultType)
 	if !supported {
 		return nil
@@ -1026,11 +1034,19 @@ func attachCandidateProof(candidate *Candidate, evidence []Evidence, serviceLate
 	proofEvidenceSeen := make(map[string]struct{}, len(candidate.SupportEvidenceIDs))
 	var deployment *memoryDeploymentWitness
 	var oom *memoryOOMWitness
-	var memoryTrafficIDs, memoryEventIDs []string
+	var memoryTrafficIDs, memoryEventIDs, releaseCounterIDs []string
 	if candidate.FaultType == ProofFaultMemoryLeak {
 		memoryEventIDs = memoryRestartProofEvidenceIDs(candidate.memoryRestartWitnesses)
+		if candidate.PeerComparison != nil && len(candidate.PeerComparison.Snapshots) == 1 {
+			growth := candidate.PeerComparison.Snapshots[0].CrossReleaseGrowth
+			if len(growth.DeploymentEvidenceIDs) > 0 {
+				// Memory already supports the growth signal. Only the additional
+				// identity and deployment references challenge release isolation.
+				releaseCounterIDs = append([]string{growth.ReadinessEvidenceID}, growth.DeploymentEvidenceIDs...)
+			}
+		}
 		if timeline := findMemoryTimeline(*candidate, evidenceByID, scope, investigationID); timeline != nil {
-			deployment = timeline.deploymentWitness(evidenceByID, *scope)
+			deployment = timeline.deploymentWitness(memoryDeployments)
 			if deployment != nil && deployment.status == ProofStatusSatisfied {
 				memoryTrafficIDs = memoryTrafficProofEvidenceIDs(deployment, evidenceByID, *scope)
 			}
@@ -1080,6 +1096,9 @@ func attachCandidateProof(candidate *Candidate, evidence []Evidence, serviceLate
 				candidate.SupportEvidenceIDs = appendUnique(candidate.SupportEvidenceIDs, proofIDs...)
 				sort.Strings(candidate.SupportEvidenceIDs)
 			}
+		}
+		if id == "growth_isolated_to_one_release_label" && len(releaseCounterIDs) > 0 {
+			status, proofIDs = ProofStatusContradicted, releaseCounterIDs
 		}
 		if candidate.FaultType == ProofFaultMemoryLeak && id == "oom_or_restart_after_growth" {
 			proofIDs = memoryEventIDs
@@ -1136,6 +1155,11 @@ func attachCandidateProof(candidate *Candidate, evidence []Evidence, serviceLate
 				break
 			}
 		}
+	}
+	if len(releaseCounterIDs) > 0 {
+		proof.Reasons = append(proof.Reasons, "concurrent_growth_across_deployed_releases")
+		sort.Strings(proof.Reasons)
+		proof.Explanation += " Each label matches a distinct successful deployment, commit and image digest. Each deployment finished by the start of the observation window. This weighs against growth isolated to one release."
 	}
 	candidate.Confidence = proof.Confidence
 	candidate.ContradictEvidenceIDs = proof.ContradictEvidenceIDs

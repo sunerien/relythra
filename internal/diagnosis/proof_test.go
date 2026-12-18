@@ -286,6 +286,17 @@ func TestEvaluateProofsCanReachHighOnlyWithCompletePolicyForEachFaultType(t *tes
 			if result.Confidence != ConfidenceHigh {
 				t.Fatalf("confidence = %q, want %q; result=%+v", result.Confidence, ConfidenceHigh, result)
 			}
+			if faultType == ProofFaultMemoryLeak {
+				for i := range input.Assessments {
+					if input.Assessments[i].ObligationID == "growth_isolated_to_one_release_label" {
+						input.Assessments[i].Status = ProofStatusContradicted
+					}
+				}
+				result, err := EvaluateProofs(input)
+				if err != nil || result.Confidence != ConfidenceMedium || !contains(result.Reasons, "significant_contradiction") {
+					t.Fatalf("release counterevidence must cap confidence: %+v, %v", result, err)
+				}
+			}
 		})
 	}
 }
