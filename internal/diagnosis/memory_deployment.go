@@ -94,11 +94,11 @@ func findMemoryTimeline(candidate Candidate, items map[string]Evidence, scope *S
 	}
 }
 
-func (timeline *memoryTimeline) deploymentWitness(items map[string]Evidence, scope ServiceScope) *memoryDeploymentWitness {
-	deployment, ok := uniqueMemoryDeployment(items, scope)
-	if !ok {
+func (timeline *memoryTimeline) deploymentWitness(deployments []Evidence) *memoryDeploymentWitness {
+	if len(deployments) != 1 {
 		return nil
 	}
+	deployment := deployments[0]
 	samples := timeline.samples
 	if memoryGrowthPredatesDeployment(samples, deployment) {
 		// The curve already supports same_container_memory_growth. Cite only
@@ -184,7 +184,12 @@ func orderedMemoryDeploymentSamples(item Evidence, input []prometheusconnector.S
 	return samples, len(samples) > 0
 }
 
-func uniqueMemoryDeployment(items map[string]Evidence, scope ServiceScope) (Evidence, bool) {
+// Never select a preferred correction or silently drop a failed deployment.
+// Timing needs exactly one event. Label comparison needs one per version.
+func scopedMemoryDeployments(items []Evidence, scope *ServiceScope) []Evidence {
+	if scope == nil {
+		return nil
+	}
 	events := map[string][]Evidence{}
 	summaries := map[string]memoryDeploymentSummary{}
 	for _, item := range items {
@@ -195,7 +200,7 @@ func uniqueMemoryDeployment(items map[string]Evidence, scope ServiceScope) (Evid
 		var summary memoryDeploymentSummary
 		if json.Unmarshal(item.QueryParameters, &parameters) != nil || !domain.IsID(parameters.DeploymentEventID) ||
 			json.Unmarshal(item.ValueSummary, &summary) != nil || summary.ProjectID == "" || summary.Environment == "" {
-			return Evidence{}, false
+			return nil
 		}
 		events[parameters.DeploymentEventID] = append(events[parameters.DeploymentEventID], item)
 		summaries[item.ID] = summary
@@ -213,20 +218,17 @@ func uniqueMemoryDeployment(items map[string]Evidence, scope ServiceScope) (Evid
 			continue
 		}
 		if len(snapshots) != 1 {
-			return Evidence{}, false
+			return nil
 		}
 		item := snapshots[0]
 		summary := summaries[item.ID]
 		if item.Completeness != "COMPLETE" || item.IndependenceGroup != "deployment:"+eventID || summary.Status != "SUCCEEDED" ||
 			!summary.Finished || summary.SourceConsistency != "MATCHED" || summary.SourceConflicts == nil || len(summary.SourceConflicts) != 0 {
-			return Evidence{}, false
+			return nil
 		}
 		candidates = append(candidates, item)
 	}
-	if len(candidates) != 1 {
-		return Evidence{}, false
-	}
-	return candidates[0], true
+	return candidates
 }
 
 // Follow the current increasing run back from the end of the window. A

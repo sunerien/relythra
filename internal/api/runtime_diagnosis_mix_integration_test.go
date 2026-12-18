@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"slices"
 	"strings"
@@ -20,6 +21,15 @@ import (
 )
 
 func TestDiagnosisFromPersistedMixedRuntimePressureMemoryAndRestartEvidence(t *testing.T) {
+	runMixedRuntimeDiagnosis(t, false)
+}
+
+func TestDiagnosisFromPersistedConcurrentDeployments(t *testing.T) {
+	runMixedRuntimeDiagnosis(t, true)
+}
+
+func runMixedRuntimeDiagnosis(t *testing.T, concurrent bool) {
+	t.Helper()
 	db := openDiagnosisTestDB(t)
 	ctx := context.Background()
 	investigationID, serviceID := insertDiagnosisFixture(t, db)
@@ -53,6 +63,17 @@ func TestDiagnosisFromPersistedMixedRuntimePressureMemoryAndRestartEvidence(t *t
 		points := makeSamples(values)
 		return append([]prometheus.Sample{{Timestamp: start, Value: values[0]}}, points...)
 	}
+	targetStarts := []prometheus.Sample{
+		{Timestamp: start.Add(time.Minute), Value: float64(oldStart.Unix())},
+		{Timestamp: end, Value: float64(newStart.Unix())},
+	}
+	peerMemory := []float64{200, 200, 200, 200, 200}
+	if concurrent {
+		// The release comparison needs an unambiguous container incarnation.
+		first := float64(oldStart.Unix())
+		targetStarts = fullSamples([]float64{first, first, first, first, first})
+		peerMemory = []float64{200, 220, 240, 240, 240}
+	}
 	collector, err := runtimeconnector.NewCollector(
 		diagnosisRuntimeMetrics(func(query datasource.NormalizedQuery) prometheus.Result {
 			result := prometheus.Result{SourceReference: prometheusReference, Empty: true}
@@ -76,7 +97,7 @@ func TestDiagnosisFromPersistedMixedRuntimePressureMemoryAndRestartEvidence(t *t
 				result.Empty = false
 				result.Series = []prometheus.Series{
 					{Labels: map[string]string{"id": targetCgroup, "host_id": hostID}, Samples: fullSamples([]float64{100, 120, 140, 140, 140})},
-					{Labels: map[string]string{"id": peerCgroup, "host_id": hostID}, Samples: fullSamples([]float64{200, 200, 200, 200, 200})},
+					{Labels: map[string]string{"id": peerCgroup, "host_id": hostID}, Samples: fullSamples(peerMemory)},
 				}
 			case "prometheus.runtime.container.oom_events.v1":
 				result.Empty = false
@@ -87,10 +108,7 @@ func TestDiagnosisFromPersistedMixedRuntimePressureMemoryAndRestartEvidence(t *t
 			case "prometheus.runtime.container.start_time.v1":
 				result.Empty = false
 				result.Series = []prometheus.Series{
-					{Labels: map[string]string{"id": targetCgroup, "host_id": hostID}, Samples: []prometheus.Sample{
-						{Timestamp: start.Add(time.Minute), Value: float64(oldStart.Unix())},
-						{Timestamp: end, Value: float64(newStart.Unix())},
-					}},
+					{Labels: map[string]string{"id": targetCgroup, "host_id": hostID}, Samples: targetStarts},
 					{Labels: map[string]string{"id": peerCgroup, "host_id": hostID}, Samples: fullSamples([]float64{peerStart, peerStart, peerStart, peerStart, peerStart})},
 				}
 			}
@@ -181,6 +199,36 @@ func TestDiagnosisFromPersistedMixedRuntimePressureMemoryAndRestartEvidence(t *t
 		t.Fatalf("persist readiness: %v, inserted=%v", err, inserted)
 	}
 
+	var deploymentIDs []string
+	if concurrent {
+		registration, err := repository.GetInvestigationContext(ctx, investigationID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		commits := []string{strings.Repeat("1", 40), strings.Repeat("2", 64)}
+		for j, version := range []string{"release-42", "release-43"} {
+			finished := start.Add(-time.Duration(2-j) * time.Hour)
+			record, err := store.DeploymentEvidence(ctx, store.DeploymentEvent{
+				ID:        fmt.Sprintf("10000000-1111-4111-8111-%012d", j),
+				ReleaseID: fmt.Sprintf("20000000-1111-4111-8111-%012d", j),
+				ProjectID: registration.Project.ID, ServiceID: serviceID, Environment: "prod",
+				Version: version, CommitSHA: commits[j],
+				ImageDigest: "sha256:" + strings.Repeat(fmt.Sprint(j+1), 64), InstanceCount: 1,
+				SourceSystem: "ci", SourceReference: "https://deploy.example.test/" + version,
+				Status: "SUCCEEDED", EventVersion: 1, SourceConsistency: "MATCHED", SourceConflicts: json.RawMessage(`[]`),
+				StartedAt: finished.Add(-time.Minute), FinishedAt: &finished,
+			}, store.DeploymentEvidenceContext{InvestigationID: investigationID, CollectedAt: end}, filter)
+			if err != nil {
+				t.Fatal(err)
+			}
+			item, created, err := repository.PersistEvidence(ctx, record)
+			if err != nil || !created {
+				t.Fatalf("persist deployment: %v, created=%v", err, created)
+			}
+			deploymentIDs = append(deploymentIDs, item.ID)
+		}
+		slices.Sort(deploymentIDs)
+	}
 	response := serve(NewHandler(repository, discardLogger()), http.MethodGet,
 		"/api/v1/investigations/"+investigationID+"/diagnosis")
 	if response.Code != http.StatusOK {
@@ -230,6 +278,24 @@ func TestDiagnosisFromPersistedMixedRuntimePressureMemoryAndRestartEvidence(t *t
 	}
 	peerSnapshot := memoryCandidate.PeerComparison.Snapshots[0]
 	cross := peerSnapshot.CrossReleaseGrowth
+	if concurrent {
+		if findCandidate(diagnosis.RuleContainerMemoryGrowth, peerContainerID) == nil {
+			t.Fatal("missing peer growth candidate")
+		}
+		want := append(slices.Clone(deploymentIDs), readiness.ID)
+		slices.Sort(want)
+		if cross.AllLabelsConcurrent == nil || !*cross.AllLabelsConcurrent || !slices.Equal(cross.DeploymentEvidenceIDs, deploymentIDs) ||
+			!slices.Equal(memoryCandidate.ContradictEvidenceIDs, want) || memoryCandidate.Proof == nil ||
+			!slices.Contains(memoryCandidate.Proof.Reasons, "concurrent_growth_across_deployed_releases") {
+			t.Fatalf("lost deploy counterevidence: %+v, %+v", cross, memoryCandidate.Proof)
+		}
+		for _, private := range []string{"release-42", "release-43", "sha256:", strings.Repeat("1", 40), strings.Repeat("2", 64)} {
+			if strings.Contains(response.Body.String(), private) {
+				t.Fatalf("diagnosis leaked %q", private)
+			}
+		}
+		return
+	}
 	if cross.AllLabelsConcurrent == nil || *cross.AllLabelsConcurrent || cross.LabelCount != 2 ||
 		cross.ReadinessEvidenceID != readiness.ID || cross.Missing != "" || cross.Start != nil || cross.End != nil || len(cross.GrowingContainerIDs) != 0 {
 		t.Fatalf("expected two release labels and no shared growth: %+v", cross)
