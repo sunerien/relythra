@@ -151,6 +151,41 @@ func (timeline *memoryTimeline) rolloutWitness(target Evidence, readinessID stri
 	}
 }
 
+// The normal sample DTO decodes absent and null values as zero. Require
+// explicit numbers before using a flat curve as a control or baseline.
+// The caller separately validates the timestamps, grid and series identity.
+func explicitMemorySampleValues(item Evidence) bool {
+	type series struct {
+		Samples []struct {
+			Value *float64 `json:"value"`
+		} `json:"samples"`
+	}
+	var raw struct {
+		Series       []series `json:"series"`
+		Measurements []struct {
+			Measurement series `json:"measurement"`
+		} `json:"measurements"`
+	}
+	if json.Unmarshal(item.ValueSummary, &raw) != nil {
+		return false
+	}
+	curves := raw.Series
+	if item.SourceType == "RUNTIME" {
+		curves = make([]series, 0, len(raw.Measurements))
+		for _, obs := range raw.Measurements {
+			curves = append(curves, obs.Measurement)
+		}
+	}
+	for _, curve := range curves {
+		for _, sample := range curve.Samples {
+			if sample.Value == nil {
+				return false
+			}
+		}
+	}
+	return len(curves) > 0
+}
+
 // Runtime reports batch-wide limitations even when both metric grids are
 // intact. These gaps limit confidence but do not change query-time ordering.
 // Leave the original completeness on the evidence passed to EvaluateProofs.
@@ -185,7 +220,7 @@ func memoryTimingObservation(item Evidence, metadata queryMetadata, containerID,
 		return runtimeMeasurementObservation{}, false
 	}
 	var summary runtimeSummary
-	if json.Unmarshal(item.ValueSummary, &summary) != nil || !allowsMemoryTiming(item.Completeness, summary) {
+	if json.Unmarshal(item.ValueSummary, &summary) != nil || !allowsMemoryTiming(item.Completeness, summary) || !explicitMemorySampleValues(item) {
 		return runtimeMeasurementObservation{}, false
 	}
 	matches := []runtimeMeasurementObservation{}

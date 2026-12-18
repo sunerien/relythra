@@ -110,7 +110,7 @@ demo_service_ready{job="demo"} and demo_service_info
 
 若调查出现容器内存增长候选，在 `GET /api/v1/investigations/{id}/diagnosis` 返回的 `peer_memory_comparison.snapshots[].peer_runtime` 中查看对照实例的 `ready_at_all_samples`。规则按调查登记的项目、服务和环境核对主机、运行时、实例和发布标签。窗口和采样步长必须与内存证据完全一致。就绪快照必须唯一、完整且无警告。
 
-全部采样点就绪时返回 `true`，至少一次未就绪时返回 `false`。两种情况都可用 `readiness_evidence_id` 回查 Prometheus 样本。同一主机的同名实例出现多个发布、样本缺失或 Runtime 窗口被裁短而无法对齐时，返回 `null` 并省略引用。诊断仍保留健康对照缺口。
+全部采样点就绪时返回 `true`，至少一次未就绪时返回 `false`。两种情况都可用 `readiness_evidence_id` 回查 Prometheus 样本。同一主机的同名实例出现多个发布、样本缺失或 Runtime 窗口被裁短而无法对齐时，返回 `null` 并省略引用。仅凭就绪采样无法满足健康对照。诊断还会核对跨版本实例与同一宿主机的 CPU、可用内存和负载，详见 [诊断规则](../README.md)。当前 Runtime 采集仍有抓取时效和实例健康缺口，内存增长候选的置信等级最高为 `LOW`。
 
 同一条 `peer_runtime` 记录的 `sampled_control` 可以解释为什么某个实例被排除。例如内存平稳，但一次探测未就绪且 OOM 窗口出现正估算，`status` 为 `excluded`，`exclusions` 同时包含 `not_ready` 和 `positive_oom_window`。若还缺启动时间，`missing` 也会列出 `start_time`。用对应的证据 ID 回查各条曲线。`candidate` 仅表示通过本窗口的采样筛选。`same_release_label` 比较双方探测中与绑定一致的发布标签，不能证明实际运行的镜像相同。
 

@@ -36,6 +36,10 @@ func TestDiagnosisFromPersistedTimedRelease(t *testing.T) {
 	runMixedRuntimeDiagnosis(t, timedRelease)
 }
 
+func TestDiagnosisFromPersistedHostControl(t *testing.T) {
+	runMixedRuntimeDiagnosis(t, controlledRelease)
+}
+
 type runtimeScenario int
 
 const (
@@ -43,6 +47,7 @@ const (
 	concurrentGrowth
 	isolatedGrowth
 	timedRelease
+	controlledRelease
 )
 
 func runMixedRuntimeDiagnosis(t *testing.T, scenario runtimeScenario) {
@@ -55,8 +60,9 @@ func runMixedRuntimeDiagnosis(t *testing.T, scenario runtimeScenario) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	timed := scenario == timedRelease || scenario == controlledRelease
 	start := time.Date(2026, 11, 24, 5, 0, 0, 0, time.UTC)
-	if scenario == timedRelease {
+	if timed {
 		start = start.Add(500 * time.Millisecond)
 	}
 	end := start.Add(5 * time.Minute)
@@ -87,9 +93,9 @@ func runMixedRuntimeDiagnosis(t *testing.T, scenario runtimeScenario) {
 		{Timestamp: start.Add(time.Minute), Value: float64(oldStart.Unix())},
 		{Timestamp: end, Value: float64(newStart.Unix())},
 	}
-	isolated := scenario == isolatedGrowth || scenario == timedRelease
+	isolated := scenario == isolatedGrowth || timed
 	targetMemory := []float64{100, 120, 140, 140, 140}
-	if scenario == timedRelease {
+	if timed {
 		targetMemory = []float64{100, 100, 110, 120, 130}
 	}
 	peerMemory := []float64{200, 200, 200, 200, 200}
@@ -98,7 +104,7 @@ func runMixedRuntimeDiagnosis(t *testing.T, scenario runtimeScenario) {
 	if scenario != mixedRestart {
 		// The release comparison needs an unambiguous container incarnation.
 		first := float64(oldStart.Unix())
-		if scenario == timedRelease {
+		if timed {
 			// Startup, rollout completion and the first sample share a second.
 			first = float64(start.Add(-250*time.Millisecond).UnixMilli()) / 1000
 		}
@@ -110,19 +116,27 @@ func runMixedRuntimeDiagnosis(t *testing.T, scenario runtimeScenario) {
 			peerOOM[4] = 0
 		}
 	}
+	cpu := makeSamples([]float64{0.4, 0.7, 0.95})
+	available := fullSamples([]float64{1024, 900, 700, 700, 700})
+	load := makeSamples([]float64{1, 2, 4})
+	if scenario == controlledRelease {
+		cpu = fullSamples([]float64{0.4, 0.4, 0.3, 0.3, 0.2})
+		available = fullSamples([]float64{1024, 1024, 1050, 1050, 1100})
+		load = fullSamples([]float64{0.5, 0.5, 0.5, 0.5, 0.5})
+	}
 	collector, err := runtimeconnector.NewCollector(
 		diagnosisRuntimeMetrics(func(query datasource.NormalizedQuery) prometheus.Result {
 			result := prometheus.Result{SourceReference: prometheusReference, Empty: true}
 			switch query.TemplateID {
 			case "prometheus.runtime.host.cpu.v1":
 				result.Empty = false
-				result.Series = []prometheus.Series{{Labels: map[string]string{"host_id": hostID, "instance": "node:9100"}, Samples: makeSamples([]float64{0.4, 0.7, 0.95})}}
+				result.Series = []prometheus.Series{{Labels: map[string]string{"host_id": hostID, "instance": "node:9100"}, Samples: cpu}}
 			case "prometheus.runtime.host.memory_available.v1":
 				result.Empty = false
-				result.Series = []prometheus.Series{{Labels: map[string]string{"host_id": hostID, "instance": "node:9100"}, Samples: fullSamples([]float64{1024, 900, 700, 700, 700})}}
+				result.Series = []prometheus.Series{{Labels: map[string]string{"host_id": hostID, "instance": "node:9100"}, Samples: available}}
 			case "prometheus.runtime.host.load.v1":
 				result.Empty = false
-				result.Series = []prometheus.Series{{Labels: map[string]string{"host_id": hostID, "instance": "node:9100"}, Samples: makeSamples([]float64{1, 2, 4})}}
+				result.Series = []prometheus.Series{{Labels: map[string]string{"host_id": hostID, "instance": "node:9100"}, Samples: load}}
 			case "prometheus.runtime.container.cpu.v1":
 				result.Empty = false
 				result.Series = []prometheus.Series{
@@ -236,7 +250,7 @@ func runMixedRuntimeDiagnosis(t *testing.T, scenario runtimeScenario) {
 	}
 
 	var trafficID, targetDeploymentID string
-	if scenario == timedRelease {
+	if timed {
 		traffic, created, err := repository.PersistPrometheusEvidence(ctx, prometheus.Result{
 			TemplateID: "prometheus.service.request_rate.v1", TemplateVersion: 1,
 			Service: "checkout-api", Environment: "prod", QueryType: "range", Unit: "requests_per_second",
@@ -261,7 +275,7 @@ func runMixedRuntimeDiagnosis(t *testing.T, scenario runtimeScenario) {
 		commits := []string{strings.Repeat("1", 40), strings.Repeat("2", 64)}
 		for j, version := range []string{"release-42", "release-43"} {
 			finished := start.Add(-time.Duration(2-j) * time.Hour)
-			if scenario == timedRelease && version == "release-43" {
+			if timed && version == "release-43" {
 				finished = start.Add(-time.Millisecond)
 			}
 			record, err := store.DeploymentEvidence(ctx, store.DeploymentEvent{
@@ -300,7 +314,9 @@ func runMixedRuntimeDiagnosis(t *testing.T, scenario runtimeScenario) {
 		t.Fatal(err)
 	}
 	wantCandidates := 3
-	if isolated {
+	if scenario == controlledRelease {
+		wantCandidates = 1
+	} else if isolated {
 		wantCandidates = 2
 	}
 	if envelope.Data.Status != diagnosis.StatusCandidatesFound || len(envelope.Data.Candidates) != wantCandidates {
@@ -317,26 +333,35 @@ func runMixedRuntimeDiagnosis(t *testing.T, scenario runtimeScenario) {
 		return nil
 	}
 	hostCandidate := findCandidate(diagnosis.RuleHostResourcePressure, hostID)
-	if hostCandidate == nil || hostCandidate.EntityType != "HOST" || hostCandidate.Confidence != diagnosis.ConfidenceLow ||
-		!slices.Contains(hostCandidate.MissingRequirements, "host_pressure_causality_unproven") {
-		t.Fatalf("host pressure candidate exceeded its scope or evidence: %+v", envelope.Data.Candidates)
-	}
 	expectedHostIDs := []string{
 		evidenceIDsByTemplate["prometheus.runtime.host.cpu.v1"],
 		evidenceIDsByTemplate["prometheus.runtime.host.memory_available.v1"],
 		evidenceIDsByTemplate["prometheus.runtime.host.load.v1"],
 	}
 	slices.Sort(expectedHostIDs)
-	if !slices.Equal(hostCandidate.SupportEvidenceIDs, expectedHostIDs) {
-		t.Fatalf("host pressure Evidence IDs = %v, want %v", hostCandidate.SupportEvidenceIDs, expectedHostIDs)
-	}
+	if scenario == controlledRelease {
+		if hostCandidate != nil {
+			t.Fatal("control was also classified as pressure")
+		}
+	} else {
+		if hostCandidate == nil || hostCandidate.EntityType != "HOST" || hostCandidate.Confidence != diagnosis.ConfidenceLow ||
+			!slices.Contains(hostCandidate.MissingRequirements, "host_pressure_causality_unproven") {
+			t.Fatalf("host pressure candidate exceeded its scope or evidence: %+v", envelope.Data.Candidates)
+		}
+		if !slices.Equal(hostCandidate.SupportEvidenceIDs, expectedHostIDs) {
+			t.Fatalf("host pressure Evidence IDs = %v, want %v", hostCandidate.SupportEvidenceIDs, expectedHostIDs)
+		}
 
+	}
 	wantSupport := []string{evidenceIDsByTemplate["prometheus.runtime.container.memory.v1"]}
 	controlIDs := []string{evidenceIDsByTemplate["prometheus.runtime.container.start_time.v1"], evidenceIDsByTemplate["prometheus.runtime.container.oom_events.v1"]}
 	slices.Sort(controlIDs)
 	if isolated {
+		if scenario == controlledRelease {
+			wantSupport = append(wantSupport, expectedHostIDs...)
+		}
 		wantSupport = append(wantSupport, controlIDs...)
-		if scenario == timedRelease {
+		if timed {
 			wantSupport = append(wantSupport, trafficID)
 		}
 		wantSupport = append(wantSupport, readiness.ID)
@@ -362,10 +387,23 @@ func runMixedRuntimeDiagnosis(t *testing.T, scenario runtimeScenario) {
 			t.Fatalf("lost scoped release support: %+v, %+v", cross, memoryCandidate.Proof)
 		}
 		proof := memoryCandidate.Proof
-		if slices.Contains(proof.Reasons, "growth_after_matched_rollout") != (scenario == timedRelease) {
+		if slices.Contains(proof.Reasons, "sampled_host_and_peer_control") != (scenario == controlledRelease) {
+			t.Fatalf("unexpected control reason: %+v", proof)
+		}
+		if scenario == controlledRelease {
+			ids := append(slices.Clone(expectedHostIDs), controlIDs...)
+			ids = append(ids, readiness.ID, evidenceIDsByTemplate["prometheus.runtime.container.memory.v1"])
+			slices.Sort(ids)
+			if !slices.ContainsFunc(proof.Assessments, func(a diagnosis.ProofAssessment) bool {
+				return a.ObligationID == "healthy_peer_or_host_comparison" && a.Status == diagnosis.ProofStatusSatisfied && slices.Equal(a.EvidenceIDs, ids)
+			}) {
+				t.Fatalf("missing host control references: %+v", proof)
+			}
+		}
+		if slices.Contains(proof.Reasons, "growth_after_matched_rollout") != timed {
 			t.Fatalf("unexpected timing explanation: %+v", proof)
 		}
-		if scenario == timedRelease {
+		if timed {
 			wantTiming := []string{targetDeploymentID, readiness.ID, evidenceIDsByTemplate["prometheus.runtime.container.memory.v1"], evidenceIDsByTemplate["prometheus.runtime.container.start_time.v1"]}
 			slices.Sort(wantTiming)
 			for name, ids := range map[string][]string{"growth_started_after_deployment": wantTiming, "traffic_spike_checked": {trafficID}} {
@@ -390,7 +428,7 @@ func runMixedRuntimeDiagnosis(t *testing.T, scenario runtimeScenario) {
 		}
 	}
 	if scenario != mixedRestart {
-		for _, private := range []string{"release-42", "release-43", "sha256:", strings.Repeat("1", 40), strings.Repeat("2", 64)} {
+		for _, private := range []string{"node:9100", "release-42", "release-43", "sha256:", strings.Repeat("1", 40), strings.Repeat("2", 64)} {
 			if strings.Contains(response.Body.String(), private) {
 				t.Fatalf("diagnosis leaked %q", private)
 			}
