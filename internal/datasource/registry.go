@@ -142,6 +142,11 @@ var templateRegistry = map[string]Template{
 		Purpose:      "Read bounded container CPU usage series.",
 		ResultSchema: "metric.series.v1", AllowedParameters: prometheusParameters,
 	},
+	"prometheus.database.pool_waits.v1": {
+		ID: "prometheus.database.pool_waits.v1", Version: 1, Source: SourcePrometheus,
+		Purpose:      "Read cumulative database connection pool waits by demo service instance and release.",
+		ResultSchema: "metric.series.v1", AllowedParameters: prometheusParameters,
+	},
 	"prometheus.database.query_latency.v1": {
 		ID: "prometheus.database.query_latency.v1", Version: 1, Source: SourcePrometheus,
 		Purpose:      "Read bounded database query latency series.",

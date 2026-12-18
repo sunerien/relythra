@@ -27,7 +27,7 @@ func attachPeerReadiness(checks map[string]PeerRuntime, memory Evidence, metadat
 		slices.Contains(summary.Gaps, "runtime_entities_truncated") || slices.Contains(summary.Gaps, "runtime_duplicate_series") {
 		return matchedReleases{}
 	}
-	item, ok := alignedReadiness(memory, scope, items)
+	item, ok := alignedInstanceMetric(memory, scope, items, readinessTemplateID, "boolean")
 	if !ok {
 		return matchedReleases{}
 	}
@@ -37,8 +37,8 @@ func attachPeerReadiness(checks map[string]PeerRuntime, memory Evidence, metadat
 		return matchedReleases{}
 	}
 	var probes struct {
-		Series   []readinessSeries `json:"series"`
-		Warnings []string          `json:"warnings"`
+		Series   []instanceSeries `json:"series"`
+		Warnings []string         `json:"warnings"`
 	}
 	step := runtimeMetricStep(memory)
 	_, points, err := runtimeconnector.BoundedQueryLimits(memory.ObservedEnd.Sub(memory.ObservedStart), step)
@@ -46,7 +46,7 @@ func attachPeerReadiness(checks map[string]PeerRuntime, memory Evidence, metadat
 		len(probes.Series) > datasource.MaxQueryMaxSeries || points*len(probes.Series) > datasource.MaxQueryTotalPoints {
 		return matchedReleases{}
 	}
-	byName := make(map[string]*readinessSeries)
+	byName := make(map[string]*instanceSeries)
 	for i := range probes.Series {
 		series := &probes.Series[i]
 		labels := series.Labels
@@ -102,16 +102,7 @@ func uniqueReadinessBindings(summary runtimeSummary) map[string]datasource.Readi
 	return bindings
 }
 
-type readinessSeries struct {
-	Labels  map[string]string `json:"labels"`
-	Samples []struct {
-		Timestamp time.Time `json:"timestamp"`
-		// A missing or null value must never decode as a failed probe.
-		Value *float64 `json:"value"`
-	} `json:"samples"`
-}
-
-func (series readinessSeries) readyAtAllSamples(start time.Time, step time.Duration, points int) *bool {
+func (series instanceSeries) readyAtAllSamples(start time.Time, step time.Duration, points int) *bool {
 	if len(series.Samples) != points {
 		return nil
 	}
@@ -124,25 +115,4 @@ func (series readinessSeries) readyAtAllSamples(start time.Time, step time.Durat
 		all = all && *sample.Value == 1
 	}
 	return &all
-}
-
-func alignedReadiness(memory Evidence, scope *ServiceScope, items []Evidence) (Evidence, bool) {
-	var match Evidence
-	for _, item := range items {
-		if item.EntityID == nil || *item.EntityID != scope.ServiceID || !item.ObservedStart.Equal(memory.ObservedStart) || !item.ObservedEnd.Equal(memory.ObservedEnd) {
-			continue
-		}
-		if match.ID != "" {
-			return Evidence{}, false
-		}
-		match = item
-	}
-	var query serviceMetricParameters
-	if match.Completeness != "COMPLETE" || match.IndependenceGroup != "prometheus:"+readinessTemplateID+":v1" ||
-		json.Unmarshal(match.QueryParameters, &query) != nil || query.TemplateVersion != 1 || query.Unit != "boolean" ||
-		query.QueryType != datasource.QueryTypeRange || query.Service != scope.ServiceSlug || query.Environment != scope.Environment ||
-		runtimeMetricStep(match) != runtimeMetricStep(memory) {
-		return Evidence{}, false
-	}
-	return match, true
 }

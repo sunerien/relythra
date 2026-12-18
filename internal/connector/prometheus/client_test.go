@@ -633,3 +633,42 @@ func TestReadinessQueryRejectsInvalidSeriesAndMarksGaps(t *testing.T) {
 		})
 	}
 }
+
+func TestPoolWaitQuery(t *testing.T) {
+	q := validQuery("prometheus.database.pool_waits.v1")
+	q.Start = q.End.Add(-q.Step)
+	const valid = `{"status":"success","data":{"resultType":"matrix","result":[{"metric":{"job":"demo","project":"shop","env":"prod","service":"checkout-api","host_id":"node","host":"node","runtime_type":"docker-compose","release":"v1","container":"app","instance":"private"},"values":[[1793772270,"2"],[1793772300,"4"]]}]}}`
+	for _, tc := range []struct {
+		name, before, after string
+		ok                  bool
+	}{
+		{"complete", "", "", true},
+		{"negative", `"2"`, `"-1"`, false},
+		{"fractional", `"4"`, `"4.5"`, false},
+		{"precision", `"4"`, `"9007199254740992"`, false},
+		{"reset", `"4"`, `"1"`, false},
+		{"conflicting host", `"host":"node"`, `"host":"another"`, false},
+		{"stale grid", "1793772270", "1793772269", false},
+		{"gap", `[1793772270,"2"],`, "", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server, _ := newCountingServer(t, strings.Replace(valid, tc.before, tc.after, 1))
+			result, err := newTestConnector(t, server, nil).Query(context.Background(), Target{Endpoint: server.URL}, q)
+			if err != nil || result.Partial == tc.ok {
+				t.Fatalf("result=%+v err=%v", result, err)
+			}
+			if !tc.ok {
+				return
+			}
+			if result.Unit != "waits" || len(result.Series) != 1 || len(result.Series[0].Labels) != 7 || result.Series[0].Labels["instance"] != "" || result.Series[0].Samples[1].Value != 4 {
+				t.Fatalf("unexpected pool evidence: %+v", result)
+			}
+			const selector = `{service="checkout-api",env="prod",job="demo",runtime_type="docker-compose"}`
+			for _, term := range []string{"db_client_pool_waits_total" + selector, "demo_service_info" + selector + " == 1", "time() - timestamp(db_client_pool_waits_total" + selector, ">= 0", "< 15"} {
+				if !strings.Contains(result.Query, term) {
+					t.Fatalf("missing %s in %s", term, result.Query)
+				}
+			}
+		})
+	}
+}

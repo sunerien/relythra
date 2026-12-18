@@ -1,52 +1,26 @@
 package diagnosis
 
-import (
-	"encoding/json"
-	"time"
-
-	"github.com/Weiki886/relythra/internal/datasource"
-)
+import "time"
 
 // Use only the probe series belonging to the instance that emitted each
 // qualifying event. A healthy peer cannot clear an unknown instance.
 func slowQueryProbeAssessment(rises []slowQueryRise, matched map[time.Time]bool, grid *serviceMetricGrid, readiness []Evidence, scope ServiceScope) (string, string) {
-	item, ok := alignedReadiness(grid.item, &scope, readiness)
+	item, ok := alignedInstanceMetric(grid.item, &scope, readiness, readinessTemplateID, "boolean")
 	if !ok || len(matched) == 0 {
 		return "", ProofStatusMissing
 	}
-	var probes struct {
-		Series   []readinessSeries `json:"series"`
-		Warnings []string          `json:"warnings"`
-	}
-	points := int(item.ObservedEnd.Sub(item.ObservedStart)/grid.step) + 1
-	if json.Unmarshal(item.ValueSummary, &probes) != nil || len(probes.Warnings) != 0 || len(probes.Series) == 0 ||
-		len(probes.Series) > datasource.MaxQueryMaxSeries || points*len(probes.Series) > datasource.MaxQueryTotalPoints {
+	seriesByInstance := indexSlowQueryInstances(item, grid, scope, func(s instanceSeries, start time.Time, step time.Duration, points int) bool {
+		return s.readyAtAllSamples(start, step, points) != nil
+	})
+	if seriesByInstance == nil {
 		return "", ProofStatusMissing
 	}
-	type instance struct{ host, container string }
-	seriesByInstance := make(map[instance]readinessSeries)
-	for _, series := range probes.Series {
-		labels := series.Labels
-		binding := datasource.ReadinessBinding{Container: labels["container"], Release: labels["release"]}
-		key := instance{labels["host_id"], binding.Container}
-		if len(labels) != 7 || labels["project"] != scope.ProjectSlug || labels["service"] != scope.ServiceSlug || labels["env"] != scope.Environment ||
-			labels["runtime_type"] != "docker-compose" || !validHostID(key.host) || !binding.Valid() ||
-			series.readyAtAllSamples(item.ObservedStart, grid.step, points) == nil {
-			return "", ProofStatusMissing
-		}
-		// Two releases under one container name are ambiguous, even if one matches.
-		if _, duplicate := seriesByInstance[key]; duplicate {
-			return "", ProofStatusMissing
-		}
-		seriesByInstance[key] = series
-	}
-
 	allReady := true
 	for _, rise := range rises {
 		if !matched[rise.first.UTC()] {
 			continue
 		}
-		series, found := seriesByInstance[instance{rise.hostID, rise.container}]
+		series, found := seriesByInstance[instanceKey{rise.hostID, rise.container}]
 		if !rise.scoped || !found || series.Labels["release"] != rise.release {
 			allReady = false
 			continue

@@ -3,6 +3,7 @@ package demo
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -42,14 +43,15 @@ var bounds = [...]float64{.005, .01, .025, .05, .1, .5, 1}
 const readinessTTL = 15 * time.Second
 
 type telemetry struct {
-	mu       sync.Mutex
-	service  string
-	identity Config
-	requests map[string]uint64
-	routes   map[string]*observation
-	queries  observation
-	ready    int
-	probedAt time.Time
+	mu        sync.Mutex
+	service   string
+	identity  Config
+	requests  map[string]uint64
+	routes    map[string]*observation
+	queries   observation
+	poolStats func() sql.DBStats
+	ready     int
+	probedAt  time.Time
 }
 
 func NewHandler(cfg Config, store StockStore, client *http.Client, logger *slog.Logger) (http.Handler, error) {
@@ -81,8 +83,13 @@ func NewHandler(cfg Config, store StockStore, client *http.Client, logger *slog.
 	if cfg.Service == "inventory" {
 		observed := observedStock{store: store, metrics: metrics, stockLogger: logger, delayLogger: logger}
 		// Only the built-in store executes the embedded statements.
-		switch store.(type) {
-		case postgresStock, *postgresStock:
+		switch pg := store.(type) {
+		case postgresStock:
+			metrics.poolStats = pg.db.Stats
+		case *postgresStock:
+			metrics.poolStats = pg.db.Stats
+		}
+		if metrics.poolStats != nil {
 			observed.stockLogger = logger.With("query_sha256", stockQuery.fingerprint)
 			observed.delayLogger = logger.With("query_sha256", delayQuery.fingerprint)
 		}
@@ -274,6 +281,10 @@ func (m *telemetry) serve(w http.ResponseWriter, _ *http.Request) {
 	_, _ = fmt.Fprintln(w, "# HELP demo_service_info Explicit demo instance identity.\n# TYPE demo_service_info gauge")
 	labels := fmt.Sprintf("{project=%q,service=%q,env=%q,host=%q,container=%q,release=%q,runtime_type=\"docker-compose\"}", m.identity.Project, m.identity.Service, m.identity.Environment, m.identity.Host, m.identity.Container, m.identity.Release)
 	_, _ = fmt.Fprintf(w, "demo_service_info%s 1\n", labels)
+	if m.poolStats != nil {
+		_, _ = fmt.Fprintln(w, "# HELP db_client_pool_waits_total Times a database client waited for a connection.\n# TYPE db_client_pool_waits_total counter")
+		_, _ = fmt.Fprintf(w, "db_client_pool_waits_total%s %d\n", labels, m.poolStats().WaitCount)
+	}
 	if !m.probedAt.IsZero() && time.Since(m.probedAt) < readinessTTL {
 		_, _ = fmt.Fprintln(w, "# HELP demo_service_ready Result of the last dependency readiness check (1 ready, 0 unavailable).\n# TYPE demo_service_ready gauge")
 		_, _ = fmt.Fprintf(w, "demo_service_ready%s %d\n", labels, m.ready)

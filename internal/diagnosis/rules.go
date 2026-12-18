@@ -22,7 +22,7 @@ import (
 )
 
 const (
-	RuleSetVersion               = "v0.31.0"
+	RuleSetVersion               = "v0.32.0"
 	RuleSlowQueryLatency         = "slow-query-latency-correlation.v1"
 	RuleContainerMemoryGrowth    = "container-memory-growth-trend.v1"
 	RuleConfigurationErrorSignal = "configuration-error-log-signal.v1"
@@ -394,7 +394,7 @@ func Analyze(ctx context.Context, input AnalysisInput) (AnalysisResult, error) {
 	var slowQueryEvidence []slowQueryLog
 	var memoryEvidence, configurationErrorEvidence []matchedEvidence
 	runtimeMemoryEvidence := make([]matchedEvidence, 0)
-	var readinessEvidence []Evidence
+	var instances instanceMetrics
 	comparisonMetrics := make(map[queryMetadata][]Evidence)
 	latencySourcePresent, memorySourcePresent, memoryUsableSourcePresent, slowQuerySourcePresent, configurationErrorSourcePresent, configurationErrorUsableSourcePresent := false, false, false, false, false, false
 	hostSourcePresent := map[string]bool{}
@@ -522,9 +522,15 @@ func Analyze(ctx context.Context, input AnalysisInput) (AnalysisResult, error) {
 			return AnalysisResult{}, err
 		}
 		// Count corrections before filtering on version or completeness.
-		if item.SourceType == "PROMETHEUS" && metadata.TemplateID == readinessTemplateID {
-			readinessEvidence = append(readinessEvidence, item)
-			continue
+		if item.SourceType == "PROMETHEUS" {
+			switch metadata.TemplateID {
+			case readinessTemplateID:
+				instances.readiness = append(instances.readiness, item)
+				continue
+			case poolWaitsTemplateID:
+				instances.poolWaits = append(instances.poolWaits, item)
+				continue
+			}
 		}
 		if !recognized {
 			continue
@@ -775,7 +781,7 @@ func Analyze(ctx context.Context, input AnalysisInput) (AnalysisResult, error) {
 		}
 		hostMemory := alignedHostMetric(memory.evidence, metadata, comparisonMetrics, hostMemoryTemplateID)
 		peerRuntime, controls := peerRuntimeByContainer(memory.evidence, metadata, comparisonMetrics)
-		releases := attachPeerReadiness(peerRuntime, memory.evidence, metadata, summary, input.Scope, readinessEvidence)
+		releases := attachPeerReadiness(peerRuntime, memory.evidence, metadata, summary, input.Scope, instances.readiness)
 		crossRelease := releaseGrowthByContainer(observations, summary, releases)
 		var deployments *releaseDeployments
 		var isolatedLabel string
@@ -1019,7 +1025,7 @@ func Analyze(ctx context.Context, input AnalysisInput) (AnalysisResult, error) {
 		return result.Candidates[left].RuleID < result.Candidates[right].RuleID
 	})
 	for index := range result.Candidates {
-		if err := attachCandidateProof(&result.Candidates[index], input, serviceLatencyEvidence, serviceDeployments, readinessEvidence, comparisonMetrics); err != nil {
+		if err := attachCandidateProof(&result.Candidates[index], input, serviceLatencyEvidence, serviceDeployments, instances, comparisonMetrics); err != nil {
 			return AnalysisResult{}, err
 		}
 	}
@@ -1031,7 +1037,7 @@ func Analyze(ctx context.Context, input AnalysisInput) (AnalysisResult, error) {
 }
 
 func attachCandidateProof(candidate *Candidate, input AnalysisInput, serviceLatencyEvidence []observedLatency,
-	serviceDeployments, readinessEvidence []Evidence, comparisonMetrics map[queryMetadata][]Evidence) error {
+	serviceDeployments []Evidence, instances instanceMetrics, comparisonMetrics map[queryMetadata][]Evidence) error {
 	evidence, scope, investigationID := input.Evidence, input.Scope, input.InvestigationID
 	policy, supported := LookupProofPolicy(candidate.FaultType)
 	if !supported {
@@ -1092,7 +1098,7 @@ func attachCandidateProof(candidate *Candidate, input AnalysisInput, serviceLate
 	var sqlChecks slowQueryChecks
 	if candidate.FaultType == ProofFaultSlowSQL {
 		correlatedIDs = slowSQLCorrelatedLatencyProofEvidenceIDs(*candidate, evidenceByID, serviceLatencyEvidence)
-		sqlChecks = checkSlowQueryRises(*candidate, correlatedIDs, evidenceByID, comparisonMetrics, serviceDeployments, readinessEvidence, scope)
+		sqlChecks = checkSlowQueryRises(*candidate, correlatedIDs, evidenceByID, comparisonMetrics, serviceDeployments, instances, scope)
 	}
 	for _, id := range append(append([]string(nil), policy.MinimumObligationIDs...), policy.HighConfidenceObligationIDs...) {
 		var proofIDs []string
@@ -1126,8 +1132,11 @@ func attachCandidateProof(candidate *Candidate, input AnalysisInput, serviceLate
 			proofIDs = sqlChecks.changeIDs
 			candidate.SupportEvidenceIDs = uniqueSorted(append(candidate.SupportEvidenceIDs, proofIDs...))
 		}
-		if id == "resource_and_traffic_alternatives_checked" && len(sqlChecks.trafficIDs)+len(sqlChecks.hostIDs) > 0 {
-			status, proofIDs = ProofStatusContradicted, uniqueSorted(append(sqlChecks.trafficIDs, sqlChecks.hostIDs...))
+		if id == "resource_and_traffic_alternatives_checked" {
+			proofIDs = uniqueSorted(slices.Concat(sqlChecks.trafficIDs, sqlChecks.hostIDs, sqlChecks.poolIDs))
+			if len(proofIDs) > 0 {
+				status = ProofStatusContradicted
+			}
 		}
 		if deployment != nil && id == "growth_started_after_deployment" {
 			status, proofIDs = deployment.status, deployment.evidenceIDs
@@ -1210,6 +1219,11 @@ func attachCandidateProof(candidate *Candidate, input AnalysisInput, serviceLate
 		proof.Reasons = append(proof.Reasons, "deployed_query_change_matched")
 		sort.Strings(proof.Reasons)
 		proof.Explanation += " The slow query fingerprint matches a changed SQL file in the commit deployed before the latency rise. The logged release matches the deployment. This links the query to a change without establishing causality."
+	}
+	if len(sqlChecks.poolIDs) > 0 {
+		proof.Reasons = append(proof.Reasons, "concurrent_database_pool_waits")
+		sort.Strings(proof.Reasons)
+		proof.Explanation += " Database connection pool waits increased in both intervals of the latency rise on the instance that logged the slow query. This does not establish that the logged query waited or that the database server was saturated."
 	}
 	if len(sqlChecks.hostIDs) > 0 {
 		proof.Reasons = append(proof.Reasons, "concurrent_host_resource_pressure")

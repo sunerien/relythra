@@ -2,6 +2,7 @@ package demo
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"database/sql"
 	"encoding/json"
@@ -11,6 +12,7 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestPostgresQueryIdentity(t *testing.T) {
@@ -51,5 +53,47 @@ func TestPostgresQueryIdentity(t *testing.T) {
 		if event["msg"] != "slow query observed" || event["success"] != true || event["query_sha256"] != want {
 			t.Fatalf("missing or wrong query fingerprint: %v", event)
 		}
+	}
+}
+
+func TestInventoryPoolWaitCounter(t *testing.T) {
+	url := os.Getenv("RELYTHRA_TEST_DATABASE_URL")
+	if url == "" {
+		t.Skip("RELYTHRA_TEST_DATABASE_URL is not set")
+	}
+	db, err := sql.Open("pgx", url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	db.SetMaxOpenConns(1)
+	conn, err := db.Conn(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	h, err := NewHandler(demoConfig("inventory"), &postgresStock{db: db}, nil, slog.Default())
+	if err != nil {
+		t.Fatal(err)
+	}
+	check := func(want int) {
+		t.Helper()
+		body := request(h, "/metrics").Body.String()
+		const metric = `db_client_pool_waits_total{project="relythra-demo",service="inventory",env="demo",host="demo-host",container="test-container",release="baseline",runtime_type="docker-compose"}`
+		if !strings.Contains(body, "# TYPE db_client_pool_waits_total counter\n") || !strings.Contains(body, fmt.Sprintf("%s %d\n", metric, want)) {
+			t.Fatalf("missing pool wait count %d: %s", want, body)
+		}
+	}
+	check(0)
+	// A held connection forces a wait. Cancellation must still count once.
+	ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
+	defer cancel()
+	if _, err := db.Conn(ctx); err != context.DeadlineExceeded {
+		t.Fatalf("expected pool timeout: %v", err)
+	}
+	check(1)
+	check(1)
+	if stats := db.Stats(); stats.WaitCount != 1 || stats.InUse != 1 {
+		t.Fatalf("scrape changed pool usage: %+v", stats)
 	}
 }
