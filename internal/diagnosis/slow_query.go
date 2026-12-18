@@ -19,7 +19,7 @@ type slowQueryEvent struct {
 	at                   time.Time
 	operation            string
 	release, fingerprint string
-	hostID               string
+	hostID, container    string
 	scoped               bool
 }
 
@@ -85,7 +85,7 @@ func slowQueryIdentity(content string, stream map[string]string, scope *ServiceS
 			}
 			labels[key] = value
 			continue
-		case "host", "runtime_type", "host_id", "release", "query_sha256":
+		case "host", "runtime_type", "host_id", "release", "container", "query_sha256":
 			// Malformed optional identity must not discard a valid slow query.
 			if d.Decode(&extra) != nil {
 				return slowQueryEvent{}
@@ -122,9 +122,14 @@ func slowQueryIdentity(content string, stream map[string]string, scope *ServiceS
 	case "SELECT", "INSERT", "UPDATE", "DELETE":
 		event := slowQueryEvent{operation: operation, hostID: slowQueryHostID(stream, labels, scope),
 			scoped: scope != nil && stream["service"] == scope.ServiceSlug && stream["env"] == scope.Environment}
-		if event.scoped && operation == "SELECT" && scope.ProjectSlug != "" && stream["project"] == scope.ProjectSlug &&
-			stream["release"] == labels["release"] && validDiffSHA256(labels["query_sha256"]) {
-			event.release, event.fingerprint = labels["release"], labels["query_sha256"]
+		if event.scoped && scope.ProjectSlug != "" && stream["project"] == scope.ProjectSlug && stream["release"] == labels["release"] {
+			event.release = labels["release"]
+			if event.hostID != "" && stream["container"] == labels["container"] {
+				event.container = labels["container"]
+			}
+			if operation == "SELECT" && validDiffSHA256(labels["query_sha256"]) {
+				event.fingerprint = labels["query_sha256"]
+			}
 		}
 		return event
 	}

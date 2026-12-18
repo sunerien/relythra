@@ -21,6 +21,12 @@ import (
 )
 
 func TestPersistedSlowQueryChange(t *testing.T) {
+	t.Run("ready", func(t *testing.T) { runPersistedSlowQueryChange(t, true) })
+	t.Run("failed", func(t *testing.T) { runPersistedSlowQueryChange(t, false) })
+}
+
+func runPersistedSlowQueryChange(t *testing.T, ready bool) {
+	t.Helper()
 	db := openDiagnosisTestDB(t)
 	ctx := context.Background()
 	investigationID, serviceID := insertDiagnosisFixture(t, db)
@@ -77,10 +83,10 @@ func TestPersistedSlowQueryChange(t *testing.T) {
 	}, evidence.GitHubEvidenceContext{InvestigationID: investigationID, EntityType: "SERVICE", EntityID: serviceID, CollectedAt: end}, filter)))
 
 	fingerprint := fmt.Sprintf("%x", sha256.Sum256([]byte(path+"\n"+statement+"\n")))
-	line := fmt.Sprintf(`{"msg":"slow query observed","operation":"SELECT","duration_ms":200,"success":true,"release":"v1","query_sha256":"%s"}`, fingerprint)
+	line := fmt.Sprintf(`{"msg":"slow query observed","operation":"SELECT","duration_ms":200,"success":true,"release":"v1","host":"private-node","container":"private-app","runtime_type":"docker-compose","query_sha256":"%s"}`, fingerprint)
 	logs := loki.Result{TemplateID: "loki.service.slow_queries.v1", TemplateVersion: 1, Query: "private query", Direction: "backward", Limit: 20, FirstPage: true, Start: start, End: end,
 		SourceReference: "https://loki.example.test/loki/api/v1/query_range", Entries: []loki.Entry{{Timestamp: start.Add(time.Minute), Labels: map[string]string{
-			"project": "diagnosis", "service": "checkout-api", "env": "prod", "release": "v1"}, Line: *text("loki", line)}}}
+			"project": "diagnosis", "service": "checkout-api", "env": "prod", "release": "v1", "host": "private-node", "container": "private-app", "runtime_type": "docker-compose"}, Line: *text("loki", line)}}}
 	ids = append(ids, persist(evidence.FromLokiResult(ctx, logs, evidence.LokiEvidenceContext{InvestigationID: investigationID, EntityType: "SERVICE", EntityID: serviceID, CollectedAt: end}, filter)))
 	for template, labels := range map[string]map[string]string{
 		"prometheus.database.query_latency.v1": {"operation": "SELECT"},
@@ -99,7 +105,7 @@ func TestPersistedSlowQueryChange(t *testing.T) {
 		if response.Code != http.StatusOK || json.Unmarshal(response.Body.Bytes(), &body) != nil || len(body.Data.Candidates) != 1 {
 			t.Fatalf("diagnosis: %d %s", response.Code, response.Body.String())
 		}
-		for _, private := range []string{fingerprint, path, "demo_stock", event.CommitSHA, "diff --git", "private "} {
+		for _, private := range []string{fingerprint, path, "demo_stock", event.CommitSHA, "diff --git", "private ", "private-node", "private-app"} {
 			if strings.Contains(response.Body.String(), private) {
 				t.Fatalf("diagnosis leaked %q", private)
 			}
@@ -111,6 +117,43 @@ func TestPersistedSlowQueryChange(t *testing.T) {
 	if c.Proof == nil || c.Confidence != diagnosis.ConfidenceMedium || !slices.Equal(c.SupportEvidenceIDs, ids) || !slices.Equal(c.Proof.IndependentSourceGroups, []string{"deployment", "loki", "prometheus"}) ||
 		!slices.Contains(c.Proof.Reasons, "deployed_query_change_matched") || c.TriggerChange != "" {
 		t.Fatalf("deployment proof=%+v", c.Proof)
+	}
+	probe := prometheus.Result{
+		TemplateID: "prometheus.service.readiness.v1", TemplateVersion: 1, Service: "checkout-api", Environment: "prod",
+		QueryType: "range", Query: "private probes", Unit: "boolean", Start: start, End: end, Step: time.Minute,
+		SourceReference: "https://prometheus.example.test/graph", Series: []prometheus.Series{{
+			Labels:  map[string]string{"project": "diagnosis", "service": "checkout-api", "env": "prod", "release": "v1", "host_id": "private-node", "container": "private-app", "runtime_type": "docker-compose"},
+			Samples: []prometheus.Sample{{Timestamp: start, Value: 1}, {Timestamp: start.Add(time.Minute), Value: 1}, {Timestamp: end, Value: 1}},
+		}},
+	}
+	saveProbe := func() string {
+		t.Helper()
+		return persist(evidence.FromPrometheusResult(ctx, probe, evidence.PrometheusEvidenceContext{InvestigationID: investigationID, EntityType: "SERVICE", EntityID: serviceID, CollectedAt: end}, filter))
+	}
+	if !ready {
+		probe.Series[0].Samples[1].Value = 0
+	}
+	probeID := saveProbe()
+	checked := read()
+	wantSupport := slices.Clone(ids)
+	var wantCounter []string
+	if ready {
+		wantSupport = append(wantSupport, probeID)
+		slices.Sort(wantSupport)
+	} else {
+		wantCounter = []string{probeID}
+	}
+	if checked.Proof == nil || checked.Proof.PolicyVersion != diagnosis.ProofPolicyVersion || checked.Confidence != diagnosis.ConfidenceMedium ||
+		!slices.Equal(checked.SupportEvidenceIDs, wantSupport) || !slices.Equal(checked.ContradictEvidenceIDs, wantCounter) ||
+		checked.Proof.IndependentSourceGroupCount != 3 || !slices.Contains(checked.Proof.Reasons, "deployed_query_change_matched") ||
+		slices.Contains(checked.Proof.Reasons, "significant_contradiction") == ready {
+		t.Fatalf("probe references: %+v", checked.Proof)
+	}
+	// A second snapshot cannot be used to choose a more favorable verdict.
+	probe.Series[0].Samples[1].Value = 1 - probe.Series[0].Samples[1].Value
+	saveProbe()
+	if ambiguous := read(); !slices.Equal(ambiguous.SupportEvidenceIDs, ids) || len(ambiguous.ContradictEvidenceIDs) != 0 {
+		t.Fatalf("ambiguous probes: %+v", ambiguous.Proof)
 	}
 	event.EventVersion++
 	event.SourceConsistency = "UNVERIFIED"

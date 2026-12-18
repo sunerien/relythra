@@ -22,7 +22,7 @@ import (
 )
 
 const (
-	RuleSetVersion               = "v0.30.0"
+	RuleSetVersion               = "v0.31.0"
 	RuleSlowQueryLatency         = "slow-query-latency-correlation.v1"
 	RuleContainerMemoryGrowth    = "container-memory-growth-trend.v1"
 	RuleConfigurationErrorSignal = "configuration-error-log-signal.v1"
@@ -1019,7 +1019,7 @@ func Analyze(ctx context.Context, input AnalysisInput) (AnalysisResult, error) {
 		return result.Candidates[left].RuleID < result.Candidates[right].RuleID
 	})
 	for index := range result.Candidates {
-		if err := attachCandidateProof(&result.Candidates[index], input.Evidence, serviceLatencyEvidence, serviceDeployments, comparisonMetrics, input.InvestigationID, input.Scope); err != nil {
+		if err := attachCandidateProof(&result.Candidates[index], input, serviceLatencyEvidence, serviceDeployments, readinessEvidence, comparisonMetrics); err != nil {
 			return AnalysisResult{}, err
 		}
 	}
@@ -1030,7 +1030,9 @@ func Analyze(ctx context.Context, input AnalysisInput) (AnalysisResult, error) {
 	return result, nil
 }
 
-func attachCandidateProof(candidate *Candidate, evidence []Evidence, serviceLatencyEvidence []observedLatency, serviceDeployments []Evidence, comparisonMetrics map[queryMetadata][]Evidence, investigationID string, scope *ServiceScope) error {
+func attachCandidateProof(candidate *Candidate, input AnalysisInput, serviceLatencyEvidence []observedLatency,
+	serviceDeployments, readinessEvidence []Evidence, comparisonMetrics map[queryMetadata][]Evidence) error {
+	evidence, scope, investigationID := input.Evidence, input.Scope, input.InvestigationID
 	policy, supported := LookupProofPolicy(candidate.FaultType)
 	if !supported {
 		return nil
@@ -1090,7 +1092,7 @@ func attachCandidateProof(candidate *Candidate, evidence []Evidence, serviceLate
 	var sqlChecks slowQueryChecks
 	if candidate.FaultType == ProofFaultSlowSQL {
 		correlatedIDs = slowSQLCorrelatedLatencyProofEvidenceIDs(*candidate, evidenceByID, serviceLatencyEvidence)
-		sqlChecks = checkSlowQueryRises(*candidate, correlatedIDs, evidenceByID, comparisonMetrics, serviceDeployments, scope)
+		sqlChecks = checkSlowQueryRises(*candidate, correlatedIDs, evidenceByID, comparisonMetrics, serviceDeployments, readinessEvidence, scope)
 	}
 	for _, id := range append(append([]string(nil), policy.MinimumObligationIDs...), policy.HighConfidenceObligationIDs...) {
 		var proofIDs []string
@@ -1113,6 +1115,12 @@ func attachCandidateProof(candidate *Candidate, evidence []Evidence, serviceLate
 			proofIDs = correlatedIDs
 			candidate.SupportEvidenceIDs = appendUnique(candidate.SupportEvidenceIDs, proofIDs...)
 			sort.Strings(candidate.SupportEvidenceIDs)
+		}
+		if id == "dependency_probes_ready" && sqlChecks.probeID != "" {
+			status, proofIDs = sqlChecks.probeStatus, []string{sqlChecks.probeID}
+			if status == ProofStatusSatisfied {
+				candidate.SupportEvidenceIDs = uniqueSorted(append(candidate.SupportEvidenceIDs, sqlChecks.probeID))
+			}
 		}
 		if id == "relevant_deployment_change" && len(sqlChecks.changeIDs) > 0 {
 			proofIDs = sqlChecks.changeIDs
@@ -1187,6 +1195,16 @@ func attachCandidateProof(candidate *Candidate, evidence []Evidence, serviceLate
 			sort.Strings(proof.Reasons)
 			proof.Explanation += " The sampled dependency probes passed and the general error log contained only the same repeated configuration error. Transient or unmonitored failures remain possible. This does not establish causality."
 		}
+	}
+	switch sqlChecks.probeStatus {
+	case ProofStatusSatisfied:
+		proof.Reasons = append(proof.Reasons, "slow_query_dependency_probes_ready")
+		sort.Strings(proof.Reasons)
+		proof.Explanation += " Dependency probes on the instances that logged slow queries passed at all three samples of each matched latency rise. Failures between samples remain possible."
+	case ProofStatusContradicted:
+		proof.Reasons = append(proof.Reasons, "slow_query_dependency_probe_failed")
+		sort.Strings(proof.Reasons)
+		proof.Explanation += " A dependency probe failed at the slow query time or probes failed on both sides of it on the same instance. This does not identify the failing dependency or establish causality."
 	}
 	if len(sqlChecks.changeIDs) > 0 {
 		proof.Reasons = append(proof.Reasons, "deployed_query_change_matched")

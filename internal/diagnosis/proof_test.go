@@ -85,12 +85,14 @@ func TestEvaluateProofsConfidenceLevels(t *testing.T) {
 				proofSatisfied("resource_and_traffic_alternatives_checked", "10000000-0000-4000-8000-000000000004"),
 				proofSatisfied("database_query_latency_increased", "10000000-0000-4000-8000-000000000001"),
 				proofSatisfied("service_and_query_latency_rise_correlated", "10000000-0000-4000-8000-000000000001"),
+				proofSatisfied("dependency_probes_ready", "10000000-0000-4000-8000-000000000005"),
 			},
 			evidence: []ProofEvidence{
 				proofEvidence("10000000-0000-4000-8000-000000000001", "prometheus:latency", "COMPLETE"),
 				proofEvidence("10000000-0000-4000-8000-000000000002", "loki:slow-query", "COMPLETE"),
 				proofEvidence("10000000-0000-4000-8000-000000000003", "github:diff", "COMPLETE"),
 				proofEvidence("10000000-0000-4000-8000-000000000004", "prometheus:resource-check", "COMPLETE"),
+				proofEvidence("10000000-0000-4000-8000-000000000005", "prometheus:readiness", "COMPLETE"),
 			},
 			temporal: true, scope: true, want: ConfidenceHigh,
 		},
@@ -285,6 +287,24 @@ func TestEvaluateProofsCanReachHighOnlyWithCompletePolicyForEachFaultType(t *tes
 			}
 			if result.Confidence != ConfidenceHigh {
 				t.Fatalf("confidence = %q, want %q; result=%+v", result.Confidence, ConfidenceHigh, result)
+			}
+			if faultType == ProofFaultSlowSQL {
+				for i := range input.Assessments {
+					a := &input.Assessments[i]
+					if a.ObligationID != "dependency_probes_ready" {
+						continue
+					}
+					a.Status = ProofStatusContradicted
+					result, err = EvaluateProofs(input)
+					if err != nil || result.Confidence != ConfidenceMedium || !contains(result.Reasons, "significant_contradiction") {
+						t.Fatalf("failed probe must block high: %+v, %v", result, err)
+					}
+					a.Status, a.EvidenceIDs = ProofStatusMissing, nil
+					result, err = EvaluateProofs(input)
+					if err != nil || result.Confidence != ConfidenceMedium || !contains(result.Reasons, "high_confidence_obligations_missing") {
+						t.Fatalf("missing probe must block high: %+v, %v", result, err)
+					}
+				}
 			}
 			if faultType == ProofFaultMemoryLeak {
 				for i := range input.Assessments {
