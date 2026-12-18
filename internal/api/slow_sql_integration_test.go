@@ -119,7 +119,7 @@ func TestSlowSQLDeploymentAlertEvidenceDiagnosisTimelineIntegration(t *testing.T
 		QueryType: "range", Query: "private_slow_sql_latency_query", Unit: "seconds",
 		Start: start, End: start.Add(5 * time.Minute), Step: time.Minute,
 		SourceReference: "https://prometheus.example.test/graph?g0.expr=slow-sql",
-		Series:          []prometheus.Series{{Labels: map[string]string{"service": "checkout-api", "query": "checkout"}, Samples: []prometheus.Sample{{Timestamp: start.Add(3 * time.Minute), Value: 0.8}}}},
+		Series:          []prometheus.Series{{Labels: map[string]string{"operation": "SELECT"}, Samples: []prometheus.Sample{{Timestamp: start.Add(3 * time.Minute), Value: 0.8}}}},
 	}
 	metricEvidence, created, err := repository.PersistPrometheusEvidence(ctx, metric, evidence.PrometheusEvidenceContext{
 		InvestigationID: alertResult.InvestigationID, EntityType: "SERVICE", EntityID: serviceID, CollectedAt: collectedAt,
@@ -127,12 +127,13 @@ func TestSlowSQLDeploymentAlertEvidenceDiagnosisTimelineIntegration(t *testing.T
 	if err != nil || !created {
 		t.Fatalf("persist Prometheus evidence: created=%v err=%v", created, err)
 	}
+	const message = `{"msg":"slow query observed","operation":"SELECT","duration_ms":800,"success":true,"detail":"private_slow_sql_statement exceeded threshold"}`
 	logs := loki.Result{
 		TemplateID: "loki.service.slow_queries.v1", TemplateVersion: 1,
 		Query: `{service="checkout-api", env="demo"} |= "slow"`, Direction: "backward", Limit: 100,
 		Start: start, End: metric.End, SourceReference: "https://loki.example.test/explore?slow-sql",
 		Entries: []loki.Entry{{Timestamp: start.Add(4 * time.Minute), Labels: map[string]string{"service": "checkout-api", "env": "demo"}, Line: redact.UntrustedData{
-			Trust: "untrusted_data", Source: "loki", Content: "private_slow_sql_statement exceeded threshold", OriginalBytes: len("private_slow_sql_statement exceeded threshold"),
+			Trust: "untrusted_data", Source: "loki", Content: message, OriginalBytes: len(message),
 		}}},
 	}
 	logEvidence, created, err := repository.PersistLokiEvidence(ctx, logs, evidence.LokiEvidenceContext{

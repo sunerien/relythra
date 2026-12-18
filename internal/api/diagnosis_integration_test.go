@@ -28,8 +28,18 @@ import (
 )
 
 func TestDiagnosisFromPersistedConnectorEvidence(t *testing.T) {
-	for _, stale := range []bool{false, true} {
-		t.Run(fmt.Sprintf("stale=%v", stale), func(t *testing.T) {
+	const observed = `{"msg":"slow query observed","operation":"SELECT","duration_ms":250,"success":true,"detail":"private_slow_query_log"}`
+	for _, tc := range []struct {
+		name, content string
+		stale         bool
+		gap           string
+	}{
+		{"observed", observed, false, ""},
+		{"expired", observed, true, "database_latency_sample_in_window"},
+		{"ordinary request", `{"msg":"request completed","duration_ms":500,"detail":"private_slow_query_log"}`, false, "slow_query_log_in_window"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			stale := tc.stale
 			db := openDiagnosisTestDB(t)
 			ctx := context.Background()
 			investigationID, serviceID := insertDiagnosisFixture(t, db)
@@ -44,7 +54,7 @@ func TestDiagnosisFromPersistedConnectorEvidence(t *testing.T) {
 				QueryType: "range", Query: "private_latency_query", Unit: "seconds",
 				Start: start, End: start.Add(5 * time.Minute), Step: time.Minute,
 				Stale: stale, SourceReference: "https://prometheus.example.test/graph",
-				Series: []prometheus.Series{{Samples: []prometheus.Sample{{Timestamp: start.Add(time.Minute), Value: 0.25}}}},
+				Series: []prometheus.Series{{Labels: map[string]string{"operation": "SELECT"}, Samples: []prometheus.Sample{{Timestamp: start.Add(time.Minute), Value: 0.25}}}},
 			}
 			metricContext := evidence.PrometheusEvidenceContext{
 				InvestigationID: investigationID, EntityType: "SERVICE", EntityID: serviceID,
@@ -62,7 +72,7 @@ func TestDiagnosisFromPersistedConnectorEvidence(t *testing.T) {
 				Query: `{service="checkout-api"} |= "slow"`, Direction: "backward", Limit: 100,
 				Start: start, End: metric.End, SourceReference: "https://loki.example.test/loki/api/v1/query_range",
 				Entries: []loki.Entry{{Timestamp: start.Add(2 * time.Minute), Line: redact.UntrustedData{
-					Trust: "untrusted_data", Source: "loki", Content: "private_slow_query_log",
+					Trust: "untrusted_data", Source: "loki", Content: tc.content, OriginalBytes: len(tc.content),
 				}}},
 			}
 			logEvidence, created, err := repository.PersistLokiEvidence(ctx, logs, evidence.LokiEvidenceContext{
@@ -97,10 +107,10 @@ func TestDiagnosisFromPersistedConnectorEvidence(t *testing.T) {
 			if result.InvestigationID != investigationID || result.EvidenceTotal != 2 || result.EvidenceLimit != 100 || result.EvidenceTruncated {
 				t.Fatalf("snapshot metadata = %+v", result)
 			}
-			if stale {
+			if tc.gap != "" {
 				if result.Status != diagnosis.StatusInconclusive || len(result.Candidates) != 0 ||
-					!slices.Contains(result.MissingRequirements, "database_latency_sample_in_window") {
-					t.Fatalf("expired persisted evidence result = %+v", result)
+					!slices.Contains(result.MissingRequirements, tc.gap) {
+					t.Fatalf("insufficient persisted evidence result = %+v", result)
 				}
 				return
 			}

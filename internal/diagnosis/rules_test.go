@@ -80,7 +80,7 @@ func TestAnalyzeSlowQueryRequiresCorrelatedServiceAndDatabaseLatency(t *testing.
 	}
 	serviceLatency := ruleServiceLatencyEvidence(t, serviceLatencyEvidenceID, ruleTestServiceID, "COMPLETE", start, start.Add(5*time.Minute), makeSamples(serviceSamples))
 	databaseLatency := ruleLatencyEvidence(t, latencyEvidenceID, ruleTestInvestigationID, ruleTestServiceID, "COMPLETE", start, start.Add(5*time.Minute), start)
-	databaseLatency.ValueSummary = mustPrometheusSummary(t, makeSamples(databaseSamples))
+	databaseLatency.ValueSummary = mustPrometheusSummary(t, makeSamples(databaseSamples), "operation", "SELECT")
 	slowQuery := ruleSlowQueryEvidence(t, slowQueryEvidenceID, ruleTestInvestigationID, ruleTestServiceID, "COMPLETE", start, start.Add(5*time.Minute), start.Add(2*time.Minute))
 
 	result, err := Analyze(context.Background(), AnalysisInput{InvestigationID: ruleTestInvestigationID, Evidence: []Evidence{databaseLatency, slowQuery, serviceLatency}})
@@ -148,7 +148,7 @@ func TestAnalyzeSlowQueryThreeWayCorrelationRejectsUnmatchedEvidence(t *testing.
 				logs = []time.Time{start.Add(1 * time.Minute), start.Add(4 * time.Minute)}
 			}
 			database := ruleLatencyEvidence(t, latencyEvidenceID, ruleTestInvestigationID, ruleTestServiceID, "COMPLETE", start, start.Add(6*time.Minute), start)
-			database.ValueSummary = mustPrometheusSummary(t, databaseSamples)
+			database.ValueSummary = mustPrometheusSummary(t, databaseSamples, "operation", "SELECT")
 			logEvidence := ruleSlowQueryEvidence(t, slowQueryEvidenceID, ruleTestInvestigationID, ruleTestServiceID, "COMPLETE", start, start.Add(6*time.Minute), logs[0])
 			if len(logs) > 1 {
 				logEvidence.ValueSummary = mustLogSummary(t, logs)
@@ -195,7 +195,7 @@ func TestAnalyzeSlowQueryProofOnlySatisfiesLatencyIncreaseForRisingSamples(t *te
 			}
 			var err error
 			latency.ValueSummary, err = json.Marshal(prometheusSummary{Series: []prometheusconnector.Series{{
-				Labels: map[string]string{"service": "checkout-api"}, Samples: samples,
+				Labels: map[string]string{"operation": "SELECT"}, Samples: samples,
 			}}})
 			if err != nil {
 				t.Fatal(err)
@@ -318,7 +318,7 @@ func TestAnalyzeSlowQueryCompletePairIsNotDowngradedByAdditionalPartialEvidence(
 	partialLatency := ruleLatencyEvidence(t, partialID, ruleTestInvestigationID, ruleTestServiceID, "PARTIAL", start, start.Add(5*time.Minute), start.Add(2*time.Minute))
 	for _, latency := range []*Evidence{&completeLatency, &partialLatency} {
 		valueSummary, err := json.Marshal(prometheusSummary{Series: []prometheusconnector.Series{{
-			Labels: map[string]string{"service": "checkout-api"}, Samples: latencySamples,
+			Labels: map[string]string{"operation": "SELECT"}, Samples: latencySamples,
 		}}})
 		if err != nil {
 			t.Fatal(err)
@@ -1299,7 +1299,7 @@ func ruleLatencyEvidence(t *testing.T, id, investigationID, serviceID, completen
 		t.Fatal(err)
 	}
 	valueSummary, err := json.Marshal(map[string]any{"series": []prometheusconnector.Series{{
-		Labels:  map[string]string{"service": "checkout-api"},
+		Labels:  map[string]string{"operation": "SELECT"},
 		Samples: []prometheusconnector.Sample{{Timestamp: sampleAt, Value: 0.25}},
 	}}})
 	if err != nil {
@@ -1321,7 +1321,7 @@ func ruleSlowQueryEvidence(t *testing.T, id, investigationID, serviceID, complet
 	}
 	valueSummary, err := json.Marshal(map[string]any{"entries": []lokiconnector.Entry{{
 		Timestamp: entryAt,
-		Line:      redact.UntrustedData{Trust: "untrusted_data", Source: "loki", Content: "slow query observed", OriginalBytes: len("slow query observed")},
+		Line:      slowQueryLine(slowQueryMessage),
 	}}})
 	if err != nil {
 		t.Fatal(err)
@@ -1592,9 +1592,9 @@ func TestAnalyzeContainerRestartRequiresMappedMetricAndLifecycleEvidence(t *test
 	}
 }
 
-func mustPrometheusSummary(t *testing.T, samples []prometheusconnector.Sample) json.RawMessage {
+func mustPrometheusSummary(t *testing.T, samples []prometheusconnector.Sample, label, value string) json.RawMessage {
 	t.Helper()
-	raw, err := json.Marshal(prometheusSummary{Series: []prometheusconnector.Series{{Samples: samples}}})
+	raw, err := json.Marshal(prometheusSummary{Series: []prometheusconnector.Series{{Labels: map[string]string{label: value}, Samples: samples}}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1605,7 +1605,7 @@ func mustLogSummary(t *testing.T, times []time.Time) json.RawMessage {
 	t.Helper()
 	entries := make([]lokiconnector.Entry, len(times))
 	for index, at := range times {
-		entries[index] = lokiconnector.Entry{Timestamp: at}
+		entries[index] = lokiconnector.Entry{Timestamp: at, Line: slowQueryLine(slowQueryMessage)}
 	}
 	raw, err := json.Marshal(lokiSummary{Entries: entries})
 	if err != nil {
@@ -1619,7 +1619,7 @@ func ruleServiceLatencyEvidence(t *testing.T, id, serviceID, completeness string
 	item := ruleLatencyEvidence(t, id, ruleTestInvestigationID, serviceID, completeness, start, end, start)
 	item.QueryParameters = []byte("{\"template_id\":\"prometheus.service.latency.v1\",\"template_version\":1}")
 	item.IndependenceGroup = "prometheus:prometheus.service.latency.v1:v1"
-	item.ValueSummary = mustPrometheusSummary(t, samples)
+	item.ValueSummary = mustPrometheusSummary(t, samples, "route", "/stock")
 	return item
 }
 
@@ -1647,7 +1647,7 @@ func TestAnalyzeSlowQueryThreeWayEvidenceAvailabilityAndCompleteness(t *testing.
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			database := ruleLatencyEvidence(t, latencyEvidenceID, ruleTestInvestigationID, ruleTestServiceID, "COMPLETE", start, start.Add(5*time.Minute), start)
-			database.ValueSummary = mustPrometheusSummary(t, samples)
+			database.ValueSummary = mustPrometheusSummary(t, samples, "operation", "SELECT")
 			log := ruleSlowQueryEvidence(t, slowQueryEvidenceID, ruleTestInvestigationID, ruleTestServiceID, "COMPLETE", start, start.Add(5*time.Minute), start.Add(time.Minute))
 			service := ruleServiceLatencyEvidence(t, serviceLatencyEvidenceID, ruleTestServiceID, "COMPLETE", start, start.Add(5*time.Minute), samples)
 			if test.mutate != nil {
@@ -1683,7 +1683,7 @@ func TestAnalyzeSlowQueryThreeWayEvidenceAvailabilityAndCompleteness(t *testing.
 	}
 	for _, partialIndex := range []int{0, 1} {
 		database := ruleLatencyEvidence(t, latencyEvidenceID, ruleTestInvestigationID, ruleTestServiceID, "COMPLETE", start, start.Add(5*time.Minute), start)
-		database.ValueSummary = mustPrometheusSummary(t, samples)
+		database.ValueSummary = mustPrometheusSummary(t, samples, "operation", "SELECT")
 		log := ruleSlowQueryEvidence(t, slowQueryEvidenceID, ruleTestInvestigationID, ruleTestServiceID, "COMPLETE", start, start.Add(5*time.Minute), start.Add(time.Minute))
 		service := ruleServiceLatencyEvidence(t, serviceLatencyEvidenceID, ruleTestServiceID, "COMPLETE", start, start.Add(5*time.Minute), samples)
 		evidence := []Evidence{database, log, service}

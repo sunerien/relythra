@@ -316,6 +316,40 @@ func rawCgroupBudgetObservation(t *testing.T) (runtimeconnector.Result, RuntimeE
 	return result, metadata
 }
 
+// Run the fixed demo through the collector so the capacity check includes
+// real opaque entity and incarnation IDs, not arbitrary raw ID lengths.
+type demoCapacityMetrics struct {
+	count     int
+	reference string
+}
+
+func (fixture demoCapacityMetrics) Query(_ context.Context, _ prometheus.Target, query datasource.NormalizedQuery) (prometheus.Result, error) {
+	result := prometheus.Result{TemplateID: query.TemplateID, SourceReference: fixture.reference}
+	var samples []prometheus.Sample
+	switch query.TemplateID {
+	case "prometheus.runtime.container.memory.v1":
+		samples = []prometheus.Sample{
+			{Timestamp: query.Start.Add(time.Nanosecond), Value: math.MaxFloat64 / 2},
+			{Timestamp: query.Start.Add(query.Step), Value: 64 * 1024 * 1024},
+			{Timestamp: query.End.Add(-time.Minute - time.Nanosecond), Value: math.MaxFloat64},
+		}
+	case "prometheus.runtime.container.start_time.v1":
+		samples = []prometheus.Sample{{Timestamp: query.Start, Value: float64(query.Start.Add(-time.Hour).Unix())}}
+	case "prometheus.runtime.container.cpu.v1":
+		samples = []prometheus.Sample{{Timestamp: query.End.Add(-time.Nanosecond), Value: 0.1}}
+	default:
+		result.Empty = true
+		return result, nil
+	}
+	for i := 0; i < fixture.count; i++ {
+		result.Series = append(result.Series, prometheus.Series{
+			Labels:  map[string]string{"id": fmt.Sprintf("/system.slice/docker-%064x.scope", i+1), "host_id": "demo-host", "mapping_status": "raw_cgroup_only"},
+			Samples: samples,
+		})
+	}
+	return result, nil
+}
+
 // The smoke uses this same limit before injection. Exercise the real serializer
 // with conservative demo metadata so every candidate remains available for the
 // persisted growth assertion, regardless of canonical entity order.
@@ -331,32 +365,38 @@ func TestDemoMemoryCapacityRetainsEveryRawCgroup(t *testing.T) {
 	if err := json.Unmarshal(data, &capacity); err != nil {
 		t.Fatal(err)
 	}
-	result, metadata := rawCgroupBudgetObservation(t)
-	if capacity.MaxRawCgroups < 1 || capacity.MaxRawCgroups > len(result.Containers) {
+	base, metadata := runtimeObservation()
+	step := 2 * time.Minute
+	maxSeries, maxPoints, err := runtimeconnector.BoundedQueryLimits(base.End.Sub(base.Start), step)
+	if err != nil || capacity.MaxRawCgroups < 1 || capacity.MaxRawCgroups > maxSeries {
 		t.Fatal("demo capacity must fit the Worker query limit")
 	}
-	result.Containers = result.Containers[:capacity.MaxRawCgroups]
-	result.HostID = "demo-host"
-	result.End = result.End.Add(999999999 * time.Nanosecond)
-	result.Gaps = []string{"container_service_mapping_unavailable", "healthy_peer_evidence_unavailable", "exporter_scrape_freshness_unavailable", "container_lifecycle_events_unverified", "runtime_evidence_payload_truncated"}
-	result.Partial = true
-	reference := result.Containers[0].Memory.SourceReference + "&padding="
+	reference := runtimeSourceReferenceFixture(t, "prometheus.runtime.container.memory.v1") + "&padding="
 	if len(reference) > capacity.MaxSourceReferenceBytes {
 		t.Fatal("generated demo source reference exceeds the capacity envelope")
 	}
 	reference += strings.Repeat("x", capacity.MaxSourceReferenceBytes-len(reference))
-	for index := range result.Containers {
-		container := &result.Containers[index]
-		container.HostID = result.HostID
-		container.Memory.SourceReference = reference
-		container.Memory.Partial = true
-		container.LastObservedAt = &result.End
-		container.Memory.Samples = []prometheus.Sample{
-			{Timestamp: result.Start.Add(time.Nanosecond), Value: math.MaxFloat64},
-			{Timestamp: result.End, Value: math.SmallestNonzeroFloat64},
+	collector, err := runtimeconnector.NewCollector(demoCapacityMetrics{count: capacity.MaxRawCgroups, reference: reference}, mappedPeerLogsFixture{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	result, err := collector.Query(context.Background(), runtimeconnector.Target{}, runtimeconnector.Request{
+		Runtime: datasource.RuntimeDockerCompose, Service: "inventory", Environment: "demo", HostID: "demo-host",
+		Start: base.Start, End: base.End, Step: step, MaxSeries: maxSeries, MaxPoints: maxPoints,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(result.Containers) != capacity.MaxRawCgroups {
+		t.Fatalf("collector returned %d containers", len(result.Containers))
+	}
+	expected := make(map[string]string, len(result.Containers))
+	for _, container := range result.Containers {
+		expected[container.ID] = container.InstanceID
+		if container.InstanceID == "" || container.MappingStatus != "raw_cgroup_only" || len(container.Memory.Samples) != 3 {
+			t.Fatal("capacity fixture lacks raw cgroup samples or incarnation")
 		}
 	}
-	result.Hosts = nil
 	filter, _ := redact.NewFilter()
 	records, err := FromRuntimeResult(context.Background(), result, metadata, filter)
 	if err != nil {
@@ -370,8 +410,24 @@ func TestDemoMemoryCapacityRetainsEveryRawCgroup(t *testing.T) {
 		if err := json.Unmarshal(record.ValueSummary, &summary); err != nil {
 			t.Fatal(err)
 		}
+		t.Logf("demo memory: %d candidates, %d retained, %d/%d bytes", capacity.MaxRawCgroups, len(summary.Measurements), len(record.ValueSummary), maxJSONBytes)
 		if summary.OmittedRawCgroups != 0 || len(summary.Measurements) != capacity.MaxRawCgroups {
 			t.Fatalf("demo capacity omitted %d of %d candidate cgroups", summary.OmittedRawCgroups, capacity.MaxRawCgroups)
+		}
+		if record.RawReference != reference || !summary.SourceReferenceAvailable {
+			t.Fatal("demo memory Evidence lost the full source reference")
+		}
+		for _, obs := range summary.Measurements {
+			if instance, ok := expected[obs.EntityID]; !ok || instance != obs.InstanceID {
+				t.Fatal("demo memory changed or duplicated a cgroup identity")
+			}
+			delete(expected, obs.EntityID)
+			samples := obs.Measurement.Samples
+			if obs.Measurement.SourceReference != reference || len(samples) < 2 ||
+				!samples[0].Timestamp.Equal(base.Start.Add(time.Nanosecond)) || samples[0].Value != math.MaxFloat64/2 ||
+				!samples[len(samples)-1].Timestamp.Equal(base.End.Add(-time.Minute-time.Nanosecond)) || samples[len(samples)-1].Value != math.MaxFloat64 {
+				t.Fatal("demo memory lost its source reference or endpoint samples")
+			}
 		}
 		if err := Validate(record); err != nil || len(record.ValueSummary) > maxJSONBytes {
 			t.Fatalf("invalid demo memory capacity: bytes=%d error=%v", len(record.ValueSummary), err)
