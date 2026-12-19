@@ -17,6 +17,10 @@ func TestSlowQueryPoolWaits(t *testing.T) {
 	testSlowQueryWaits(t, "prometheus.database.pool_waits.v1", "concurrent_database_pool_waits")
 }
 
+func TestSlowQueryIOWaits(t *testing.T) {
+	testSlowQueryWaits(t, "prometheus.database.io_waits.v1", "concurrent_database_io_waits")
+}
+
 func TestSlowQueryLockWaits(t *testing.T) {
 	testSlowQueryWaits(t, "prometheus.database.lock_waits.v1", "concurrent_database_lock_waits")
 }
@@ -132,7 +136,12 @@ func testSlowQueryWaits(t *testing.T, template, reason string) {
 				slices.Sort(ids)
 			}
 			if tc.name == "ready yet waiting" && (!slices.Contains(c.SupportEvidenceIDs, secondMemoryEvidenceID) || !slices.Contains(c.Proof.Reasons, "slow_query_dependency_probes_ready")) {
-				t.Fatalf("readiness must remain independent of pool contention: %+v", c.Proof)
+				t.Fatalf("readiness must remain independent of wait observations: %+v", c.Proof)
+			}
+			for _, other := range []string{"concurrent_database_pool_waits", "concurrent_database_lock_waits", "concurrent_database_io_waits"} {
+				if other != reason && slices.Contains(c.Proof.Reasons, other) {
+					t.Fatalf("unexpected wait reason %q for %s", other, template)
+				}
 			}
 			if a.Status != status || !slices.Equal(a.EvidenceIDs, ids) || !slices.Equal(c.ContradictEvidenceIDs, ids) || !slices.Equal(c.Proof.ContradictEvidenceIDs, ids) ||
 				slices.Contains(c.SupportEvidenceIDs, item.ID) || c.Proof.IndependentSourceGroupCount != 2 || c.Confidence == ConfidenceHigh ||

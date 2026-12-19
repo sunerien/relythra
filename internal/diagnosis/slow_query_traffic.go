@@ -8,8 +8,8 @@ import (
 )
 
 type slowQueryChecks struct {
-	trafficIDs, hostIDs, poolIDs, lockIDs, changeIDs []string
-	probeID, probeStatus                             string
+	trafficIDs, hostIDs, poolIDs, lockIDs, ioIDs, changeIDs []string
+	probeID, probeStatus                                    string
 }
 
 // All checks must use the same aligned latency grids and qualifying events.
@@ -64,6 +64,7 @@ func checkSlowQueryRises(candidate Candidate, correlated []string, items map[str
 	checks.probeID, checks.probeStatus = slowQueryProbeAssessment(pair.rises, matched, db, instances.readiness, *scope)
 	checks.poolIDs = slowQueryWaitIDs(pair.rises, matched, db, instances.poolWaits, poolWaitsTemplateID, *scope)
 	checks.lockIDs = slowQueryWaitIDs(pair.rises, matched, db, instances.lockWaits, lockWaitsTemplateID, *scope)
+	checks.ioIDs = slowQueryWaitIDs(pair.rises, matched, db, instances.ioWaits, ioWaitsTemplateID, *scope)
 	checks.changeIDs = slowQueryChangeIDs(pair.rises, matched, items, deployments, *scope)
 	return checks
 }

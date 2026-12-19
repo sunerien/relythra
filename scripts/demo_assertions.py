@@ -8,6 +8,7 @@ import urllib.parse
 
 PROMETHEUS_LATENCY_TEMPLATE = "prometheus.service.latency.v1"
 PROMETHEUS_READINESS_TEMPLATE = "prometheus.service.readiness.v1"
+IO_WAITS_TEMPLATE = "prometheus.database.io_waits.v1"
 LOCK_WAITS_TEMPLATE = "prometheus.database.lock_waits.v1"
 POOL_WAITS_TEMPLATE = "prometheus.database.pool_waits.v1"
 DATABASE_LATENCY_TEMPLATE = "prometheus.database.query_latency.v1"
@@ -324,7 +325,7 @@ def prometheus_mapping_payload(project_id, service_id):
         "source_type": "PROMETHEUS",
         "public_settings": {"endpoint": "http://observability-gateway:9090"},
         "template_ids": [PROMETHEUS_LATENCY_TEMPLATE, DATABASE_LATENCY_TEMPLATE, PROMETHEUS_READINESS_TEMPLATE,
-                         POOL_WAITS_TEMPLATE, LOCK_WAITS_TEMPLATE],
+                         POOL_WAITS_TEMPLATE, LOCK_WAITS_TEMPLATE, IO_WAITS_TEMPLATE],
         "secret_ref": "file:/run/relythra-secrets/observability_token",
     }
 
@@ -376,6 +377,10 @@ def assert_pool_wait_evidence_timeline(timeline, investigation_id):
     return _instance_metric(timeline, investigation_id, POOL_WAITS_TEMPLATE, _wait_count)
 
 
+def assert_io_wait_evidence_timeline(timeline, investigation_id):
+    return _instance_metric(timeline, investigation_id, IO_WAITS_TEMPLATE, _wait_count)
+
+
 def assert_lock_wait_evidence_timeline(timeline, investigation_id):
     return _instance_metric(timeline, investigation_id, LOCK_WAITS_TEMPLATE, _wait_count)
 
@@ -395,7 +400,7 @@ def _instance_metric(timeline, investigation_id, template, valid):
             if not labels.get("container") or any(labels.get(k) != v for k, v in expected.items()):
                 continue
             samples = series.get("samples")
-            if template in (POOL_WAITS_TEMPLATE, LOCK_WAITS_TEMPLATE) and (
+            if template in (POOL_WAITS_TEMPLATE, LOCK_WAITS_TEMPLATE, IO_WAITS_TEMPLATE) and (
                 params.get("unit") != "waits" or labels.get("runtime_type") != "docker-compose"
             ):
                 continue

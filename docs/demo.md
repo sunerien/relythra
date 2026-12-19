@@ -82,6 +82,14 @@ inventory 从连接池获得连接后开始计时。库存读取或演示延迟�
 
 更新 inventory、API 和 Worker 后，在 inventory 的 Prometheus 映射 `template_ids` 中显式加入 `prometheus.database.lock_waits.v1`。映射仅控制 Worker 采集，inventory 自身随新版启动观测。隔离演练会授权该模板并在 Runtime 场景检查时间线和详情。回滚时先移除模板，再恢复服务版本。既有账号权限、业务表和数据卷无需变更。
 
+### 查看 PostgreSQL I/O 等待
+
+inventory 复用上面的会话检查。`wait_event_type` 为 `IO` 时，`db_client_io_waits_observed_total` 增加一次。一次采样最多计入一类等待。`Lock` 单独计数，`LWLock`、`Client`、`Timeout` 和空值均不计入这两类。检查的时机、次数、超时和只读账号保持不变。
+
+更新 inventory、API 和 Worker 后，在 inventory 的 Prometheus 映射 `template_ids` 中显式加入 `prometheus.database.io_waits.v1`。旧映射不会自动授权。回滚前先移除该模板。隔离演练会在 Runtime 场景核对新指标的时间线和证据详情。
+
+在调查时间线筛选 `PROMETHEUS`，打开该模板的证据详情。`unit` 为 `waits`，每条序列记录一个实例进程的累计观测次数。比如样本 `0 → 1 → 3` 表示两个间隔都有新增观测。采样会漏掉短暂等待。计数持平不能排除 I/O 压力，空的等待类型也不能证明 CPU 饱和。
+
 ### 查看依赖就绪状态
 
 Compose 每 5 秒请求一次 `/health/ready`。inventory 检查数据库和库存数据，orders 检查 inventory 的就绪接口。两个服务都把最近完成的探测结果写入 `demo_service_ready`（成功为 1，失败为 0），并用 `demo_service_readiness_timestamp_seconds` 记录探测完成时的 Unix 秒数。两个指标沿用 `demo_service_info` 的全部实例和发布标签。抓取 `/metrics` 不发起探测，业务请求和存活检查也不刷新时间。

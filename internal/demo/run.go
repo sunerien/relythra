@@ -46,7 +46,7 @@ var (
 
 type postgresStock struct {
 	db    *sql.DB
-	locks *lockObserver
+	waits *waitObserver
 }
 
 func (s postgresStock) Stock(ctx context.Context) (int, error) {
@@ -66,19 +66,19 @@ func openPostgresStock(url string) (postgresStock, error) {
 	}
 	// The observer has its own untraced connection. It cannot queue behind
 	// the blocked inventory calls or increment their pool wait counter.
-	observer := &lockObserver{db: stdlib.OpenDB(*config)}
+	observer := &waitObserver{db: stdlib.OpenDB(*config)}
 	observer.db.SetMaxOpenConns(1)
 	observer.db.SetConnMaxIdleTime(30 * time.Second)
 	config.Tracer = observer
 	db := stdlib.OpenDB(*config)
 	db.SetMaxOpenConns(4)
 	db.SetMaxIdleConns(2)
-	return postgresStock{db: db, locks: observer}, nil
+	return postgresStock{db: db, waits: observer}, nil
 }
 
 func (s postgresStock) close() {
 	s.db.Close()
-	s.locks.db.Close()
+	s.waits.db.Close()
 }
 
 // Run is shared process wiring; service identity is fixed by each binary.

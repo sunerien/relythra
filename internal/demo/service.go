@@ -50,7 +50,7 @@ type telemetry struct {
 	routes    map[string]*observation
 	queries   observation
 	poolStats func() sql.DBStats
-	locks     *lockObserver
+	waits     *waitObserver
 	ready     int
 	probedAt  time.Time
 }
@@ -86,9 +86,9 @@ func NewHandler(cfg Config, store StockStore, client *http.Client, logger *slog.
 		// Only the built-in store executes the embedded statements.
 		switch pg := store.(type) {
 		case postgresStock:
-			metrics.poolStats, metrics.locks = pg.db.Stats, pg.locks
+			metrics.poolStats, metrics.waits = pg.db.Stats, pg.waits
 		case *postgresStock:
-			metrics.poolStats, metrics.locks = pg.db.Stats, pg.locks
+			metrics.poolStats, metrics.waits = pg.db.Stats, pg.waits
 		}
 		if metrics.poolStats != nil {
 			observed.stockLogger = logger.With("query_sha256", stockQuery.fingerprint)
@@ -286,9 +286,11 @@ func (m *telemetry) serve(w http.ResponseWriter, _ *http.Request) {
 		_, _ = fmt.Fprintln(w, "# HELP db_client_pool_waits_total Times a database client waited for a connection.\n# TYPE db_client_pool_waits_total counter")
 		_, _ = fmt.Fprintf(w, "db_client_pool_waits_total%s %d\n", labels, m.poolStats().WaitCount)
 	}
-	if m.locks != nil {
+	if m.waits != nil {
 		_, _ = fmt.Fprintln(w, "# HELP db_client_lock_waits_observed_total Database calls observed waiting for a PostgreSQL lock.\n# TYPE db_client_lock_waits_observed_total counter")
-		_, _ = fmt.Fprintf(w, "db_client_lock_waits_observed_total%s %d\n", labels, m.locks.observed.Load())
+		_, _ = fmt.Fprintf(w, "db_client_lock_waits_observed_total%s %d\n", labels, m.waits.locks.Load())
+		_, _ = fmt.Fprintln(w, "# HELP db_client_io_waits_observed_total Database calls observed waiting for PostgreSQL I/O.\n# TYPE db_client_io_waits_observed_total counter")
+		_, _ = fmt.Fprintf(w, "db_client_io_waits_observed_total%s %d\n", labels, m.waits.ioWaits.Load())
 	}
 	if !m.probedAt.IsZero() && time.Since(m.probedAt) < readinessTTL {
 		_, _ = fmt.Fprintln(w, "# HELP demo_service_ready Result of the last dependency readiness check (1 ready, 0 unavailable).\n# TYPE demo_service_ready gauge")

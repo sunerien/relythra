@@ -8,7 +8,7 @@ import (
 )
 
 type instanceMetrics struct {
-	readiness, poolWaits, lockWaits []Evidence
+	readiness, poolWaits, lockWaits, ioWaits []Evidence
 }
 
 type instanceSeries struct {

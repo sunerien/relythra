@@ -9,6 +9,7 @@ import (
 const (
 	poolWaitsTemplateID = "prometheus.database.pool_waits.v1"
 	lockWaitsTemplateID = "prometheus.database.lock_waits.v1"
+	ioWaitsTemplateID   = "prometheus.database.io_waits.v1"
 )
 
 func validWaitSeries(series instanceSeries, start time.Time, step time.Duration, points int) bool {

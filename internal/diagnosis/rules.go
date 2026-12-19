@@ -22,7 +22,7 @@ import (
 )
 
 const (
-	RuleSetVersion               = "v0.33.0"
+	RuleSetVersion               = "v0.34.0"
 	RuleSlowQueryLatency         = "slow-query-latency-correlation.v1"
 	RuleContainerMemoryGrowth    = "container-memory-growth-trend.v1"
 	RuleConfigurationErrorSignal = "configuration-error-log-signal.v1"
@@ -526,6 +526,9 @@ func Analyze(ctx context.Context, input AnalysisInput) (AnalysisResult, error) {
 			switch metadata.TemplateID {
 			case readinessTemplateID:
 				instances.readiness = append(instances.readiness, item)
+				continue
+			case ioWaitsTemplateID:
+				instances.ioWaits = append(instances.ioWaits, item)
 				continue
 			case lockWaitsTemplateID:
 				instances.lockWaits = append(instances.lockWaits, item)
@@ -1136,7 +1139,7 @@ func attachCandidateProof(candidate *Candidate, input AnalysisInput, serviceLate
 			candidate.SupportEvidenceIDs = uniqueSorted(append(candidate.SupportEvidenceIDs, proofIDs...))
 		}
 		if id == "resource_and_traffic_alternatives_checked" {
-			proofIDs = uniqueSorted(slices.Concat(sqlChecks.trafficIDs, sqlChecks.hostIDs, sqlChecks.poolIDs, sqlChecks.lockIDs))
+			proofIDs = uniqueSorted(slices.Concat(sqlChecks.trafficIDs, sqlChecks.hostIDs, sqlChecks.poolIDs, sqlChecks.lockIDs, sqlChecks.ioIDs))
 			if len(proofIDs) > 0 {
 				status = ProofStatusContradicted
 			}
@@ -1222,6 +1225,11 @@ func attachCandidateProof(candidate *Candidate, input AnalysisInput, serviceLate
 		proof.Reasons = append(proof.Reasons, "deployed_query_change_matched")
 		sort.Strings(proof.Reasons)
 		proof.Explanation += " The slow query fingerprint matches a changed SQL file in the commit deployed before the latency rise. The logged release matches the deployment. This links the query to a change without establishing causality."
+	}
+	if len(sqlChecks.ioIDs) > 0 {
+		proof.Reasons = append(proof.Reasons, "concurrent_database_io_waits")
+		sort.Strings(proof.Reasons)
+		proof.Explanation += " PostgreSQL I/O waits were observed in both intervals of the latency rise on connections used by the instance that logged the slow query. These samples do not identify the waiting query or establish storage saturation."
 	}
 	if len(sqlChecks.lockIDs) > 0 {
 		proof.Reasons = append(proof.Reasons, "concurrent_database_lock_waits")

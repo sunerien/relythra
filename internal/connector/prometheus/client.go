@@ -297,7 +297,7 @@ func (connector *Connector) Query(ctx context.Context, target Target, query data
 			addWarning(&result.Warnings, "one or more series had no valid samples")
 			continue
 		}
-		if query.TemplateID == readinessTemplateID || query.TemplateID == poolWaitsTemplateID || query.TemplateID == lockWaitsTemplateID {
+		if query.TemplateID == readinessTemplateID || waitMetricName(query.TemplateID) != "" {
 			labels, ok := instanceLabels(series.Labels, query)
 			if !ok || len(series.Samples) != len(rawSeries.Values) || !validInstanceSamples(series.Samples, query) {
 				result.Partial = true
@@ -449,7 +449,21 @@ const (
 	readinessTemplateID = "prometheus.service.readiness.v1"
 	poolWaitsTemplateID = "prometheus.database.pool_waits.v1"
 	lockWaitsTemplateID = "prometheus.database.lock_waits.v1"
+	ioWaitsTemplateID   = "prometheus.database.io_waits.v1"
 )
+
+func waitMetricName(template string) string {
+	switch template {
+	case poolWaitsTemplateID:
+		return "db_client_pool_waits_total"
+	case lockWaitsTemplateID:
+		return "db_client_lock_waits_observed_total"
+	case ioWaitsTemplateID:
+		return "db_client_io_waits_observed_total"
+	default:
+		return ""
+	}
+}
 
 // Keep the explicit application identity, never the scrape address or arbitrary
 // exporter labels. A target label can shadow a conflicting exported label.
@@ -484,7 +498,7 @@ func ValidWaitCount(value float64) bool {
 
 func validInstanceSamples(samples []Sample, query datasource.NormalizedQuery) bool {
 	for i, sample := range samples {
-		if query.TemplateID == poolWaitsTemplateID || query.TemplateID == lockWaitsTemplateID {
+		if waitMetricName(query.TemplateID) != "" {
 			// A reset makes the process history ambiguous for this snapshot.
 			if !ValidWaitCount(sample.Value) || (i > 0 && sample.Value < samples[i-1].Value) {
 				return false
@@ -510,6 +524,14 @@ func buildExpression(query datasource.NormalizedQuery) (string, string, error) {
 	}
 	service, environment := strconv.Quote(query.Service), strconv.Quote(query.Environment)
 	selector := "service=" + service + ",env=" + environment
+	if metric := waitMetricName(query.TemplateID); metric != "" {
+		// Limit lookback to three demo scrape intervals without aggregating peers.
+		scope := "{" + selector + `,job="demo",runtime_type="docker-compose"}`
+		waits := metric + scope
+		age := "(time() - timestamp(" + waits + "))"
+		return waits + " and (demo_service_info" + scope + " == 1)" +
+			" and (" + age + " >= 0) and (" + age + " < 15)", "waits", nil
+	}
 	switch query.TemplateID {
 	case "prometheus.service.latency.v1":
 		return "histogram_quantile(0.95, sum by (le, route) (rate(demo_http_request_duration_seconds_bucket{" + selector + "}[5m])))", "seconds", nil
@@ -519,16 +541,6 @@ func buildExpression(query datasource.NormalizedQuery) (string, string, error) {
 		return failures + " / clamp_min(" + all + ", 1e-12)", "ratio", nil
 	case "prometheus.service.request_rate.v1":
 		return "sum by (route) (rate(demo_http_requests_total{" + selector + "}[5m]))", "requests_per_second", nil
-	case poolWaitsTemplateID, lockWaitsTemplateID:
-		// Limit lookback to three demo scrape intervals without aggregating peers.
-		scope := "{" + selector + `,job="demo",runtime_type="docker-compose"}`
-		waits := "db_client_pool_waits_total" + scope
-		if query.TemplateID == lockWaitsTemplateID {
-			waits = "db_client_lock_waits_observed_total" + scope
-		}
-		age := "(time() - timestamp(" + waits + "))"
-		return waits + " and (demo_service_info" + scope + " == 1)" +
-			" and (" + age + " >= 0) and (" + age + " < 15)", "waits", nil
 	case readinessTemplateID:
 		// Full label-set matching keeps different releases and replicas separate.
 		scope := "{" + selector + `,job="demo",runtime_type="docker-compose"}`

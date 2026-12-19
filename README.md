@@ -43,7 +43,7 @@ Web 首页提供基础只读调查工作台。输入已有 Investigation UUID，
 
 时间线支持 `source_type=GRAFANA`。后端提供 `PersistGrafanaAlertEvidence`，将数据库中与调查所属事件关联的规范告警保存为不可变、脱敏的证据快照；持续触发的告警以触发时间为点事件，恢复后追加结束时间已知的区间快照，同一告警的状态快照共享独立性分组。未映射、缺来源引用或恢复时间未知时标记为 `PARTIAL`。接收告警会保存 Grafana Alert/Incident Evidence 与部署候选快照；Worker 自动调用已映射的 Prometheus、Loki 固定模板；配置完整 Runtime 映射及同作用域底层模板授权后，也自动持久化 8 类 Runtime Evidence。GitHub 映射授权完整模板包并关联部署候选后，Worker 只读采集 Commit、PR、Diff 与依赖文件并写入 GitHub Evidence；无候选和失败情况以结构化 Evidence 缺口呈现。演示 Compose 已配置 Grafana 原生 HMAC Webhook，并在隔离 smoke 中验证真实告警送达；它不代表完整故障诊断链已接通。部署该能力前先执行迁移 `000009`；存在 `GRAFANA` 历史证据时，该迁移拒绝降级以保留数据，回滚应用可以保留扩展后的数据库约束。
 
-`GET /api/v1/investigations/{id}/diagnosis` 对已入库 Evidence 即时执行 v0 固定规则，当前规则集版本为 `v0.33.0`，返回规则集版本、候选实体类型与 ID、支持/反证 Evidence ID、缺口，以及 `evidence_total`、`evidence_limit=100`、`evidence_truncated`。接口不接受查询参数，不触发外部采集或写入假设/报告；一次读取同一数据库快照中的完整时间线，超过 100 条时返回 `INCONCLUSIVE`、空候选与 `complete_evidence_snapshot` 缺口，避免用截断子集下结论。当前规则包括同服务、重叠时间窗内的数据库耗时样本与慢查询模板日志关联，服务级容器内存模板中单个容器同一 Prometheus 序列至少三个严格递增样本形成的增长信号，以及显式 Runtime 映射容器的实例级内存增长与已映射 peer 趋势对照；peer 对照只说明观测窗内是否出现递增趋势，不代表 peer 健康，缺少完整的同一时间窗采样或无法核实双向映射时标记不可比较。该 Runtime 候选按证明义务确定置信等级，并保留内存泄漏因果未证实、peer 健康状态未建立的缺口。固定配置错误 Loki 模板在服务时间窗内命中日志形成的配置错误信号，同一宿主机重叠时间窗内 CPU 与 Load 严格递增且可用内存严格递减的资源压力信号，以及明确映射容器的原始启动时间样本显示 incarnation 更新（报告启动时刻晚于前一评估且不晚于当前评估）、同容器 Loki 生命周期日志在两份 Evidence 时间窗交集内且与报告启动时刻相差不超过五分钟时产生的低置信重启信号；该规则不依赖采集器无法唯一判定时留空的 `StartTime`/`InstanceID`。宿主机与容器规则以已持久化的 `RUNTIME` Evidence 为基础，按证明项核对已有的部署、就绪和流量证据，不发起查询。重启候选标记为 `CONTAINER`、置信等级固定 `LOW`，并保留生命周期日志未经核验、独立重启佐证缺失和重启原因未明的缺口；不表示 Docker 已确认重启，也不说明影响、OOM 或发布因果。数据库候选只说明慢查询日志与同类操作的延迟指标相互印证，不能证明具体 SQL 或发布导致故障；内存候选不证明内存泄漏、OOM、重启或根因；配置错误候选不证明日志信号导致告警或服务故障；宿主机候选不证明机器故障、资源耗尽、OOM、应用受影响或发布因果。内存和配置错误候选由版本化证明引擎给出定性等级，宿主机和容器重启候选固定为 `LOW`；数据库 `COMPLETE` 配对为 `MEDIUM`，只有 `PARTIAL` 配对时为 `LOW`。`MISSING`、`EXPIRED` 不作为支持证据。没有足够证据时为 `INCONCLUSIVE`；不存在的调查返回 `404`，损坏的规则输入返回通用 `500`。该端点沿用现有只读 API 的本地/受信网络边界。
+`GET /api/v1/investigations/{id}/diagnosis` 对已入库 Evidence 即时执行 v0 固定规则，当前规则集版本为 `v0.34.0`，返回规则集版本、候选实体类型与 ID、支持/反证 Evidence ID、缺口，以及 `evidence_total`、`evidence_limit=100`、`evidence_truncated`。接口不接受查询参数，不触发外部采集或写入假设/报告；一次读取同一数据库快照中的完整时间线，超过 100 条时返回 `INCONCLUSIVE`、空候选与 `complete_evidence_snapshot` 缺口，避免用截断子集下结论。当前规则包括同服务、重叠时间窗内的数据库耗时样本与慢查询模板日志关联，服务级容器内存模板中单个容器同一 Prometheus 序列至少三个严格递增样本形成的增长信号，以及显式 Runtime 映射容器的实例级内存增长与已映射 peer 趋势对照；peer 对照只说明观测窗内是否出现递增趋势，不代表 peer 健康，缺少完整的同一时间窗采样或无法核实双向映射时标记不可比较。该 Runtime 候选按证明义务确定置信等级，并保留内存泄漏因果未证实、peer 健康状态未建立的缺口。固定配置错误 Loki 模板在服务时间窗内命中日志形成的配置错误信号，同一宿主机重叠时间窗内 CPU 与 Load 严格递增且可用内存严格递减的资源压力信号，以及明确映射容器的原始启动时间样本显示 incarnation 更新（报告启动时刻晚于前一评估且不晚于当前评估）、同容器 Loki 生命周期日志在两份 Evidence 时间窗交集内且与报告启动时刻相差不超过五分钟时产生的低置信重启信号；该规则不依赖采集器无法唯一判定时留空的 `StartTime`/`InstanceID`。宿主机与容器规则以已持久化的 `RUNTIME` Evidence 为基础，按证明项核对已有的部署、就绪和流量证据，不发起查询。重启候选标记为 `CONTAINER`、置信等级固定 `LOW`，并保留生命周期日志未经核验、独立重启佐证缺失和重启原因未明的缺口；不表示 Docker 已确认重启，也不说明影响、OOM 或发布因果。数据库候选只说明慢查询日志与同类操作的延迟指标相互印证，不能证明具体 SQL 或发布导致故障；内存候选不证明内存泄漏、OOM、重启或根因；配置错误候选不证明日志信号导致告警或服务故障；宿主机候选不证明机器故障、资源耗尽、OOM、应用受影响或发布因果。内存和配置错误候选由版本化证明引擎给出定性等级，宿主机和容器重启候选固定为 `LOW`；数据库 `COMPLETE` 配对为 `MEDIUM`，只有 `PARTIAL` 配对时为 `LOW`。`MISSING`、`EXPIRED` 不作为支持证据。没有足够证据时为 `INCONCLUSIVE`；不存在的调查返回 `404`，损坏的规则输入返回通用 `500`。该端点沿用现有只读 API 的本地/受信网络边界。
 
 从规则集 `v0.27.0` 起，慢 SQL 候选要求两种观测在同一服务的重叠窗口内同时达到演示环境的 150 毫秒阈值。
 
@@ -86,7 +86,11 @@ Web 首页提供基础只读调查工作台。输入已有 Investigation UUID，
 
 从规则集 `v0.33.0` 起，慢 SQL 还会检查[PostgreSQL 锁等待](docs/demo.md#查看-postgresql-锁等待)。`prometheus.database.lock_waits.v1` 统计 inventory 在执行查询期间从 PostgreSQL 观察到的锁等待。沿用连接池等待的实例和采样对齐要求。若同步上升的两个采样间隔都有新增观测，则将 `resource_and_traffic_alternatives_checked` 标为 `contradicted`，并返回 `concurrent_database_lock_waits`。锁等待和获取连接时的排队分别引用，可同时成立，均不增加支持来源数。
 
-计数只反映实例上被采样到的等待，无法证明某条慢查询被锁阻塞。漏采、计数持平或只在一个间隔增长时，不据此认定数据库健康。服务器 CPU 和 I/O 压力仍需独立证据，慢 SQL 置信度上限仍为 `MEDIUM`。
+计数只反映实例上被采样到的等待，无法证明某条慢查询被锁阻塞。漏采、计数持平或只在一个间隔增长时，不据此认定数据库健康。
+
+从规则集 `v0.34.0` 起，慢 SQL 也会检查 [PostgreSQL I/O 等待](docs/demo.md#查看-postgresql-io-等待)。如果慢查询日志对应的实例在接口和数据库 P95 同步上升的两个连续采样间隔内都新增了 I/O 等待观测，`resource_and_traffic_alternatives_checked` 标为 `contradicted`，原因码为 `concurrent_database_io_waits`。连接池、锁和 I/O 等待分别作为反证引用，不增加独立支持来源数。三者的快照分别校验，例如 I/O 快照冲突时仅撤回 I/O 引用。
+
+I/O 等待次数无法定位具体 SQL，也无法证明磁盘饱和。服务器 CPU 和存储压力仍需独立证据，慢 SQL 置信度上限仍为 `MEDIUM`。
 
 从规则集 `v0.26.0` 起，配置错误候选可通过 `dependency_network_alternatives_checked` 检查。只有同时满足以下条件，候选才可达到 `HIGH`。
 
