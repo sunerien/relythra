@@ -22,6 +22,8 @@ from demo_assertions import (
     assert_demo_alert_rules,
     assert_loki_evidence_timeline,
     assert_io_wait_evidence_timeline,
+    assert_cpu_pressure_evidence_timeline,
+    assert_io_pressure_evidence_timeline,
     assert_lock_wait_evidence_timeline,
     assert_pool_wait_evidence_timeline,
     assert_prometheus_evidence_timeline,
@@ -658,6 +660,7 @@ class DemoPrometheusEvidenceTests(unittest.TestCase):
             "prometheus.service.latency.v1", "prometheus.database.query_latency.v1",
             "prometheus.service.readiness.v1", "prometheus.database.pool_waits.v1", "prometheus.database.lock_waits.v1",
             "prometheus.database.io_waits.v1",
+            "prometheus.database.cpu_pressure.v1", "prometheus.database.io_pressure.v1",
         ])
         self.assertEqual(mapping["secret_ref"], "file:/run/relythra-secrets/observability_token")
 
@@ -669,6 +672,27 @@ class DemoPrometheusEvidenceTests(unittest.TestCase):
 
     def test_lock_waits_require_scoped_counter_samples(self):
         self.check_wait_samples("prometheus.database.lock_waits.v1", assert_lock_wait_evidence_timeline)
+
+    def test_pressure_samples_require_a_scoped_percentage(self):
+        for resource, check in (("cpu", assert_cpu_pressure_evidence_timeline), ("io", assert_io_pressure_evidence_timeline)):
+            timeline = prometheus_timeline()
+            item = timeline["items"][0]
+            item["query_parameters"].update(template_id=f"prometheus.database.{resource}_pressure.v1",
+                                            service="inventory", environment="demo", unit="percent")
+            series = item["value_summary"]["series"][0]
+            series["labels"] = {"project": "relythra-demo", "service": "inventory", "env": "demo",
+                                "runtime_type": "docker-compose", "container": "abc", "host_id": "demo-host", "release": "baseline"}
+            sample = series["samples"][0]
+            for value in (0, 100, 10.25):
+                sample["value"] = value
+                self.assertIs(check(timeline, "demo-investigation"), item)
+            for obj, key, value in ((sample, "value", True), (sample, "value", -1), (sample, "value", 101),
+                                    (series["labels"], "host_id", "other"), (item["query_parameters"], "unit", "waits")):
+                original = obj[key]
+                obj[key] = value
+                with self.assertRaises(AssertionError):
+                    check(timeline, "demo-investigation")
+                obj[key] = original
 
     def check_wait_samples(self, template, check):
         timeline = prometheus_timeline()

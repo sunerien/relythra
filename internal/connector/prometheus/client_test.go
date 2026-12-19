@@ -685,3 +685,35 @@ func testWaitQuery(t *testing.T, template, metric string) {
 		})
 	}
 }
+
+func TestDatabasePressureQuery(t *testing.T) {
+	const valid = `{"status":"success","data":{"resultType":"matrix","result":[{"metric":{"job":"demo","project":"shop","env":"prod","service":"checkout-api","host_id":"node","host":"node","runtime_type":"docker-compose","release":"v1","container":"app","instance":"private"},"values":[[1793772270,"100"],[1793772300,"10.5"]]}]}}`
+	for _, resource := range []string{"cpu", "io"} {
+		q := validQuery("prometheus.database." + resource + "_pressure.v1")
+		q.Start = q.End.Add(-q.Step)
+		for _, tc := range []struct {
+			before, after string
+			ok            bool
+		}{
+			{"", "", true}, {"10.5", "0", true}, {"100", "100.01", false}, {"10.5", "-1", false}, {`"host":"node"`, `"host":"peer"`, false}, {"1793772270", "1793772269", false},
+		} {
+			server, _ := newCountingServer(t, strings.Replace(valid, tc.before, tc.after, 1))
+			result, err := newTestConnector(t, server, nil).Query(context.Background(), Target{Endpoint: server.URL}, q)
+			if err != nil || result.Partial == tc.ok {
+				t.Fatalf("%s %+v: %+v %v", resource, tc, result, err)
+			}
+			if !tc.ok {
+				continue
+			}
+			if result.Unit != "percent" || len(result.Series) != 1 || len(result.Series[0].Labels) != 7 || result.Series[0].Samples[0].Value != 100 {
+				t.Fatalf("%+v", result)
+			}
+			const selector = `{service="checkout-api",env="prod",job="demo",runtime_type="docker-compose"}`
+			for _, term := range []string{"demo_database_" + resource + "_pressure_percent" + selector, "demo_service_info" + selector + " == 1", "time() - demo_database_pressure_timestamp_seconds" + selector, ">= 0", "< 15"} {
+				if !strings.Contains(result.Query, term) {
+					t.Fatalf("missing %s in %s", term, result.Query)
+				}
+			}
+		}
+	}
+}

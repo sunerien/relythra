@@ -9,6 +9,7 @@ import (
 
 type instanceMetrics struct {
 	readiness, poolWaits, lockWaits, ioWaits []Evidence
+	cpuPressure, ioPressure                  []Evidence
 }
 
 type instanceSeries struct {
@@ -74,4 +75,22 @@ func indexSlowQueryInstances(item Evidence, grid *serviceMetricGrid, scope Servi
 	}
 
 	return seriesByInstance
+}
+
+func matchingDatabaseSignal(rises []slowQueryRise, matched map[time.Time]bool, grid *serviceMetricGrid,
+	item Evidence, byInstance map[instanceKey]instanceSeries, matches func(float64, float64, float64) bool) []string {
+	for _, rise := range rises {
+		if !rise.scoped || !matched[rise.first.UTC()] {
+			continue
+		}
+		series, found := byInstance[instanceKey{rise.hostID, rise.container}]
+		if !found || series.Labels["release"] != rise.release {
+			continue
+		}
+		i := int(rise.first.Sub(item.ObservedStart) / grid.step)
+		if matches(*series.Samples[i].Value, *series.Samples[i+1].Value, *series.Samples[i+2].Value) {
+			return []string{item.ID}
+		}
+	}
+	return nil
 }

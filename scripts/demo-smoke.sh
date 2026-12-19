@@ -252,7 +252,12 @@ if [ "$scenario" != slow-sql ]; then
   python3 scripts/demo-assert.py grafana-delivery "$investigation_id" FIRING
   runtime_investigation_id="$investigation_id"
   stage="Worker Prometheus Evidence timeline assertion"
-  python3 scripts/demo-assert.py prometheus-evidence "$investigation_id"
+  # Check kernel support independently of the probe output so a broken writer cannot skip verification.
+  database_psi="$("${COMPOSE[@]}" exec -T demo-postgres sh -c '
+    if [ "$(cat /proc/self/cgroup)" = "0::/" ] && grep -q "^some avg10=" /sys/fs/cgroup/cpu.pressure &&
+        grep -q "^some avg10=" /sys/fs/cgroup/io.pressure; then echo yes; else echo no; fi')"
+  printf 'Checking database PSI evidence: %s\n' "$database_psi"
+  DEMO_EXPECT_DATABASE_PSI="$database_psi" python3 scripts/demo-assert.py prometheus-evidence "$investigation_id"
   stage="Worker Loki Evidence timeline assertion"
   python3 scripts/demo-assert.py loki-evidence "$investigation_id" "$service_id"
   stage="Worker Runtime Evidence timeline assertion"

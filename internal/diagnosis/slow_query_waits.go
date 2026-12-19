@@ -33,21 +33,8 @@ func slowQueryWaitIDs(rises []slowQueryRise, matched map[time.Time]bool, grid *s
 		return nil
 	}
 	byInstance := indexSlowQueryInstances(item, grid, scope, validWaitSeries)
-	for _, rise := range rises {
-		if !rise.scoped || !matched[rise.first.UTC()] {
-			continue
-		}
-		series, found := byInstance[instanceKey{rise.hostID, rise.container}]
-		if !found || series.Labels["release"] != rise.release {
-			continue
-		}
-		// Require new waits in both intervals. An old backlog or one isolated
-		// increment cannot establish repeated contention during this rise.
-		i := int(rise.first.Sub(item.ObservedStart) / grid.step)
-		a, b, c := series.Samples[i], series.Samples[i+1], series.Samples[i+2]
-		if *a.Value < *b.Value && *b.Value < *c.Value {
-			return []string{item.ID}
-		}
-	}
-	return nil
+	return matchingDatabaseSignal(rises, matched, grid, item, byInstance, func(a, b, c float64) bool {
+		// Require new waits in both intervals, not an old backlog or isolated increment.
+		return a < b && b < c
+	})
 }

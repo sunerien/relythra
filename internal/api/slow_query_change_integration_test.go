@@ -196,6 +196,20 @@ func runPersistedSlowQueryChange(t *testing.T, ready bool) {
 	if conflict := read(); !slices.Equal(conflict.ContradictEvidenceIDs, counters) || slices.Contains(conflict.Proof.Reasons, "concurrent_database_io_waits") {
 		t.Fatalf("ambiguous I/O waits: %+v", conflict.Proof)
 	}
+	for _, resource := range []string{"cpu", "io"} {
+		pressure := pool
+		pressure.TemplateID = "prometheus.database." + resource + "_pressure.v1"
+		pressure.Unit = "percent"
+		pressure.Query = "private database " + resource + " pressure"
+		pressure.Series = []prometheus.Series{{Labels: pool.Series[0].Labels, Samples: []prometheus.Sample{{Timestamp: start, Value: 15.5}, {Timestamp: start.Add(time.Minute), Value: 10}, {Timestamp: end, Value: 25}}}}
+		counters = append(counters, persist(evidence.FromPrometheusResult(ctx, pressure, evidence.PrometheusEvidenceContext{InvestigationID: investigationID, EntityType: "SERVICE", EntityID: serviceID, CollectedAt: end}, filter)))
+	}
+	slices.Sort(counters)
+	if pressure := read(); !slices.Equal(pressure.ContradictEvidenceIDs, counters) || !slices.Equal(pressure.SupportEvidenceIDs, ids) ||
+		!slices.Contains(pressure.Proof.Reasons, "concurrent_database_cpu_pressure") || !slices.Contains(pressure.Proof.Reasons, "concurrent_database_io_pressure") ||
+		pressure.Proof.IndependentSourceGroupCount != 3 || pressure.Confidence != diagnosis.ConfidenceMedium {
+		t.Fatalf("concurrent database pressure: %+v", pressure.Proof)
+	}
 	event.EventVersion++
 	event.SourceConsistency = "UNVERIFIED"
 	saveDeployment()

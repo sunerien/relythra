@@ -276,12 +276,15 @@ func (m *telemetry) recordReadiness(ready bool) {
 }
 
 func (m *telemetry) serve(w http.ResponseWriter, _ *http.Request) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
 	w.Header().Set("Content-Type", "text/plain; version=0.0.4; charset=utf-8")
 	_, _ = fmt.Fprintln(w, "# HELP demo_service_info Explicit demo instance identity.\n# TYPE demo_service_info gauge")
 	labels := fmt.Sprintf("{project=%q,service=%q,env=%q,host=%q,container=%q,release=%q,runtime_type=\"docker-compose\"}", m.identity.Project, m.identity.Service, m.identity.Environment, m.identity.Host, m.identity.Container, m.identity.Release)
 	_, _ = fmt.Fprintf(w, "demo_service_info%s 1\n", labels)
+	if m.poolStats != nil {
+		writeDatabasePressure(w, "/run/demo-pressure", labels, time.Now())
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
 	if m.poolStats != nil {
 		_, _ = fmt.Fprintln(w, "# HELP db_client_pool_waits_total Times a database client waited for a connection.\n# TYPE db_client_pool_waits_total counter")
 		_, _ = fmt.Fprintf(w, "db_client_pool_waits_total%s %d\n", labels, m.poolStats().WaitCount)

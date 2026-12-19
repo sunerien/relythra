@@ -90,6 +90,16 @@ inventory 复用上面的会话检查。`wait_event_type` 为 `IO` 时，`db_cli
 
 在调查时间线筛选 `PROMETHEUS`，打开该模板的证据详情。`unit` 为 `waits`，每条序列记录一个实例进程的累计观测次数。比如样本 `0 → 1 → 3` 表示两个间隔都有新增观测。采样会漏掉短暂等待。计数持平不能排除 I/O 压力，空的等待类型也不能证明 CPU 饱和。
 
+### 查看数据库容器压力
+
+在支持 cgroup v2 和 [Linux PSI](https://docs.kernel.org/accounting/psi.html) 的环境中，`demo-postgres` 每次健康检查通过后读取自身 `cpu.pressure` 和 `io.pressure` 的 `some avg10`。它们反映最近约 10 秒内至少一个任务因相应资源而停顿的时间占比。其他会话和探针也会影响读数，无法由此定位被阻塞的 SQL 或确定磁盘已饱和。
+
+1. 用新版演示 Compose 重建 `demo-postgres` 和 inventory，同时更新 Worker、API。数据库仍使用原数据卷。inventory 只读挂载单独的指标卷，`/metrics` 导出 `demo_database_cpu_pressure_percent`、`demo_database_io_pressure_percent` 和 `demo_database_pressure_timestamp_seconds`。仅适用于本演示的一对一连接关系，详见 [ADR 0012](adr/0012-demo-database-pressure.md)。
+2. 在 inventory 的 Prometheus 映射 `template_ids` 中按需加入 `prometheus.database.cpu_pressure.v1`、`prometheus.database.io_pressure.v1`。已有映射不会自动授权，固定查询只接受与 `demo_service_info` 标签一致且测量时间距查询采样点不足 15 秒的非未来样本。
+3. 在调查时间线筛选 `PROMETHEUS`，核对模板、实例、发布版本和 `percent` 样本。诊断要求完整且唯一的同窗口快照，步长与两条延迟曲线一致且至少 15 秒。CPU 和 I/O 分别判断，某项冲突只撤回该项。连续三个读数均达到 10% 时才可作为同步延迟上升的反证，不能推断采样间隙的状态。
+
+缺少任一 PSI 文件、没有私有 cgroup v2 视图、记录异常或超时都会使这对指标缺失。不要把缺失值填成零。Runtime 演练会独立检查内核支持情况，支持时核对两项证据的时间线和详情。回滚前先从映射移除两个模板，再恢复旧版服务和演示配置，保留数据卷。
+
 ### 查看依赖就绪状态
 
 Compose 每 5 秒请求一次 `/health/ready`。inventory 检查数据库和库存数据，orders 检查 inventory 的就绪接口。两个服务都把最近完成的探测结果写入 `demo_service_ready`（成功为 1，失败为 0），并用 `demo_service_readiness_timestamp_seconds` 记录探测完成时的 Unix 秒数。两个指标沿用 `demo_service_info` 的全部实例和发布标签。抓取 `/metrics` 不发起探测，业务请求和存活检查也不刷新时间。
@@ -170,6 +180,7 @@ inventory 从 `internal/demo/queries/` 编译嵌入两条固定查询。耗时�
 | --- | --- | --- |
 | postgres-data | 控制面领域/审计数据 | down 保留 |
 | demo-postgres-data | demo_stock 与只读业务角色 | down 保留，与控制面隔离 |
+| demo-db-pressure | 演示库最新的 CPU 和 I/O 压力记录 | down 保留，满 15 秒失效 |
 | orders-logs / inventory-logs | 当前与上一份 JSON 日志 | 各文件 4 MiB，总计各 8 MiB |
 | prometheus-data | TSDB | 24 小时 / 256 MB 保留策略 |
 | loki-data | 日志、索引、压缩状态 | 24 小时，非磁盘硬配额 |

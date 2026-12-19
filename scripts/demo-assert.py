@@ -22,6 +22,8 @@ from demo_assertions import (
     assert_github_evidence_timeline,
     assert_loki_evidence_timeline,
     assert_io_wait_evidence_timeline,
+    assert_cpu_pressure_evidence_timeline,
+    assert_io_pressure_evidence_timeline,
     assert_lock_wait_evidence_timeline,
     assert_pool_wait_evidence_timeline,
     assert_prometheus_evidence_timeline,
@@ -478,8 +480,11 @@ def prometheus_evidence(investigation_id):
         assert status == 200, ("Prometheus timeline read", status, raw[:200])
         envelope = json.loads(raw)
         assert envelope.get("data") is not None, "Prometheus timeline response has no data"
-        for check in (assert_prometheus_evidence_timeline, assert_readiness_evidence_timeline,
-                      assert_pool_wait_evidence_timeline, assert_lock_wait_evidence_timeline, assert_io_wait_evidence_timeline):
+        checks = [assert_prometheus_evidence_timeline, assert_readiness_evidence_timeline,
+                  assert_pool_wait_evidence_timeline, assert_lock_wait_evidence_timeline, assert_io_wait_evidence_timeline]
+        if os.environ.get("DEMO_EXPECT_DATABASE_PSI") == "yes":
+            checks.extend([assert_cpu_pressure_evidence_timeline, assert_io_pressure_evidence_timeline])
+        for check in checks:
             item = check(envelope["data"], investigation_id)
             assert item.get("id"), "Prometheus Evidence has no ID"
             status, raw = http(28080, f"/api/v1/evidence/{item['id']}")
