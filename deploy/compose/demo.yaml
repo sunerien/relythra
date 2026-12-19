@@ -57,6 +57,7 @@ services:
 
   demo-postgres:
     <<: *limits
+    cgroup: private
     build:
       context: ../..
       dockerfile: deploy/docker/demo-postgres.Dockerfile
@@ -67,10 +68,11 @@ services:
     secrets: [demo_owner_password, demo_reader_password]
     volumes:
       - demo-postgres-data:/var/lib/postgresql/data
+      - demo-db-pressure:/run/demo-pressure
     networks: [business]
     healthcheck:
       <<: *health
-      test: [CMD-SHELL, pg_isready -U demo_owner -d demo]
+      test: [CMD, /usr/local/bin/demo-postgres-health]
 
   inventory:
     <<: *limits
@@ -91,7 +93,9 @@ services:
     secrets:
       - source: demo_reader_password
         target: postgres_password
-    volumes: [inventory-logs:/var/log/demo]
+    volumes:
+      - inventory-logs:/var/log/demo
+      - demo-db-pressure:/run/demo-pressure:ro
     networks: [business, telemetry]
     depends_on:
       demo-postgres: {condition: service_healthy}
@@ -268,6 +272,7 @@ networks:
   demo-ingress: {}
 volumes:
   demo-postgres-data: {}
+  demo-db-pressure: {}
   orders-logs: {}
   inventory-logs: {}
   prometheus-data: {}

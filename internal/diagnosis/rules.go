@@ -22,7 +22,7 @@ import (
 )
 
 const (
-	RuleSetVersion               = "v0.34.0"
+	RuleSetVersion               = "v0.35.0"
 	RuleSlowQueryLatency         = "slow-query-latency-correlation.v1"
 	RuleContainerMemoryGrowth    = "container-memory-growth-trend.v1"
 	RuleConfigurationErrorSignal = "configuration-error-log-signal.v1"
@@ -526,6 +526,12 @@ func Analyze(ctx context.Context, input AnalysisInput) (AnalysisResult, error) {
 			switch metadata.TemplateID {
 			case readinessTemplateID:
 				instances.readiness = append(instances.readiness, item)
+				continue
+			case cpuPressureTemplateID:
+				instances.cpuPressure = append(instances.cpuPressure, item)
+				continue
+			case ioPressureTemplateID:
+				instances.ioPressure = append(instances.ioPressure, item)
 				continue
 			case ioWaitsTemplateID:
 				instances.ioWaits = append(instances.ioWaits, item)
@@ -1139,7 +1145,7 @@ func attachCandidateProof(candidate *Candidate, input AnalysisInput, serviceLate
 			candidate.SupportEvidenceIDs = uniqueSorted(append(candidate.SupportEvidenceIDs, proofIDs...))
 		}
 		if id == "resource_and_traffic_alternatives_checked" {
-			proofIDs = uniqueSorted(slices.Concat(sqlChecks.trafficIDs, sqlChecks.hostIDs, sqlChecks.poolIDs, sqlChecks.lockIDs, sqlChecks.ioIDs))
+			proofIDs = uniqueSorted(slices.Concat(sqlChecks.trafficIDs, sqlChecks.hostIDs, sqlChecks.poolIDs, sqlChecks.lockIDs, sqlChecks.ioIDs, sqlChecks.cpuPressureIDs, sqlChecks.ioPressureIDs))
 			if len(proofIDs) > 0 {
 				status = ProofStatusContradicted
 			}
@@ -1225,6 +1231,18 @@ func attachCandidateProof(candidate *Candidate, input AnalysisInput, serviceLate
 		proof.Reasons = append(proof.Reasons, "deployed_query_change_matched")
 		sort.Strings(proof.Reasons)
 		proof.Explanation += " The slow query fingerprint matches a changed SQL file in the commit deployed before the latency rise. The logged release matches the deployment. This links the query to a change without establishing causality."
+	}
+	if len(sqlChecks.cpuPressureIDs) > 0 || len(sqlChecks.ioPressureIDs) > 0 {
+		if len(sqlChecks.cpuPressureIDs) > 0 {
+			proof.Reasons = append(proof.Reasons, "concurrent_database_cpu_pressure")
+			proof.Explanation += " Database container CPU pressure reached at least 10% at all three samples of a matched latency rise."
+		}
+		if len(sqlChecks.ioPressureIDs) > 0 {
+			proof.Reasons = append(proof.Reasons, "concurrent_database_io_pressure")
+			proof.Explanation += " Database container I/O pressure reached at least 10% at all three samples of a matched latency rise."
+		}
+		sort.Strings(proof.Reasons)
+		proof.Explanation += " These container-wide observations include other work and cannot identify the stalled query or establish causality."
 	}
 	if len(sqlChecks.ioIDs) > 0 {
 		proof.Reasons = append(proof.Reasons, "concurrent_database_io_waits")

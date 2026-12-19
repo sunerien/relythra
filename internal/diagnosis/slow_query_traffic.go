@@ -9,6 +9,7 @@ import (
 
 type slowQueryChecks struct {
 	trafficIDs, hostIDs, poolIDs, lockIDs, ioIDs, changeIDs []string
+	cpuPressureIDs, ioPressureIDs                           []string
 	probeID, probeStatus                                    string
 }
 
@@ -65,6 +66,8 @@ func checkSlowQueryRises(candidate Candidate, correlated []string, items map[str
 	checks.poolIDs = slowQueryWaitIDs(pair.rises, matched, db, instances.poolWaits, poolWaitsTemplateID, *scope)
 	checks.lockIDs = slowQueryWaitIDs(pair.rises, matched, db, instances.lockWaits, lockWaitsTemplateID, *scope)
 	checks.ioIDs = slowQueryWaitIDs(pair.rises, matched, db, instances.ioWaits, ioWaitsTemplateID, *scope)
+	checks.cpuPressureIDs = slowQueryPressureIDs(pair.rises, matched, db, instances.cpuPressure, cpuPressureTemplateID, *scope)
+	checks.ioPressureIDs = slowQueryPressureIDs(pair.rises, matched, db, instances.ioPressure, ioPressureTemplateID, *scope)
 	checks.changeIDs = slowQueryChangeIDs(pair.rises, matched, items, deployments, *scope)
 	return checks
 }

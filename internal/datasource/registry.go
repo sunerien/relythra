@@ -142,6 +142,16 @@ var templateRegistry = map[string]Template{
 		Purpose:      "Read bounded container CPU usage series.",
 		ResultSchema: "metric.series.v1", AllowedParameters: prometheusParameters,
 	},
+	"prometheus.database.cpu_pressure.v1": {
+		ID: "prometheus.database.cpu_pressure.v1", Version: 1, Source: SourcePrometheus,
+		Purpose:      "Read demo database container CPU pressure by client instance and release.",
+		ResultSchema: "metric.series.v1", AllowedParameters: prometheusParameters,
+	},
+	"prometheus.database.io_pressure.v1": {
+		ID: "prometheus.database.io_pressure.v1", Version: 1, Source: SourcePrometheus,
+		Purpose:      "Read demo database container I/O pressure by client instance and release.",
+		ResultSchema: "metric.series.v1", AllowedParameters: prometheusParameters,
+	},
 	"prometheus.database.io_waits.v1": {
 		ID: "prometheus.database.io_waits.v1", Version: 1, Source: SourcePrometheus,
 		Purpose:      "Read cumulative PostgreSQL I/O wait observations by demo service instance and release.",

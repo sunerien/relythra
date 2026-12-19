@@ -8,6 +8,8 @@ import urllib.parse
 
 PROMETHEUS_LATENCY_TEMPLATE = "prometheus.service.latency.v1"
 PROMETHEUS_READINESS_TEMPLATE = "prometheus.service.readiness.v1"
+CPU_PRESSURE_TEMPLATE = "prometheus.database.cpu_pressure.v1"
+IO_PRESSURE_TEMPLATE = "prometheus.database.io_pressure.v1"
 IO_WAITS_TEMPLATE = "prometheus.database.io_waits.v1"
 LOCK_WAITS_TEMPLATE = "prometheus.database.lock_waits.v1"
 POOL_WAITS_TEMPLATE = "prometheus.database.pool_waits.v1"
@@ -325,7 +327,8 @@ def prometheus_mapping_payload(project_id, service_id):
         "source_type": "PROMETHEUS",
         "public_settings": {"endpoint": "http://observability-gateway:9090"},
         "template_ids": [PROMETHEUS_LATENCY_TEMPLATE, DATABASE_LATENCY_TEMPLATE, PROMETHEUS_READINESS_TEMPLATE,
-                         POOL_WAITS_TEMPLATE, LOCK_WAITS_TEMPLATE, IO_WAITS_TEMPLATE],
+                         POOL_WAITS_TEMPLATE, LOCK_WAITS_TEMPLATE, IO_WAITS_TEMPLATE,
+                         CPU_PRESSURE_TEMPLATE, IO_PRESSURE_TEMPLATE],
         "secret_ref": "file:/run/relythra-secrets/observability_token",
     }
 
@@ -369,6 +372,18 @@ def assert_readiness_evidence_timeline(timeline, investigation_id):
                             lambda value: type(value) in (int, float) and value in (0, 1))
 
 
+def _pressure_percent(value):
+    return type(value) in (int, float) and 0 <= value <= 100
+
+
+def assert_cpu_pressure_evidence_timeline(timeline, investigation_id):
+    return _instance_metric(timeline, investigation_id, CPU_PRESSURE_TEMPLATE, _pressure_percent)
+
+
+def assert_io_pressure_evidence_timeline(timeline, investigation_id):
+    return _instance_metric(timeline, investigation_id, IO_PRESSURE_TEMPLATE, _pressure_percent)
+
+
 def _wait_count(value):
     return type(value) is int and 0 <= value < 2**53
 
@@ -400,6 +415,10 @@ def _instance_metric(timeline, investigation_id, template, valid):
             if not labels.get("container") or any(labels.get(k) != v for k, v in expected.items()):
                 continue
             samples = series.get("samples")
+            if template in (CPU_PRESSURE_TEMPLATE, IO_PRESSURE_TEMPLATE) and (
+                params.get("unit") != "percent" or labels.get("runtime_type") != "docker-compose"
+            ):
+                continue
             if template in (POOL_WAITS_TEMPLATE, LOCK_WAITS_TEMPLATE, IO_WAITS_TEMPLATE) and (
                 params.get("unit") != "waits" or labels.get("runtime_type") != "docker-compose"
             ):

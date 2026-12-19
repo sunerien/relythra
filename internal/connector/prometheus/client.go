@@ -297,7 +297,7 @@ func (connector *Connector) Query(ctx context.Context, target Target, query data
 			addWarning(&result.Warnings, "one or more series had no valid samples")
 			continue
 		}
-		if query.TemplateID == readinessTemplateID || waitMetricName(query.TemplateID) != "" {
+		if metric, _, _ := instanceMetric(query.TemplateID); metric != "" {
 			labels, ok := instanceLabels(series.Labels, query)
 			if !ok || len(series.Samples) != len(rawSeries.Values) || !validInstanceSamples(series.Samples, query) {
 				result.Partial = true
@@ -452,17 +452,24 @@ const (
 	ioWaitsTemplateID   = "prometheus.database.io_waits.v1"
 )
 
-func waitMetricName(template string) string {
+// A scrape measures live counters directly. For cached gauges use the
+// observation timestamp, since a fresh scrape can contain an old value.
+func instanceMetric(template string) (name, unit, timestampMetric string) {
 	switch template {
+	case readinessTemplateID:
+		return "demo_service_ready", "boolean", "demo_service_readiness_timestamp_seconds"
 	case poolWaitsTemplateID:
-		return "db_client_pool_waits_total"
+		return "db_client_pool_waits_total", "waits", ""
 	case lockWaitsTemplateID:
-		return "db_client_lock_waits_observed_total"
+		return "db_client_lock_waits_observed_total", "waits", ""
 	case ioWaitsTemplateID:
-		return "db_client_io_waits_observed_total"
-	default:
-		return ""
+		return "db_client_io_waits_observed_total", "waits", ""
+	case "prometheus.database.cpu_pressure.v1":
+		return "demo_database_cpu_pressure_percent", "percent", "demo_database_pressure_timestamp_seconds"
+	case "prometheus.database.io_pressure.v1":
+		return "demo_database_io_pressure_percent", "percent", "demo_database_pressure_timestamp_seconds"
 	}
+	return "", "", ""
 }
 
 // Keep the explicit application identity, never the scrape address or arbitrary
@@ -497,13 +504,23 @@ func ValidWaitCount(value float64) bool {
 }
 
 func validInstanceSamples(samples []Sample, query datasource.NormalizedQuery) bool {
+	_, unit, _ := instanceMetric(query.TemplateID)
 	for i, sample := range samples {
-		if waitMetricName(query.TemplateID) != "" {
+		switch unit {
+		case "waits":
 			// A reset makes the process history ambiguous for this snapshot.
 			if !ValidWaitCount(sample.Value) || (i > 0 && sample.Value < samples[i-1].Value) {
 				return false
 			}
-		} else if sample.Value != 0 && sample.Value != 1 {
+		case "percent":
+			if !(sample.Value >= 0 && sample.Value <= 100) {
+				return false
+			}
+		case "boolean":
+			if sample.Value != 0 && sample.Value != 1 {
+				return false
+			}
+		default:
 			return false
 		}
 		if query.QueryType == datasource.QueryTypeInstant {
@@ -524,13 +541,17 @@ func buildExpression(query datasource.NormalizedQuery) (string, string, error) {
 	}
 	service, environment := strconv.Quote(query.Service), strconv.Quote(query.Environment)
 	selector := "service=" + service + ",env=" + environment
-	if metric := waitMetricName(query.TemplateID); metric != "" {
-		// Limit lookback to three demo scrape intervals without aggregating peers.
+	if metric, unit, timestamp := instanceMetric(query.TemplateID); metric != "" {
+		// Full label-set matching keeps different releases and replicas separate.
 		scope := "{" + selector + `,job="demo",runtime_type="docker-compose"}`
-		waits := metric + scope
-		age := "(time() - timestamp(" + waits + "))"
-		return waits + " and (demo_service_info" + scope + " == 1)" +
-			" and (" + age + " >= 0) and (" + age + " < 15)", "waits", nil
+		value := metric + scope
+		measuredAt := "timestamp(" + value + ")"
+		if timestamp != "" {
+			measuredAt = timestamp + scope
+		}
+		age := "(time() - " + measuredAt + ")"
+		return value + " and (demo_service_info" + scope + " == 1)" +
+			" and (" + age + " >= 0) and (" + age + " < 15)", unit, nil
 	}
 	switch query.TemplateID {
 	case "prometheus.service.latency.v1":
@@ -541,12 +562,6 @@ func buildExpression(query datasource.NormalizedQuery) (string, string, error) {
 		return failures + " / clamp_min(" + all + ", 1e-12)", "ratio", nil
 	case "prometheus.service.request_rate.v1":
 		return "sum by (route) (rate(demo_http_requests_total{" + selector + "}[5m]))", "requests_per_second", nil
-	case readinessTemplateID:
-		// Full label-set matching keeps different releases and replicas separate.
-		scope := "{" + selector + `,job="demo",runtime_type="docker-compose"}`
-		age := "(time() - demo_service_readiness_timestamp_seconds" + scope + ")"
-		return "demo_service_ready" + scope + " and (demo_service_info" + scope + " == 1)" +
-			" and (" + age + " >= 0) and (" + age + " < 15)", "boolean", nil
 	case "prometheus.container.cpu.v1":
 		return "sum by (container) (rate(container_cpu_usage_seconds_total{" + selector + "}[5m]))", "cores", nil
 	case "prometheus.container.memory.v1":
