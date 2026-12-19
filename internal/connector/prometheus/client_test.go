@@ -638,6 +638,10 @@ func TestPoolWaitQuery(t *testing.T) {
 	testWaitQuery(t, "prometheus.database.pool_waits.v1", "db_client_pool_waits_total")
 }
 
+func TestIOWaitQuery(t *testing.T) {
+	testWaitQuery(t, "prometheus.database.io_waits.v1", "db_client_io_waits_observed_total")
+}
+
 func TestLockWaitQuery(t *testing.T) {
 	testWaitQuery(t, "prometheus.database.lock_waits.v1", "db_client_lock_waits_observed_total")
 }
@@ -670,7 +674,7 @@ func testWaitQuery(t *testing.T, template, metric string) {
 				return
 			}
 			if result.Unit != "waits" || len(result.Series) != 1 || len(result.Series[0].Labels) != 7 || result.Series[0].Labels["instance"] != "" || result.Series[0].Samples[1].Value != 4 {
-				t.Fatalf("unexpected pool evidence: %+v", result)
+				t.Fatalf("unexpected wait evidence: %+v", result)
 			}
 			const selector = `{service="checkout-api",env="prod",job="demo",runtime_type="docker-compose"}`
 			for _, term := range []string{metric + selector, "demo_service_info" + selector + " == 1", "time() - timestamp(" + metric + selector, ">= 0", "< 15"} {

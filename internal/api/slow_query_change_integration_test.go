@@ -176,6 +176,26 @@ func runPersistedSlowQueryChange(t *testing.T, ready bool) {
 		!slices.Contains(both.Proof.Reasons, "concurrent_database_lock_waits") || !slices.Contains(both.Proof.Reasons, "concurrent_database_pool_waits") || both.Proof.IndependentSourceGroupCount != 3 {
 		t.Fatalf("concurrent pool and database lock waits: %+v", both.Proof)
 	}
+	ioWaits := pool
+	ioWaits.TemplateID = "prometheus.database.io_waits.v1"
+	ioWaits.Query = "private I/O waits"
+	saveIO := func() string {
+		t.Helper()
+		return persist(evidence.FromPrometheusResult(ctx, ioWaits, evidence.PrometheusEvidenceContext{InvestigationID: investigationID, EntityType: "SERVICE", EntityID: serviceID, CollectedAt: end}, filter))
+	}
+	allIDs := append(slices.Clone(counters), saveIO())
+	slices.Sort(allIDs)
+	if all := read(); !slices.Equal(all.SupportEvidenceIDs, ids) || !slices.Equal(all.ContradictEvidenceIDs, allIDs) ||
+		!slices.Contains(all.Proof.Reasons, "concurrent_database_io_waits") || all.Proof.IndependentSourceGroupCount != 3 {
+		t.Fatalf("concurrent waits: %+v", all.Proof)
+	}
+	// A conflicting I/O snapshot must only withdraw the I/O citation.
+	ioWaits.Series = []prometheus.Series{{Labels: pool.Series[0].Labels, Samples: slices.Clone(pool.Series[0].Samples)}}
+	ioWaits.Series[0].Samples[1].Value = 2
+	saveIO()
+	if conflict := read(); !slices.Equal(conflict.ContradictEvidenceIDs, counters) || slices.Contains(conflict.Proof.Reasons, "concurrent_database_io_waits") {
+		t.Fatalf("ambiguous I/O waits: %+v", conflict.Proof)
+	}
 	event.EventVersion++
 	event.SourceConsistency = "UNVERIFIED"
 	saveDeployment()

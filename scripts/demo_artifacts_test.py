@@ -21,6 +21,7 @@ from demo_assertions import (
     assert_finite_latency_response,
     assert_demo_alert_rules,
     assert_loki_evidence_timeline,
+    assert_io_wait_evidence_timeline,
     assert_lock_wait_evidence_timeline,
     assert_pool_wait_evidence_timeline,
     assert_prometheus_evidence_timeline,
@@ -656,11 +657,15 @@ class DemoPrometheusEvidenceTests(unittest.TestCase):
         self.assertEqual(mapping["template_ids"], [
             "prometheus.service.latency.v1", "prometheus.database.query_latency.v1",
             "prometheus.service.readiness.v1", "prometheus.database.pool_waits.v1", "prometheus.database.lock_waits.v1",
+            "prometheus.database.io_waits.v1",
         ])
         self.assertEqual(mapping["secret_ref"], "file:/run/relythra-secrets/observability_token")
 
     def test_pool_waits_require_scoped_counter_samples(self):
         self.check_wait_samples("prometheus.database.pool_waits.v1", assert_pool_wait_evidence_timeline)
+
+    def test_io_waits_require_scoped_counter_samples(self):
+        self.check_wait_samples("prometheus.database.io_waits.v1", assert_io_wait_evidence_timeline)
 
     def test_lock_waits_require_scoped_counter_samples(self):
         self.check_wait_samples("prometheus.database.lock_waits.v1", assert_lock_wait_evidence_timeline)

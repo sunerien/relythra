@@ -98,6 +98,21 @@ func TestInventoryPoolWaitCounter(t *testing.T) {
 	}
 }
 
+func TestDatabaseWaitClasses(t *testing.T) {
+	observer := new(waitObserver)
+	metrics := telemetry{identity: demoConfig("inventory"), waits: observer}
+	for _, kind := range []string{"IO", "Lock", "IO", "LWLock", "Client", "Timeout", "io", ""} {
+		observer.record(kind)
+	}
+	body := request(http.HandlerFunc(metrics.serve), "/metrics").Body.String()
+	const labels = `{project="relythra-demo",service="inventory",env="demo",host="demo-host",container="test-container",release="baseline",runtime_type="docker-compose"}`
+	for _, sample := range []string{"db_client_io_waits_observed_total" + labels + " 2\n", "db_client_lock_waits_observed_total" + labels + " 1\n"} {
+		if !strings.Contains(body, sample) {
+			t.Fatalf("missing %q in %s", sample, body)
+		}
+	}
+}
+
 func TestInventoryLockWaitCounter(t *testing.T) {
 	url := os.Getenv("RELYTHRA_TEST_DATABASE_URL")
 	if url == "" {
@@ -146,6 +161,13 @@ func TestInventoryLockWaitCounter(t *testing.T) {
 		const metric = `db_client_lock_waits_observed_total{project="relythra-demo",service="inventory",env="demo",host="demo-host",container="test-container",release="baseline",runtime_type="docker-compose"}`
 		return strings.Contains(body, fmt.Sprintf("%s %d\n", metric, n))
 	}
+	ioZero := func() bool {
+		const metric = `db_client_io_waits_observed_total{project="relythra-demo",service="inventory",env="demo",host="demo-host",container="test-container",release="baseline",runtime_type="docker-compose"}`
+		return strings.Contains(request(h, "/metrics").Body.String(), metric+" 0\n")
+	}
+	if !ioZero() {
+		t.Fatal("expected zero I/O waits after pg_sleep")
+	}
 	if !count(0) {
 		t.Fatal("expected a zero lock count after pg_sleep")
 	}
@@ -169,12 +191,12 @@ func TestInventoryLockWaitCounter(t *testing.T) {
 	if n, err := stock.Stock(ctx); n != 42 || err != nil {
 		t.Fatalf("recovered stock: %d %v", n, err)
 	}
-	if !count(1) || stock.db.Stats().WaitCount != 0 {
-		t.Fatal("lock observation altered pool contention or was counted twice")
+	if !ioZero() || !count(1) || stock.db.Stats().WaitCount != 0 {
+		t.Fatal("lock observation changed another counter or was counted twice")
 	}
 }
 
-func TestUnavailableLockObserverLeavesQueryAlone(t *testing.T) {
+func TestUnavailableWaitObserverLeavesQueryAlone(t *testing.T) {
 	url := os.Getenv("RELYTHRA_TEST_DATABASE_URL")
 	if url == "" {
 		t.Skip("RELYTHRA_TEST_DATABASE_URL is not set")
@@ -184,7 +206,7 @@ func TestUnavailableLockObserverLeavesQueryAlone(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer stock.close()
-	if err := stock.locks.db.Close(); err != nil {
+	if err := stock.waits.db.Close(); err != nil {
 		t.Fatal(err)
 	}
 	var logs bytes.Buffer
@@ -198,8 +220,8 @@ func TestUnavailableLockObserverLeavesQueryAlone(t *testing.T) {
 		t.Fatalf("failed observer changed query result: %d", res.Code)
 	}
 	metrics := request(h, "/metrics").Body.String()
-	if stock.locks.observed.Load() != 0 || !strings.Contains(metrics, "db_client_lock_waits_observed_total{") ||
+	if stock.waits.locks.Load() != 0 || stock.waits.ioWaits.Load() != 0 || !strings.Contains(metrics, "db_client_lock_waits_observed_total{") ||
 		strings.Contains(logs.String()+metrics, "database is closed") || strings.Contains(logs.String()+metrics, "pg_stat_activity") {
-		t.Fatal("observer failure produced a lock observation or leaked diagnostics")
+		t.Fatal("observer failure produced a wait observation or leaked diagnostics")
 	}
 }
