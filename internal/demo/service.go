@@ -50,6 +50,7 @@ type telemetry struct {
 	routes    map[string]*observation
 	queries   observation
 	poolStats func() sql.DBStats
+	locks     *lockObserver
 	ready     int
 	probedAt  time.Time
 }
@@ -85,9 +86,9 @@ func NewHandler(cfg Config, store StockStore, client *http.Client, logger *slog.
 		// Only the built-in store executes the embedded statements.
 		switch pg := store.(type) {
 		case postgresStock:
-			metrics.poolStats = pg.db.Stats
+			metrics.poolStats, metrics.locks = pg.db.Stats, pg.locks
 		case *postgresStock:
-			metrics.poolStats = pg.db.Stats
+			metrics.poolStats, metrics.locks = pg.db.Stats, pg.locks
 		}
 		if metrics.poolStats != nil {
 			observed.stockLogger = logger.With("query_sha256", stockQuery.fingerprint)
@@ -238,7 +239,7 @@ func (m *telemetry) recordQuery(elapsed time.Duration, err error, logger *slog.L
 	m.mu.Lock()
 	m.queries.record(elapsed.Seconds())
 	m.mu.Unlock()
-	if elapsed >= 150*time.Millisecond {
+	if elapsed >= slowQueryThreshold {
 		logger.Info("slow query observed", "operation", "SELECT", "duration_ms", float64(elapsed)/float64(time.Millisecond), "success", err == nil)
 	}
 }
@@ -284,6 +285,10 @@ func (m *telemetry) serve(w http.ResponseWriter, _ *http.Request) {
 	if m.poolStats != nil {
 		_, _ = fmt.Fprintln(w, "# HELP db_client_pool_waits_total Times a database client waited for a connection.\n# TYPE db_client_pool_waits_total counter")
 		_, _ = fmt.Fprintf(w, "db_client_pool_waits_total%s %d\n", labels, m.poolStats().WaitCount)
+	}
+	if m.locks != nil {
+		_, _ = fmt.Fprintln(w, "# HELP db_client_lock_waits_observed_total Database calls observed waiting for a PostgreSQL lock.\n# TYPE db_client_lock_waits_observed_total counter")
+		_, _ = fmt.Fprintf(w, "db_client_lock_waits_observed_total%s %d\n", labels, m.locks.observed.Load())
 	}
 	if !m.probedAt.IsZero() && time.Since(m.probedAt) < readinessTTL {
 		_, _ = fmt.Fprintln(w, "# HELP demo_service_ready Result of the last dependency readiness check (1 ready, 0 unavailable).\n# TYPE demo_service_ready gauge")

@@ -21,6 +21,7 @@ from demo_assertions import (
     assert_finite_latency_response,
     assert_demo_alert_rules,
     assert_loki_evidence_timeline,
+    assert_lock_wait_evidence_timeline,
     assert_pool_wait_evidence_timeline,
     assert_prometheus_evidence_timeline,
     assert_readiness_evidence_timeline,
@@ -652,27 +653,36 @@ class DemoPrometheusEvidenceTests(unittest.TestCase):
         self.assertEqual(mapping["environment"], "demo")
         self.assertEqual(mapping["source_type"], "PROMETHEUS")
         self.assertEqual(mapping["public_settings"]["endpoint"], "http://observability-gateway:9090")
-        self.assertEqual(mapping["template_ids"], ["prometheus.service.latency.v1", "prometheus.database.query_latency.v1", "prometheus.service.readiness.v1", "prometheus.database.pool_waits.v1"])
+        self.assertEqual(mapping["template_ids"], [
+            "prometheus.service.latency.v1", "prometheus.database.query_latency.v1",
+            "prometheus.service.readiness.v1", "prometheus.database.pool_waits.v1", "prometheus.database.lock_waits.v1",
+        ])
         self.assertEqual(mapping["secret_ref"], "file:/run/relythra-secrets/observability_token")
 
     def test_pool_waits_require_scoped_counter_samples(self):
+        self.check_wait_samples("prometheus.database.pool_waits.v1", assert_pool_wait_evidence_timeline)
+
+    def test_lock_waits_require_scoped_counter_samples(self):
+        self.check_wait_samples("prometheus.database.lock_waits.v1", assert_lock_wait_evidence_timeline)
+
+    def check_wait_samples(self, template, check):
         timeline = prometheus_timeline()
         item = timeline["items"][0]
-        item["query_parameters"].update(template_id="prometheus.database.pool_waits.v1", service="inventory", environment="demo", unit="waits")
+        item["query_parameters"].update(template_id=template, service="inventory", environment="demo", unit="waits")
         series = item["value_summary"]["series"][0]
         series["labels"] = {"project": "relythra-demo", "service": "inventory", "env": "demo", "runtime_type": "docker-compose",
                             "container": "abc", "host_id": "demo-host", "release": "baseline"}
         for value in (0, 3, -1, 0.5, True, None):
             series["samples"][0]["value"] = value
             if type(value) is int and value >= 0:
-                self.assertIs(assert_pool_wait_evidence_timeline(timeline, "demo-investigation"), item)
+                self.assertIs(check(timeline, "demo-investigation"), item)
             else:
                 with self.assertRaises(AssertionError):
-                    assert_pool_wait_evidence_timeline(timeline, "demo-investigation")
+                    check(timeline, "demo-investigation")
         series["samples"][0]["value"] = 0
         series["labels"]["container"] = ""
         with self.assertRaises(AssertionError):
-            assert_pool_wait_evidence_timeline(timeline, "demo-investigation")
+            check(timeline, "demo-investigation")
 
     def test_inventory_readiness_evidence_requires_instance_scope_and_binary_samples(self):
         item = prometheus_timeline()["items"][0]

@@ -166,6 +166,16 @@ func runPersistedSlowQueryChange(t *testing.T, ready bool) {
 		!slices.Contains(waits.Proof.Reasons, "concurrent_database_pool_waits") || waits.Proof.IndependentSourceGroupCount != 3 {
 		t.Fatalf("pool contention: %+v", waits.Proof)
 	}
+	locks := pool
+	locks.TemplateID = "prometheus.database.lock_waits.v1"
+	locks.Query = "private lock waits"
+	lockID := persist(evidence.FromPrometheusResult(ctx, locks, evidence.PrometheusEvidenceContext{InvestigationID: investigationID, EntityType: "SERVICE", EntityID: serviceID, CollectedAt: end}, filter))
+	counters := []string{poolID, lockID}
+	slices.Sort(counters)
+	if both := read(); !slices.Equal(both.SupportEvidenceIDs, ids) || !slices.Equal(both.ContradictEvidenceIDs, counters) ||
+		!slices.Contains(both.Proof.Reasons, "concurrent_database_lock_waits") || !slices.Contains(both.Proof.Reasons, "concurrent_database_pool_waits") || both.Proof.IndependentSourceGroupCount != 3 {
+		t.Fatalf("concurrent pool and database lock waits: %+v", both.Proof)
+	}
 	event.EventVersion++
 	event.SourceConsistency = "UNVERIFIED"
 	saveDeployment()

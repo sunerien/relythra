@@ -8,6 +8,7 @@ import urllib.parse
 
 PROMETHEUS_LATENCY_TEMPLATE = "prometheus.service.latency.v1"
 PROMETHEUS_READINESS_TEMPLATE = "prometheus.service.readiness.v1"
+LOCK_WAITS_TEMPLATE = "prometheus.database.lock_waits.v1"
 POOL_WAITS_TEMPLATE = "prometheus.database.pool_waits.v1"
 DATABASE_LATENCY_TEMPLATE = "prometheus.database.query_latency.v1"
 LOKI_REQUEST_TEMPLATE = "loki.service.slow_queries.v1"
@@ -322,7 +323,8 @@ def prometheus_mapping_payload(project_id, service_id):
         "environment": "demo",
         "source_type": "PROMETHEUS",
         "public_settings": {"endpoint": "http://observability-gateway:9090"},
-        "template_ids": [PROMETHEUS_LATENCY_TEMPLATE, DATABASE_LATENCY_TEMPLATE, PROMETHEUS_READINESS_TEMPLATE, POOL_WAITS_TEMPLATE],
+        "template_ids": [PROMETHEUS_LATENCY_TEMPLATE, DATABASE_LATENCY_TEMPLATE, PROMETHEUS_READINESS_TEMPLATE,
+                         POOL_WAITS_TEMPLATE, LOCK_WAITS_TEMPLATE],
         "secret_ref": "file:/run/relythra-secrets/observability_token",
     }
 
@@ -366,9 +368,16 @@ def assert_readiness_evidence_timeline(timeline, investigation_id):
                             lambda value: type(value) in (int, float) and value in (0, 1))
 
 
+def _wait_count(value):
+    return type(value) is int and 0 <= value < 2**53
+
+
 def assert_pool_wait_evidence_timeline(timeline, investigation_id):
-    return _instance_metric(timeline, investigation_id, POOL_WAITS_TEMPLATE,
-                            lambda value: type(value) is int and 0 <= value < 2**53)
+    return _instance_metric(timeline, investigation_id, POOL_WAITS_TEMPLATE, _wait_count)
+
+
+def assert_lock_wait_evidence_timeline(timeline, investigation_id):
+    return _instance_metric(timeline, investigation_id, LOCK_WAITS_TEMPLATE, _wait_count)
 
 
 def _instance_metric(timeline, investigation_id, template, valid):
@@ -386,7 +395,9 @@ def _instance_metric(timeline, investigation_id, template, valid):
             if not labels.get("container") or any(labels.get(k) != v for k, v in expected.items()):
                 continue
             samples = series.get("samples")
-            if template == POOL_WAITS_TEMPLATE and (params.get("unit") != "waits" or labels.get("runtime_type") != "docker-compose"):
+            if template in (POOL_WAITS_TEMPLATE, LOCK_WAITS_TEMPLATE) and (
+                params.get("unit") != "waits" or labels.get("runtime_type") != "docker-compose"
+            ):
                 continue
             if samples and all(sample.get("timestamp") and valid(sample.get("value")) for sample in samples):
                 return item

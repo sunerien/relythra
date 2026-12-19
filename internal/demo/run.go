@@ -7,8 +7,6 @@ import (
 	"embed"
 	"errors"
 	"fmt"
-	"github.com/Weiki886/relythra/internal/config"
-	_ "github.com/jackc/pgx/v5/stdlib"
 	"io"
 	"log/slog"
 	"net/http"
@@ -16,6 +14,10 @@ import (
 	"os/signal"
 	"syscall"
 	"time"
+
+	"github.com/Weiki886/relythra/internal/config"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/stdlib"
 )
 
 //go:embed queries/stock.sql queries/delay.sql
@@ -42,7 +44,10 @@ var (
 	delayQuery = embeddedQuery("queries/delay.sql")
 )
 
-type postgresStock struct{ db *sql.DB }
+type postgresStock struct {
+	db    *sql.DB
+	locks *lockObserver
+}
 
 func (s postgresStock) Stock(ctx context.Context) (int, error) {
 	var q int
@@ -52,6 +57,28 @@ func (s postgresStock) Stock(ctx context.Context) (int, error) {
 func (s postgresStock) SlowQuery(ctx context.Context) error {
 	_, err := s.db.ExecContext(ctx, delayQuery.statement)
 	return err
+}
+
+func openPostgresStock(url string) (postgresStock, error) {
+	config, err := pgx.ParseConfig(url)
+	if err != nil {
+		return postgresStock{}, errors.New("invalid demo database config")
+	}
+	// The observer has its own untraced connection. It cannot queue behind
+	// the blocked inventory calls or increment their pool wait counter.
+	observer := &lockObserver{db: stdlib.OpenDB(*config)}
+	observer.db.SetMaxOpenConns(1)
+	observer.db.SetConnMaxIdleTime(30 * time.Second)
+	config.Tracer = observer
+	db := stdlib.OpenDB(*config)
+	db.SetMaxOpenConns(4)
+	db.SetMaxIdleConns(2)
+	return postgresStock{db: db, locks: observer}, nil
+}
+
+func (s postgresStock) close() {
+	s.db.Close()
+	s.locks.db.Close()
 }
 
 // Run is shared process wiring; service identity is fixed by each binary.
@@ -73,14 +100,12 @@ func Run(service string) error {
 		if err != nil {
 			return errors.New("invalid demo database config")
 		}
-		db, err := sql.Open("pgx", dbCfg.DatabaseURL.Reveal())
+		pg, err := openPostgresStock(dbCfg.DatabaseURL.Reveal())
 		if err != nil {
 			return errors.New("open demo database failed")
 		}
-		defer db.Close()
-		db.SetMaxOpenConns(4)
-		db.SetMaxIdleConns(2)
-		stock = postgresStock{db: db}
+		defer pg.close()
+		stock = pg
 	}
 	handler, err := NewHandler(cfg, stock, nil, logger)
 	if err != nil {
