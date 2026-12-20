@@ -14,17 +14,21 @@ import (
 	runtimeconnector "github.com/Weiki886/relythra/internal/connector/runtime"
 	"github.com/Weiki886/relythra/internal/datasource"
 	"github.com/Weiki886/relythra/internal/diagnosis"
+	"github.com/Weiki886/relythra/internal/evidence"
 	"github.com/Weiki886/relythra/internal/security/redact"
 	"github.com/Weiki886/relythra/internal/store"
 )
 
 func TestDiagnosisPersistedHostOOM(t *testing.T) {
 	for _, tc := range []struct {
-		name     string
-		positive int
-		matched  bool
+		name        string
+		positive    int
+		matched     bool
+		scopeStatus string
 	}{
-		{"after growth", 5, true}, {"overlaps growth", 4, false},
+		{"after growth", 5, true, ""}, {"overlaps growth", 4, false, ""},
+		{"target not ready", 5, true, diagnosis.ProofStatusSatisfied},
+		{"all not ready", 5, true, diagnosis.ProofStatusContradicted},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			db := openDiagnosisTestDB(t)
@@ -39,6 +43,12 @@ func TestDiagnosisPersistedHostOOM(t *testing.T) {
 			end := start.Add(10 * time.Minute)
 			const host = "checkout-host"
 			const raw = "/system.slice/docker-sensitive.scope"
+			const peerRaw = "/system.slice/docker-peer.scope"
+			mappings := []datasource.RuntimeContainerMapping{{HostID: host, CgroupID: raw}}
+			if tc.scopeStatus != "" {
+				mappings[0].ReadinessBinding = &datasource.ReadinessBinding{Container: "private-target", Release: "private-release"}
+				mappings = append(mappings, datasource.RuntimeContainerMapping{HostID: host, CgroupID: peerRaw, ReadinessBinding: &datasource.ReadinessBinding{Container: "private-peer", Release: "private-release"}})
+			}
 			collector, err := runtimeconnector.NewCollector(diagnosisRuntimeMetrics(func(q datasource.NormalizedQuery) prometheus.Result {
 				labels := map[string]string{"host_id": host, "id": raw}
 				if q.Service == "host" {
@@ -60,9 +70,22 @@ func TestDiagnosisPersistedHostOOM(t *testing.T) {
 					}
 					points = append(points, prometheus.Sample{Timestamp: start.Add(time.Duration(i) * q.Step), Value: v})
 				}
+				series := []prometheus.Series{{Labels: labels, Samples: points}}
+				if tc.scopeStatus != "" && q.Service != "host" {
+					peer := slices.Clone(points)
+					for j := range peer {
+						if q.TemplateID == "prometheus.runtime.container.memory.v1" {
+							peer[j].Value = 100
+						}
+						if q.TemplateID == "prometheus.runtime.container.oom_events.v1" {
+							peer[j].Value = 0
+						}
+					}
+					series = append(series, prometheus.Series{Labels: map[string]string{"host_id": host, "id": peerRaw}, Samples: peer})
+				}
 				return prometheus.Result{TemplateID: q.TemplateID, TemplateVersion: q.Version, Service: q.Service, Environment: q.Environment,
 					QueryType: datasource.QueryTypeRange, Start: q.Start, End: q.End, Step: q.Step, HostScrapesChecked: q.Service == "host",
-					SourceReference: "https://metrics.example.test/private-query", Series: []prometheus.Series{{Labels: labels, Samples: points}}}
+					SourceReference: "https://metrics.example.test/private-query", Series: series}
 			}), diagnosisRuntimeLogClient{result: loki.Result{SourceReference: "https://logs.example.test/private-query", Empty: true}})
 			if err != nil {
 				t.Fatal(err)
@@ -70,9 +93,9 @@ func TestDiagnosisPersistedHostOOM(t *testing.T) {
 			batch, err := collector.Query(ctx, runtimeconnector.Target{}, runtimeconnector.Request{
 				Runtime: datasource.RuntimeDockerCompose, Service: "checkout-api", Environment: "prod", HostID: host,
 				Start: start, End: end, Step: 2 * time.Minute, MappingVersion: 3,
-				ContainerMappings: []datasource.RuntimeContainerMapping{{HostID: host, CgroupID: raw}},
+				ContainerMappings: mappings,
 			})
-			if err != nil || !batch.Partial || !batch.CompleteHostGrid(end) || len(batch.Containers) != 1 {
+			if err != nil || !batch.Partial || !batch.CompleteHostGrid(end) || len(batch.Containers) != len(mappings) {
 				t.Fatalf("runtime gaps %v: %v", batch.Gaps, err)
 			}
 			records, _, err := repo.PersistRuntimeEvidence(ctx, batch, store.RuntimeEvidencePersistenceContext{InvestigationID: id, ServiceID: serviceID, CollectedAt: end}, filter)
@@ -85,6 +108,16 @@ func TestDiagnosisPersistedHostOOM(t *testing.T) {
 					want = append(want, item.ID)
 				}
 			}
+			var counter []string
+			var readinessID string
+			if tc.scopeStatus != "" {
+				readinessID = persistHostReadiness(t, repo, filter, id, serviceID, host, start, end, tc.scopeStatus == diagnosis.ProofStatusContradicted)
+				if tc.scopeStatus == diagnosis.ProofStatusSatisfied {
+					want = append(want, readinessID)
+				} else {
+					counter = []string{readinessID}
+				}
+			}
 			slices.Sort(want)
 			response := serve(NewHandler(repo, discardLogger()), http.MethodGet, "/api/v1/investigations/"+id+"/diagnosis")
 			var envelope struct {
@@ -93,7 +126,7 @@ func TestDiagnosisPersistedHostOOM(t *testing.T) {
 			if response.Code != http.StatusOK || json.Unmarshal(response.Body.Bytes(), &envelope) != nil {
 				t.Fatalf("diagnosis: %s", response.Body.String())
 			}
-			for _, secret := range []string{raw, "node:9100", "private-query", batch.Containers[0].InstanceID} {
+			for _, secret := range []string{raw, peerRaw, "node:9100", "private-", batch.Containers[0].InstanceID} {
 				if strings.Contains(response.Body.String(), secret) {
 					t.Fatalf("private detail %q leaked", secret)
 				}
@@ -110,8 +143,28 @@ func TestDiagnosisPersistedHostOOM(t *testing.T) {
 				if strings.Contains(response.Body.String(), `"host_oom_windows"`) != tc.matched {
 					t.Fatal("wrong window presence")
 				}
+				if tc.scopeStatus != "" {
+					comparison := c.HostReadinessComparison
+					if !slices.Equal(c.ContradictEvidenceIDs, counter) || comparison == nil || !comparison.SampledAt.Equal(end) ||
+						comparison.ReadinessEvidenceID != readinessID || len(comparison.NotReadyContainerIDs) != 1+len(counter) ||
+						len(comparison.ReadyContainerIDs) != 1-len(counter) {
+						t.Fatalf("unexpected persisted comparison: %+v, counter %v", comparison, c.ContradictEvidenceIDs)
+					}
+					var status string
+					for _, a := range c.Proof.Assessments {
+						if a.ObligationID == "affected_scope_confirmed" {
+							status = a.Status
+						}
+					}
+					if status != tc.scopeStatus {
+						t.Fatalf("scope %q, want %q", status, tc.scopeStatus)
+					}
+				} else if c.HostReadinessComparison != nil {
+					t.Fatal("unexpected comparison without readiness")
+				}
 				if tc.matched {
-					if len(c.HostOOMWindows) != 1 || c.HostOOMWindows[0].ContainerID != batch.Containers[0].ID ||
+					target := slices.IndexFunc(batch.Containers, func(container runtimeconnector.Container) bool { return container.Memory.Samples[0].Value == 1 })
+					if target < 0 || len(c.HostOOMWindows) != 1 || c.HostOOMWindows[0].ContainerID != batch.Containers[target].ID ||
 						!c.HostOOMWindows[0].StartExclusive.Equal(end.Add(-5*time.Minute)) || !c.HostOOMWindows[0].EndInclusive.Equal(end) {
 						t.Fatalf("wrong persisted interval: %+v", c.HostOOMWindows)
 					}
@@ -121,4 +174,26 @@ func TestDiagnosisPersistedHostOOM(t *testing.T) {
 			t.Fatal("host candidate missing")
 		})
 	}
+}
+
+func persistHostReadiness(t *testing.T, repo *store.Postgres, filter *redact.Filter, id, serviceID, host string, start, end time.Time, uniform bool) string {
+	t.Helper()
+	metric := prometheus.Result{TemplateID: "prometheus.service.readiness.v1", TemplateVersion: 1, Service: "checkout-api", Environment: "prod", QueryType: "range", Unit: "boolean",
+		Query: "fixed readiness query", SourceReference: "https://metrics.example.test/private-query", Start: start, End: end, Step: 2 * time.Minute}
+	for _, name := range []string{"private-peer", "private-target"} {
+		series := prometheus.Series{Labels: map[string]string{"project": "diagnosis", "service": "checkout-api", "env": "prod", "runtime_type": "docker-compose", "host_id": host, "container": name, "release": "private-release"}}
+		for at := start; !at.After(end); at = at.Add(metric.Step) {
+			value := 1.0
+			if at.Equal(end) && (uniform || name == "private-target") {
+				value = 0
+			}
+			series.Samples = append(series.Samples, prometheus.Sample{Timestamp: at, Value: value})
+		}
+		metric.Series = append(metric.Series, series)
+	}
+	record, created, err := repo.PersistPrometheusEvidence(context.Background(), metric, evidence.PrometheusEvidenceContext{InvestigationID: id, EntityType: "SERVICE", EntityID: serviceID, CollectedAt: end}, filter)
+	if err != nil || !created {
+		t.Fatalf("persist readiness: %v", err)
+	}
+	return record.ID
 }

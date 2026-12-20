@@ -112,7 +112,7 @@ demo_service_ready{job="demo"} and demo_service_info
   and ((time() - demo_service_readiness_timestamp_seconds) < 15)
 ```
 
-`make demo-smoke` 在库存表缺失和演示数据库停机时分别等待两个服务上报 0，恢复后等待两者上报 1。就绪仅代表探测时依赖可用。`release` 来自演示配置，`container` 来自 hostname。两者不能证明镜像版本或 cgroup 归属，当前诊断规则不据此认定健康对照。
+`make demo-smoke` 在库存表缺失和演示数据库停机时分别等待两个服务上报 0，恢复后等待两者上报 1。就绪仅代表探测时依赖可用。`release` 来自演示配置，`container` 来自 hostname。两者不能证明镜像版本或 cgroup 归属，单靠就绪采样无法认定健康对照。
 
 #### 在调查中核对就绪证据
 
