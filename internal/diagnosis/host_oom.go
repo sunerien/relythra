@@ -18,21 +18,28 @@ type HostOOMWindow struct {
 	EndInclusive   time.Time `json:"end_inclusive"`
 }
 
-func hostOOMWindows(candidate Candidate, items map[string]Evidence, metrics map[queryMetadata][]Evidence, scope *ServiceScope, investigationID string) ([]HostOOMWindow, []string) {
+type hostRuntimeProof struct {
+	windows     []HostOOMWindow
+	eventIDs    []string
+	comparison  *HostReadinessComparison
+	peerControl bool
+}
+
+func hostRuntimeEvidence(candidate Candidate, items map[string]Evidence, metrics map[queryMetadata][]Evidence, scope *ServiceScope, investigationID string, readiness []Evidence) hostRuntimeProof {
 	if candidate.HostPressureWindow == nil || len(candidate.SupportEvidenceIDs) != 3 || scope == nil ||
 		scope.InvestigationID != investigationID || !domain.IsID(scope.ProjectID) || !domain.IsID(scope.ServiceID) ||
 		scope.ServiceSlug == "" || scope.Environment == "" {
-		return nil, nil
+		return hostRuntimeProof{}
 	}
 	anchor := items[candidate.SupportEvidenceIDs[0]]
 	q, ok, err := registeredTemplate(anchor)
 	if err != nil || !ok || q.HostID != candidate.EntityID || q.Service != scope.ServiceSlug || q.Environment != scope.Environment ||
 		q.Runtime != "docker-compose" || q.UnderlyingSource != "PROMETHEUS" || q.MappingVersion < 1 {
-		return nil, nil
+		return hostRuntimeProof{}
 	}
 	q.TemplateID = "prometheus.runtime.container.memory.v1"
 	if len(metrics[q]) != 1 {
-		return nil, nil
+		return hostRuntimeProof{}
 	}
 	memory := metrics[q][0]
 	// Bind to the already selected pressure witness. Never switch to a
@@ -41,14 +48,14 @@ func hostOOMWindows(candidate Candidate, items map[string]Evidence, metrics map[
 		curve := alignedHostMetric(memory, q, metrics, template)
 		if curve == nil || curve.controlInstance == "" || !slices.Contains(candidate.SupportEvidenceIDs, curve.evidenceID) ||
 			!verifiedHostScrapes(items[curve.evidenceID]) {
-			return nil, nil
+			return hostRuntimeProof{}
 		}
 	}
 	growing := hostContainerSeries(memory, q, metrics, q.TemplateID)
 	starts := hostContainerSeries(memory, q, metrics, containerStartTimeTemplateID)
 	estimates := hostContainerSeries(memory, q, metrics, containerOOMTemplateID)
 	if growing == nil || starts == nil || estimates == nil {
-		return nil, nil
+		return hostRuntimeProof{}
 	}
 	var windows []HostOOMWindow
 	for id, obs := range growing.observations {
@@ -63,14 +70,19 @@ func hostOOMWindows(candidate Candidate, items map[string]Evidence, metrics map[
 		}
 	}
 	if len(windows) == 0 {
-		return nil, nil
+		return hostRuntimeProof{}
 	}
 	sort.Slice(windows, func(i, j int) bool { return windows[i].ContainerID < windows[j].ContainerID })
 	ids := append(slices.Clone(candidate.SupportEvidenceIDs), memory.ID, starts.item.ID, estimates.item.ID)
-	return windows, uniqueSorted(ids)
+	result := hostRuntimeProof{windows: windows, eventIDs: uniqueSorted(ids)}
+	if len(readiness) > 0 {
+		result.comparison, result.peerControl = compareHostReadiness(windows, growing, starts, estimates, q, *scope, readiness)
+	}
+	return result
 }
 
 type hostContainerSnapshot struct {
+	summary      runtimeSummary
 	item         Evidence
 	observations map[string]runtimeMeasurementObservation
 }
@@ -87,7 +99,7 @@ func hostContainerSeries(memory Evidence, q queryMetadata, metrics map[queryMeta
 	if json.Unmarshal(item.ValueSummary, &summary) != nil || !allowsMemoryTiming(item.Completeness, summary) || !explicitMemorySampleValues(item) {
 		return nil
 	}
-	result := &hostContainerSnapshot{item: item, observations: make(map[string]runtimeMeasurementObservation)}
+	result := &hostContainerSnapshot{item: item, summary: summary, observations: make(map[string]runtimeMeasurementObservation)}
 	step := runtimeMetricStep(item)
 	// An incarnation must identify just one mapped container. Count before
 	// filtering samples so a stale duplicate cannot resolve an ambiguity.
