@@ -84,10 +84,7 @@ func alignedHostMetric(memory Evidence, metadata queryMetadata, metrics map[quer
 	metadata.TemplateID = template
 	last := samples[len(samples)-1].Timestamp
 	if host.Completeness == "COMPLETE" && memory.Completeness == "PARTIAL" && templateIsMemory {
-		var q struct {
-			MaxAge int `json:"host_scrape_max_age_seconds"`
-		}
-		curve.verifiedForPartialMemory = json.Unmarshal(host.QueryParameters, &q) == nil && q.MaxAge == prometheusconnector.HostScrapeMaxAgeSeconds
+		curve.verifiedForPartialMemory = verifiedHostScrapes(host)
 	}
 	if len(metrics[metadata]) == 1 && (host.Completeness == memory.Completeness || curve.verifiedForPartialMemory) && allowsMemoryTiming(host.Completeness, summary) &&
 		explicitMemorySampleValues(host) &&
@@ -97,6 +94,13 @@ func alignedHostMetric(memory Evidence, metadata queryMetadata, metrics map[quer
 		curve.controlInstance = obs.Instance
 	}
 	return curve
+}
+
+func verifiedHostScrapes(host Evidence) bool {
+	var q struct {
+		MaxAge int `json:"host_scrape_max_age_seconds"`
+	}
+	return host.Completeness == "COMPLETE" && json.Unmarshal(host.QueryParameters, &q) == nil && q.MaxAge == prometheusconnector.HostScrapeMaxAgeSeconds
 }
 
 // A control checks for a competing trend, not absolute spare capacity.

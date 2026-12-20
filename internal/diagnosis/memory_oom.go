@@ -3,6 +3,8 @@ package diagnosis
 import (
 	"strings"
 	"time"
+
+	"github.com/Weiki886/relythra/internal/connector/prometheus"
 )
 
 const oomEstimateWindow = 5 * time.Minute
@@ -37,23 +39,37 @@ func (timeline *memoryTimeline) oomWitness() *memoryOOMWitness {
 		return nil
 	}
 
-	// The last three memory observations at or before the exclusive start
-	// must be rising. The step need not divide five minutes evenly.
+	evaluation := firstOOMAfterGrowth(timeline.samples, samples, nil)
+	if evaluation.IsZero() {
+		return nil
+	}
+	return &memoryOOMWitness{
+		evidenceIDs: uniqueSorted([]string{memory.ID, timeline.startID, oom.ID}),
+		windowStart: evaluation.Add(-oomEstimateWindow), evaluation: evaluation,
+	}
+}
+
+// Use the last three observations at or before the exclusive start. A
+// two-minute step, for example, does not divide five minutes evenly.
+// A host signal must match these exact points, not an earlier or later rise.
+func firstOOMAfterGrowth(memory, estimates []prometheus.Sample, pressure *HostPressureWindow) time.Time {
 	next := 0
-	for _, sample := range samples {
+	for _, sample := range estimates {
 		if sample.Value <= 0 {
 			continue
 		}
 		boundary := sample.Timestamp.Add(-oomEstimateWindow)
-		for next < len(timeline.samples) && !timeline.samples[next].Timestamp.After(boundary) {
+		for next < len(memory) && !memory[next].Timestamp.After(boundary) {
 			next++
 		}
-		if next >= 3 && risingMemoryTriple(timeline.samples, next-1) {
-			return &memoryOOMWitness{
-				evidenceIDs: uniqueSorted([]string{memory.ID, timeline.startID, oom.ID}),
-				windowStart: boundary.UTC(), evaluation: sample.Timestamp.UTC(),
-			}
+		if next < 3 || !risingMemoryTriple(memory, next-1) {
+			continue
 		}
+		if pressure != nil && (!pressure.Start.Equal(memory[next-3].Timestamp) ||
+			!pressure.Middle.Equal(memory[next-2].Timestamp) || !pressure.End.Equal(memory[next-1].Timestamp)) {
+			continue
+		}
+		return sample.Timestamp.UTC()
 	}
-	return nil
+	return time.Time{}
 }
