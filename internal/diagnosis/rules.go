@@ -22,7 +22,7 @@ import (
 )
 
 const (
-	RuleSetVersion               = "v0.35.0"
+	RuleSetVersion               = "v0.36.0"
 	RuleSlowQueryLatency         = "slow-query-latency-correlation.v1"
 	RuleContainerMemoryGrowth    = "container-memory-growth-trend.v1"
 	RuleConfigurationErrorSignal = "configuration-error-log-signal.v1"
@@ -1145,9 +1145,11 @@ func attachCandidateProof(candidate *Candidate, input AnalysisInput, serviceLate
 			candidate.SupportEvidenceIDs = uniqueSorted(append(candidate.SupportEvidenceIDs, proofIDs...))
 		}
 		if id == "resource_and_traffic_alternatives_checked" {
-			proofIDs = uniqueSorted(slices.Concat(sqlChecks.trafficIDs, sqlChecks.hostIDs, sqlChecks.poolIDs, sqlChecks.lockIDs, sqlChecks.ioIDs, sqlChecks.cpuPressureIDs, sqlChecks.ioPressureIDs))
-			if len(proofIDs) > 0 {
-				status = ProofStatusContradicted
+			if len(sqlChecks.counterIDs) > 0 {
+				status, proofIDs = ProofStatusContradicted, sqlChecks.counterIDs
+			} else if len(sqlChecks.controlIDs) > 0 {
+				proofIDs = sqlChecks.controlIDs
+				candidate.SupportEvidenceIDs = uniqueSorted(append(candidate.SupportEvidenceIDs, proofIDs...))
 			}
 		}
 		if deployment != nil && id == "growth_started_after_deployment" {
@@ -1231,6 +1233,11 @@ func attachCandidateProof(candidate *Candidate, input AnalysisInput, serviceLate
 		proof.Reasons = append(proof.Reasons, "deployed_query_change_matched")
 		sort.Strings(proof.Reasons)
 		proof.Explanation += " The slow query fingerprint matches a changed SQL file in the commit deployed before the latency rise. The logged release matches the deployment. This links the query to a change without establishing causality."
+	}
+	if len(sqlChecks.controlIDs) > 0 {
+		proof.Reasons = append(proof.Reasons, "sampled_slow_query_resource_controls")
+		sort.Strings(proof.Reasons)
+		proof.Explanation += " During the matched rise, request rate, host load and database pressure stayed within the control limits. No new pool, lock or I/O waits were observed. Sampling cannot exclude transient contention or prove deployment causality."
 	}
 	if len(sqlChecks.cpuPressureIDs) > 0 || len(sqlChecks.ioPressureIDs) > 0 {
 		if len(sqlChecks.cpuPressureIDs) > 0 {

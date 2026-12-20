@@ -8,6 +8,7 @@ import (
 )
 
 type slowQueryChecks struct {
+	controlIDs, counterIDs                                  []string
 	trafficIDs, hostIDs, poolIDs, lockIDs, ioIDs, changeIDs []string
 	cpuPressureIDs, ioPressureIDs                           []string
 	probeID, probeStatus                                    string
@@ -69,6 +70,10 @@ func checkSlowQueryRises(candidate Candidate, correlated []string, items map[str
 	checks.cpuPressureIDs = slowQueryPressureIDs(pair.rises, matched, db, instances.cpuPressure, cpuPressureTemplateID, *scope)
 	checks.ioPressureIDs = slowQueryPressureIDs(pair.rises, matched, db, instances.ioPressure, ioPressureTemplateID, *scope)
 	checks.changeIDs = slowQueryChangeIDs(pair.rises, matched, items, deployments, *scope)
+	checks.counterIDs = uniqueSorted(slices.Concat(checks.trafficIDs, checks.hostIDs, checks.poolIDs, checks.lockIDs, checks.ioIDs, checks.cpuPressureIDs, checks.ioPressureIDs))
+	if len(checks.counterIDs) == 0 {
+		checks.controlIDs = slowQueryControlIDs(pair, matched, db, service, rates, items, metrics, instances, *scope)
+	}
 	return checks
 }
 
