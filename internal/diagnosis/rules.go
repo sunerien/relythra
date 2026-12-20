@@ -22,7 +22,7 @@ import (
 )
 
 const (
-	RuleSetVersion               = "v0.40.0"
+	RuleSetVersion               = "v0.41.0"
 	RuleSlowQueryLatency         = "slow-query-latency-correlation.v1"
 	RuleContainerMemoryGrowth    = "container-memory-growth-trend.v1"
 	RuleConfigurationErrorSignal = "configuration-error-log-signal.v1"
@@ -102,6 +102,7 @@ type Candidate struct {
 	PeerComparison             *PeerMemoryComparison    `json:"peer_memory_comparison,omitempty"`
 	HostReadinessComparison    *HostReadinessComparison `json:"host_readiness_comparison,omitempty"`
 	HostOOMWindows             []HostOOMWindow          `json:"host_oom_windows,omitempty"`
+	HostDeploymentTiming       *HostDeploymentTiming    `json:"host_deployment_timing,omitempty"`
 	HostPressureWindow         *HostPressureWindow      `json:"host_pressure_window,omitempty"`
 	Proof                      *ProofEvaluation         `json:"proof,omitempty"`
 	latencyLogPairs            []latencyLogEvidencePair
@@ -1038,7 +1039,8 @@ func attachCandidateProof(candidate *Candidate, input AnalysisInput, serviceLate
 	}
 	var host hostRuntimeProof
 	if candidate.FaultType == ProofFaultRuntimeResource {
-		host = hostRuntimeEvidence(*candidate, evidenceByID, comparisonMetrics, scope, investigationID, instances.readiness)
+		host = hostRuntimeEvidence(*candidate, evidenceByID, comparisonMetrics, scope, investigationID, instances.readiness, serviceDeployments)
+		candidate.HostDeploymentTiming = host.timing
 		candidate.HostOOMWindows = host.windows
 		candidate.HostReadinessComparison = host.comparison
 	}
@@ -1154,6 +1156,11 @@ func attachCandidateProof(candidate *Candidate, input AnalysisInput, serviceLate
 		if host.comparison != nil {
 			host.explain(&proof)
 		}
+	}
+	if host.timing != nil {
+		host.timing.explain(&proof)
+	}
+	if candidate.FaultType == ProofFaultRuntimeResource {
 		sort.Strings(proof.Reasons)
 	}
 	if candidate.FaultType == ProofFaultConfiguration {

@@ -21,14 +21,18 @@ import (
 
 func TestDiagnosisPersistedHostOOM(t *testing.T) {
 	for _, tc := range []struct {
-		name        string
-		positive    int
-		matched     bool
-		scopeStatus string
+		name         string
+		positive     int
+		matched      bool
+		scopeStatus  string
+		timingReason string
 	}{
-		{"after growth", 5, true, ""}, {"overlaps growth", 4, false, ""},
-		{"target not ready", 5, true, diagnosis.ProofStatusSatisfied},
-		{"all not ready", 5, true, diagnosis.ProofStatusContradicted},
+		{"after growth", 5, true, "", ""}, {"overlaps growth", 4, false, "", ""},
+		{"target not ready", 5, true, diagnosis.ProofStatusSatisfied, ""},
+		{"all not ready", 5, true, diagnosis.ProofStatusContradicted, ""},
+		{"before rollout with group failure", 5, true, diagnosis.ProofStatusContradicted, "host_pressure_predates_deployment"},
+		{"after rollout without OOM match", 4, false, "", "host_pressure_sampled_after_deployment"},
+		{"touching rollout", 5, true, diagnosis.ProofStatusSatisfied, "host_pressure_overlaps_deployment"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			db := openDiagnosisTestDB(t)
@@ -118,6 +122,18 @@ func TestDiagnosisPersistedHostOOM(t *testing.T) {
 					counter = []string{readinessID}
 				}
 			}
+			var deploymentID string
+			if tc.timingReason != "" {
+				// The selected pressure samples are at minutes 0, 2 and 4.
+				rolloutStart := start.Add(4 * time.Minute)
+				switch tc.timingReason {
+				case "host_pressure_predates_deployment":
+					rolloutStart = rolloutStart.Add(time.Millisecond)
+				case "host_pressure_sampled_after_deployment":
+					rolloutStart = start.Add(-2 * time.Minute)
+				}
+				deploymentID = persistHostDeployment(t, repo, filter, id, serviceID, rolloutStart, end)
+			}
 			slices.Sort(want)
 			response := serve(NewHandler(repo, discardLogger()), http.MethodGet, "/api/v1/investigations/"+id+"/diagnosis")
 			var envelope struct {
@@ -139,6 +155,14 @@ func TestDiagnosisPersistedHostOOM(t *testing.T) {
 					!slices.Equal(c.SupportEvidenceIDs, want) || !slices.Equal(c.Proof.SupportEvidenceIDs, want) ||
 					slices.Contains(c.Proof.Reasons, "host_pressure_followed_by_oom_window") != tc.matched {
 					t.Fatalf("unexpected host proof %+v, want %v", c.Proof, want)
+				}
+				if tc.timingReason != "" {
+					if !slices.Contains(c.Proof.Reasons, tc.timingReason) || c.HostDeploymentTiming == nil || c.HostDeploymentTiming.DeploymentEvidenceID != deploymentID ||
+						!slices.Equal(c.ContradictEvidenceIDs, counter) || c.TriggerChange != "" {
+						t.Fatalf("wrong persisted timing: %+v", c.Proof)
+					}
+				} else if strings.Contains(response.Body.String(), `"host_deployment_timing"`) {
+					t.Fatal("unexpected deployment timing")
 				}
 				if strings.Contains(response.Body.String(), `"host_oom_windows"`) != tc.matched {
 					t.Fatal("wrong window presence")
@@ -174,6 +198,30 @@ func TestDiagnosisPersistedHostOOM(t *testing.T) {
 			t.Fatal("host candidate missing")
 		})
 	}
+}
+
+func persistHostDeployment(t *testing.T, repo *store.Postgres, filter *redact.Filter, id, serviceID string, rolloutStart, end time.Time) string {
+	t.Helper()
+	ctx := context.Background()
+	finished := rolloutStart.Add(time.Minute)
+	registration, err := repo.GetInvestigationContext(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	record, err := store.DeploymentEvidence(ctx, store.DeploymentEvent{
+		ID: "99999999-9999-4999-8999-999999999999", ProjectID: registration.Project.ID, ServiceID: serviceID,
+		ReleaseID: "11111111-1111-4111-8111-111111111112", Environment: "prod",
+		SourceSystem: "ci", SourceReference: "https://deploy.example.test/private-release", SourceConsistency: "MATCHED", SourceConflicts: json.RawMessage(`[]`),
+		Status: "SUCCEEDED", EventVersion: 1, StartedAt: rolloutStart, FinishedAt: &finished,
+	}, store.DeploymentEvidenceContext{InvestigationID: id, CollectedAt: end}, filter)
+	if err != nil {
+		t.Fatal(err)
+	}
+	deployment, created, err := repo.PersistEvidence(ctx, record)
+	if err != nil || !created {
+		t.Fatalf("persist deployment: %v", err)
+	}
+	return deployment.ID
 }
 
 func persistHostReadiness(t *testing.T, repo *store.Postgres, filter *redact.Filter, id, serviceID, host string, start, end time.Time, uniform bool) string {
