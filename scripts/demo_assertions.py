@@ -487,6 +487,7 @@ def assert_runtime_evidence_timeline(timeline, investigation_id, host_id):
     items = timeline.get("items")
     assert isinstance(items, list), "Runtime timeline items are missing"
     evidence_by_template = {}
+    verified_hosts = []
     for item in items:
         if not isinstance(item, dict) or item.get("source_type") != "RUNTIME":
             continue
@@ -497,19 +498,26 @@ def assert_runtime_evidence_timeline(timeline, investigation_id, host_id):
         assert template not in evidence_by_template, f"duplicate Runtime Evidence for {template}"
         assert item.get("id"), f"Runtime Evidence ID is missing for {template}"
         assert item.get("entity_type") == "HOST" and item.get("entity_id") == host_id, "Runtime Evidence host ownership"
-        assert item.get("completeness") in ("PARTIAL", "MISSING"), "Runtime Evidence overstates collection completeness"
         assert parameters.get("runtime") == "docker-compose", "Runtime type"
         assert parameters.get("service") == "inventory" and parameters.get("environment") == "demo", "Runtime service scope"
         assert parameters.get("host_id") == host_id and parameters.get("template_version") == 1, "Runtime host/template version"
         summary = item.get("value_summary")
         assert isinstance(summary, dict), "Runtime Evidence summary is missing"
-        assert summary.get("partial") is True, "Runtime Evidence omitted its partial-coverage marker"
-        assert isinstance(summary.get("gaps"), list) and summary["gaps"], "Runtime Evidence omitted collection gaps"
         assert isinstance(summary.get("measurements"), list), "Runtime measurements are missing"
         assert isinstance(summary.get("events"), list), "Runtime lifecycle events are missing"
         reference_available = summary.get("source_reference_available")
         raw_reference = item.get("raw_reference") or ""
         assert isinstance(reference_available, bool) and reference_available == bool(raw_reference), "Runtime source reference metadata"
+        if item.get("completeness") == "COMPLETE":
+            assert template.startswith("prometheus.runtime.host."), "Runtime container coverage overstated"
+            assert parameters.get("host_scrape_max_age_seconds") == 15 and reference_available, "Runtime scrape verification"
+            assert summary.get("partial") is False and summary.get("gaps") == [], "Runtime host gaps"
+            verified_hosts.append(verified_host_grid(summary["measurements"], host_id, raw_reference))
+        else:
+            assert item.get("completeness") in ("PARTIAL", "MISSING"), "Runtime Evidence overstates collection completeness"
+            assert "host_scrape_max_age_seconds" not in parameters, "Unexpected host verification"
+            assert summary.get("partial") is True, "Runtime Evidence omitted its partial-coverage marker"
+            assert isinstance(summary.get("gaps"), list) and summary["gaps"], "Runtime Evidence omitted collection gaps"
         if raw_reference:
             reference = urllib.parse.urlparse(raw_reference)
             allowed_sources = {
@@ -522,8 +530,31 @@ def assert_runtime_evidence_timeline(timeline, investigation_id, host_id):
     assert set(evidence_by_template) == set(RUNTIME_EVIDENCE_TEMPLATES), (
         "Runtime Evidence template coverage", sorted(evidence_by_template)
     )
+    if verified_hosts:
+        assert len(verified_hosts) == 3 and len(set(verified_hosts)) == 1, "Runtime host grids differ"
     assert_runtime_required_memory_samples(evidence_by_template, host_id)
     return evidence_by_template
+
+
+def verified_host_grid(observations, host_id, reference):
+    assert len(observations) == 1 and isinstance(observations[0], dict), "Runtime host observation"
+    obs = observations[0]
+    assert obs.get("entity_type") == "HOST" and obs.get("entity_id") == obs.get("host_id") == host_id
+    assert isinstance(obs.get("instance"), str) and obs["instance"].strip() and not obs.get("clock_skew")
+    measurement = obs.get("measurement")
+    assert isinstance(measurement, dict) and measurement.get("source_reference") == reference
+    assert urllib.parse.urlparse(reference).path == "/api/v1/query_range"
+    assert not any(measurement.get(key) for key in ("partial", "stale", "empty"))
+    samples = measurement.get("samples")
+    assert isinstance(samples, list) and samples, "Missing Runtime host samples"
+    timestamps = []
+    for sample in samples:
+        assert isinstance(sample, dict) and isinstance(sample.get("timestamp"), str) and sample["timestamp"]
+        value = sample.get("value")
+        assert type(value) in (int, float) and math.isfinite(value) and value >= 0
+        timestamps.append(sample["timestamp"])
+    assert len(set(timestamps)) == len(samples), "Duplicate Runtime host timestamps"
+    return obs["instance"], tuple(timestamps)
 
 
 def assert_runtime_required_memory_samples(evidence_by_template, host_id):

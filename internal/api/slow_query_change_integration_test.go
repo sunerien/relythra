@@ -15,6 +15,7 @@ import (
 	"github.com/Weiki886/relythra/internal/connector/loki"
 	"github.com/Weiki886/relythra/internal/connector/prometheus"
 	runtimeconnector "github.com/Weiki886/relythra/internal/connector/runtime"
+	"github.com/Weiki886/relythra/internal/datasource"
 	"github.com/Weiki886/relythra/internal/diagnosis"
 	"github.com/Weiki886/relythra/internal/evidence"
 	"github.com/Weiki886/relythra/internal/security/redact"
@@ -22,21 +23,25 @@ import (
 )
 
 func TestPersistedSlowQueryChange(t *testing.T) {
-	t.Run("ready", func(t *testing.T) { runPersistedSlowQueryChange(t, true, nil) })
-	t.Run("failed", func(t *testing.T) { runPersistedSlowQueryChange(t, false, nil) })
+	t.Run("ready", func(t *testing.T) { runPersistedSlowQueryChange(t, true, noHostControls) })
+	t.Run("failed", func(t *testing.T) { runPersistedSlowQueryChange(t, false, noHostControls) })
 }
 
 func TestPersistedSlowQueryControls(t *testing.T) {
-	t.Run("complete", func(t *testing.T) { runPersistedSlowQueryChange(t, true, []string{}) })
-	t.Run("failed probe", func(t *testing.T) { runPersistedSlowQueryChange(t, false, []string{}) })
-	t.Run("runtime gaps", func(t *testing.T) {
-		runPersistedSlowQueryChange(t, true, []string{"exporter_scrape_freshness_unavailable", "healthy_peer_evidence_unavailable"})
-	})
+	t.Run("complete", func(t *testing.T) { runPersistedSlowQueryChange(t, true, verifiedHostControls) })
+	t.Run("failed probe", func(t *testing.T) { runPersistedSlowQueryChange(t, false, verifiedHostControls) })
+	t.Run("runtime gaps", func(t *testing.T) { runPersistedSlowQueryChange(t, true, uncheckedHostControls) })
 }
 
-// A nil gap list exercises the original wait counters. A non-nil list
-// supplies the Runtime batch for the resource control scenario.
-func runPersistedSlowQueryChange(t *testing.T, ready bool, runtimeGaps []string) {
+type hostControlScenario int
+
+const (
+	noHostControls hostControlScenario = iota
+	verifiedHostControls
+	uncheckedHostControls
+)
+
+func runPersistedSlowQueryChange(t *testing.T, ready bool, controls hostControlScenario) {
 	t.Helper()
 	db := openDiagnosisTestDB(t)
 	ctx := context.Background()
@@ -160,19 +165,30 @@ func runPersistedSlowQueryChange(t *testing.T, ready bool, runtimeGaps []string)
 		slices.Contains(checked.Proof.Reasons, "significant_contradiction") == ready {
 		t.Fatalf("probe references: %+v", checked.Proof)
 	}
-	if runtimeGaps != nil {
-		// Exercise the complete Evidence contract. Real Runtime batches still
-		// carry collection gaps and must not be promoted to COMPLETE.
+	if controls != noHostControls {
+		// Run the real Runtime collector against controlled metric and log responses.
 		samples := func(v float64) []prometheus.Sample {
 			return []prometheus.Sample{{Timestamp: start, Value: v}, {Timestamp: start.Add(time.Minute), Value: v}, {Timestamp: end, Value: v}}
 		}
-		hostMetric := func(v float64) runtimeconnector.Measurement {
-			return runtimeconnector.Measurement{SourceReference: "https://metrics.example.test/graph", Samples: samples(v)}
+		collector, err := runtimeconnector.NewCollector(diagnosisRuntimeMetrics(func(q datasource.NormalizedQuery) prometheus.Result {
+			values := map[string]float64{"prometheus.runtime.host.cpu.v1": .2, "prometheus.runtime.host.load.v1": .3, "prometheus.runtime.host.memory_available.v1": 2 << 30}
+			v, ok := values[q.TemplateID]
+			if !ok {
+				return prometheus.Result{Empty: true}
+			}
+			return prometheus.Result{TemplateID: q.TemplateID, TemplateVersion: q.Version, Service: q.Service, Environment: q.Environment, QueryType: datasource.QueryTypeRange,
+				Start: q.Start, End: q.End, Step: q.Step, HostScrapesChecked: controls == verifiedHostControls, SourceReference: "https://metrics.example.test/graph",
+				Series: []prometheus.Series{{Labels: map[string]string{"host_id": "private-node", "instance": "node:9100"}, Samples: samples(v)}}}
+		}), diagnosisRuntimeLogClient{result: loki.Result{SourceReference: "https://logs.example.test/query_range"}})
+		if err != nil {
+			t.Fatal(err)
 		}
-		batch := runtimeconnector.Result{Runtime: "docker-compose", Service: "checkout-api", Environment: "prod", HostID: "private-node", MappingVersion: 1, Start: start, End: end, Step: time.Minute,
-			Hosts: []runtimeconnector.Host{{HostID: "private-node", Instance: "node:9100", CPU: hostMetric(.2), Load: hostMetric(.3), MemoryAvailable: hostMetric(2 << 30), LastObservedAt: &end}}}
-		batch.Gaps = runtimeGaps
-		batch.Partial = len(runtimeGaps) > 0
+		batch, err := collector.Query(ctx, runtimeconnector.Target{}, runtimeconnector.Request{
+			Runtime: datasource.RuntimeDockerCompose, Service: "checkout-api", Environment: "prod", HostID: "private-node", MappingVersion: 1, Start: start, End: end, Step: time.Minute,
+		})
+		if err != nil || !batch.Partial || batch.CompleteHostGrid(end) != (controls == verifiedHostControls) {
+			t.Fatalf("unexpected Runtime coverage %v, %v", batch.Gaps, err)
+		}
 		records, _, err := repository.PersistRuntimeEvidence(ctx, batch, store.RuntimeEvidencePersistenceContext{InvestigationID: investigationID, ServiceID: serviceID, CollectedAt: end}, filter)
 		if err != nil {
 			t.Fatal(err)
@@ -208,7 +224,7 @@ func runPersistedSlowQueryChange(t *testing.T, ready bool, runtimeGaps []string)
 			want = diagnosis.ConfidenceHigh
 		}
 		full := read()
-		if batch.Partial {
+		if controls == uncheckedHostControls {
 			if full.Confidence != diagnosis.ConfidenceMedium || !slices.Equal(full.SupportEvidenceIDs, checked.SupportEvidenceIDs) || slices.Contains(full.Proof.Reasons, "sampled_slow_query_resource_controls") {
 				t.Fatalf("partial host controls: %+v", full.Proof)
 			}

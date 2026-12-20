@@ -76,6 +76,48 @@ func hostControlFixture(t *testing.T) AnalysisInput {
 	return input
 }
 
+func TestVerifiedHostControlWithPartialMemory(t *testing.T) {
+	input := hostControlFixture(t)
+	memory := input.Evidence[0]
+	memory.Completeness = "PARTIAL"
+	editMemoryRestartSummary(t, &memory, func(s *runtimeSummary) {
+		s.Partial = true
+		s.Gaps = []string{"exporter_scrape_freshness_unavailable"}
+	})
+	metadata, _, _ := registeredTemplate(memory)
+	for _, tc := range []struct {
+		name string
+		age  int
+		want bool
+	}{
+		{"verified", 15, true}, {"one unverified", 0, false}, {"looser bound", 30, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			metrics := make(map[queryMetadata][]Evidence)
+			for _, host := range input.Evidence[len(input.Evidence)-3:] {
+				key, _, _ := registeredTemplate(host)
+				var params map[string]any
+				if err := json.Unmarshal(host.QueryParameters, &params); err != nil {
+					t.Fatal(err)
+				}
+				age := 15
+				if key.TemplateID == hostCPUtemplateID {
+					age = tc.age
+				}
+				if age != 0 {
+					params["host_scrape_max_age_seconds"] = age
+				}
+				host.QueryParameters = marshalMemoryRestart(t, params)
+				metrics[key] = []Evidence{host}
+			}
+			available := alignedHostMetric(memory, metadata, metrics, hostMemoryTemplateID)
+			if ids := available.controlEvidenceIDs(memory, metadata, metrics); (len(ids) == 3) != tc.want {
+				t.Fatalf("host control IDs %v", ids)
+			}
+		})
+	}
+}
+
 func TestMemoryHostControl(t *testing.T) {
 	input := hostControlFixture(t)
 	result, err := Analyze(context.Background(), input)

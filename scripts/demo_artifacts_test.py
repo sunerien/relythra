@@ -1073,6 +1073,31 @@ class DemoRuntimeEvidenceTests(unittest.TestCase):
         self.assertEqual(request.call_count, 9)
         self.assertEqual(request.call_args_list[0].args, (28080, "/api/v1/investigations/demo-investigation/timeline?source_type=RUNTIME&limit=100"))
 
+    def test_verified_host_set_keeps_container_gaps(self):
+        timeline = runtime_timeline()
+        hosts = timeline["items"][:3]
+        for item in hosts:
+            item["completeness"] = "COMPLETE"
+            item["query_parameters"]["host_scrape_max_age_seconds"] = 15
+            item["value_summary"].update(partial=False, gaps=[], measurements=[{
+                "entity_type": "HOST", "entity_id": "demo-host", "host_id": "demo-host", "instance": "node:9100",
+                "measurement": {"samples": [{"timestamp": "2026-11-27T05:00:00Z", "value": 1}],
+                                "source_reference": item["raw_reference"]},
+            }])
+        assert_runtime_evidence_timeline(timeline, "demo-investigation", "demo-host")
+        for obj, key, value in ((hosts[0]["query_parameters"], "host_scrape_max_age_seconds", 16),
+                                (hosts[0]["value_summary"], "partial", True),
+                                (hosts[0]["value_summary"]["measurements"][0], "instance", "other"),
+                                (timeline["items"][3], "completeness", "COMPLETE")):
+            before = obj[key]
+            obj[key] = value
+            with self.assertRaises(AssertionError):
+                assert_runtime_evidence_timeline(timeline, "demo-investigation", "demo-host")
+            obj[key] = before
+        timeline["items"][0] = runtime_timeline()["items"][0]
+        with self.assertRaises(AssertionError):
+            assert_runtime_evidence_timeline(timeline, "demo-investigation", "demo-host")
+
     def test_runtime_timeline_requires_all_eight_host_scoped_records(self):
         timeline = runtime_timeline()
         items = assert_runtime_evidence_timeline(timeline, "demo-investigation", "demo-host")

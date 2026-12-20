@@ -1468,3 +1468,105 @@ func TestFromRuntimeRejectsInvalidReadinessBinding(t *testing.T) {
 		})
 	}
 }
+
+type hostGridFixture string
+
+func (caseName hostGridFixture) Query(_ context.Context, _ prometheus.Target, q datasource.NormalizedQuery) (prometheus.Result, error) {
+	result := prometheus.Result{TemplateID: q.TemplateID, TemplateVersion: q.Version, Service: q.Service, Environment: q.Environment, Start: q.Start, End: q.End, Step: q.Step, QueryType: "range", SourceReference: "https://metrics.example.test/api/v1/query_range"}
+	if q.Service != "host" {
+		result.Empty = true
+		return result, nil
+	}
+	result.HostScrapesChecked = true
+	series := prometheus.Series{Labels: map[string]string{"host_id": "host-1", "instance": "node:9100"}}
+	for ts := q.Start; !ts.After(q.End); ts = ts.Add(q.Step) {
+		series.Samples = append(series.Samples, prometheus.Sample{Timestamp: ts, Value: 1})
+	}
+	if q.TemplateID == "prometheus.runtime.host.load.v1" {
+		switch caseName {
+		case "payload truncated":
+			for i := range series.Samples {
+				series.Samples[i].Value = math.MaxFloat64
+			}
+		case "unchecked":
+			result.HostScrapesChecked = false
+		case "partial":
+			result.Partial = true
+		case "stale":
+			result.Stale = true
+		case "warning":
+			result.Warnings = []string{"partial"}
+		case "wrong scope":
+			result.Environment = "stage"
+		case "wrong instance":
+			series.Labels["instance"] = "other"
+		case "missing point":
+			series.Samples = series.Samples[1:]
+		case "off grid":
+			series.Samples[1].Timestamp = series.Samples[1].Timestamp.Add(time.Millisecond)
+		case "duplicate":
+			result.Series = append(result.Series, series)
+		case "future":
+			series.Samples[len(series.Samples)-1].Timestamp = q.End.Add(time.Second)
+		}
+	}
+	result.Series = append(result.Series, series)
+	return result, nil
+}
+
+func TestRuntimeHostScrapeCoverage(t *testing.T) {
+	_, metadata := runtimeObservation()
+	filter, err := redact.NewFilter()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"verified", "payload truncated", "unchecked", "partial", "stale", "warning", "wrong scope", "wrong instance", "missing point", "off grid", "duplicate", "future", "clipped", "unknown gap", "collected early"} {
+		t.Run(name, func(t *testing.T) {
+			collector, err := runtimeconnector.NewCollector(hostGridFixture(name), mappedPeerLogsFixture{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			end := metadata.CollectedAt.Add(-time.Minute + 345*time.Millisecond)
+			request := runtimeconnector.Request{Runtime: datasource.RuntimeDockerCompose, Service: "inventory", Environment: "demo",
+				MappingVersion: 1, HostID: "host-1", Start: end.Add(-4 * time.Minute), End: end, Step: time.Minute}
+			if name == "payload truncated" {
+				request.Step, request.MaxSeries, request.MaxPoints = 5*time.Second, 1, 1000
+				request.Start = end.Add(-999 * request.Step)
+			}
+			batch, err := collector.Query(context.Background(), runtimeconnector.Target{}, request)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if name == "clipped" {
+				batch.Gaps = append(batch.Gaps, "runtime_window_clipped")
+			}
+			if name == "unknown gap" {
+				batch.Gaps = append(batch.Gaps, "unknown")
+			}
+			meta := metadata
+			if name == "collected early" {
+				meta.CollectedAt = end.Add(-time.Second)
+			}
+			records, err := FromRuntimeResult(context.Background(), batch, meta, filter)
+			if err != nil || len(records) != 8 || !batch.Partial {
+				t.Fatalf("batch: %+v, error %v", batch, err)
+			}
+			for i, record := range records {
+				var summary runtimeValueSummary
+				var query struct {
+					MaxAge int `json:"host_scrape_max_age_seconds"`
+				}
+				if json.Unmarshal(record.ValueSummary, &summary) != nil || json.Unmarshal(record.QueryParameters, &query) != nil {
+					t.Fatal("invalid metadata")
+				}
+				if i < 3 && name == "verified" {
+					if record.Completeness != "COMPLETE" || summary.Partial || len(summary.Gaps) != 0 || query.MaxAge != 15 || !summary.SourceReferenceAvailable {
+						t.Fatalf("missing host proof: %s %s %s", record.Completeness, record.QueryParameters, record.ValueSummary)
+					}
+				} else if record.Completeness == "COMPLETE" || !summary.Partial || len(summary.Gaps) == 0 || query.MaxAge != 0 {
+					t.Fatalf("overstated %s: %s %s", record.IndependenceGroup, record.Completeness, record.ValueSummary)
+				}
+			}
+		})
+	}
+}
