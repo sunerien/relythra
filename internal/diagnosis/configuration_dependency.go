@@ -118,37 +118,11 @@ func configurationReadyInstance(item Evidence, scope ServiceScope, version strin
 	return &configurationProbes{labels: labels, first: series.Samples[0].Timestamp, last: series.Samples[points-1].Timestamp, step: step}
 }
 
-func configurationErrorPage(item Evidence) []loki.Entry {
-	var query struct {
-		FirstPage bool    `json:"first_page"`
-		Direction string  `json:"direction"`
-		Severity  *string `json:"severity"`
-		Limit     int     `json:"limit"`
-	}
-	var page struct {
-		lokiSummary
-		Warnings []string `json:"warnings"`
-		HasMore  *bool    `json:"has_more"`
-		Partial  *bool    `json:"partial"`
-		Empty    *bool    `json:"empty"`
-		TimeSkew *bool    `json:"time_skew"`
-	}
-	// A final continuation page also has no next cursor. Historical pages
-	// without explicit first-page provenance cannot establish full coverage.
-	if json.Unmarshal(item.QueryParameters, &query) != nil || !query.FirstPage || query.Direction != "backward" || query.Severity == nil || *query.Severity != "" ||
-		query.Limit > datasource.DefaultQueryLimit || json.Unmarshal(item.ValueSummary, &page) != nil || len(page.Warnings) > 0 ||
-		page.HasMore == nil || *page.HasMore || page.Partial == nil || *page.Partial || page.Empty == nil || *page.Empty || page.TimeSkew == nil || *page.TimeSkew ||
-		len(page.Entries) < 2 || len(page.Entries) > query.Limit {
-		return nil
-	}
-	return page.Entries
-}
-
 // Both templates return the same descending sequence. An unknown error in
 // either page is enough to withhold the check, even if its text looks benign.
 func (probes *configurationProbes) sameConfigurationErrors(config, general Evidence, finished time.Time) bool {
-	logs, errors := configurationErrorPage(config), configurationErrorPage(general)
-	if len(logs) == 0 || len(logs) != len(errors) {
+	logs, errors := completeLokiPage(config), completeLokiPage(general)
+	if len(logs) < 2 || len(logs) != len(errors) {
 		return false
 	}
 	first, last := logs[len(logs)-1].Timestamp, logs[0].Timestamp

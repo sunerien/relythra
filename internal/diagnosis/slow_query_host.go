@@ -23,7 +23,12 @@ func slowQueryHostPressureIDs(rises []slowQueryRise, matched map[time.Time]bool,
 	return uniqueSorted(ids)
 }
 
-func concurrentHostPressure(host string, times map[time.Time]bool, grid *serviceMetricGrid, metrics map[queryMetadata][]Evidence, scope ServiceScope) []string {
+type slowQueryHost struct {
+	cpu, available, load *hostMetricCurve
+	complete             bool
+}
+
+func alignedSlowQueryHost(host string, grid *serviceMetricGrid, metrics map[queryMetadata][]Evidence, scope ServiceScope) *slowQueryHost {
 	// Loki carries no mapping version. Never pick a preferred version or
 	// correction when the same host and service have multiple snapshots.
 	var metadata queryMetadata
@@ -55,6 +60,17 @@ func concurrentHostPressure(host string, times map[time.Time]bool, grid *service
 	if cpu == nil || available == nil || load == nil || cpu.controlInstance == "" || cpu.controlInstance != available.controlInstance || cpu.controlInstance != load.controlInstance {
 		return nil
 	}
+	// alignedHostMetric requires every control series to have the same
+	// completeness as the anchor. Only counterevidence may use a partial batch.
+	return &slowQueryHost{cpu: cpu, available: available, load: load, complete: anchor.Completeness == "COMPLETE"}
+}
+
+func concurrentHostPressure(host string, times map[time.Time]bool, grid *serviceMetricGrid, metrics map[queryMetadata][]Evidence, scope ServiceScope) []string {
+	curves := alignedSlowQueryHost(host, grid, metrics, scope)
+	if curves == nil {
+		return nil
+	}
+	cpu, available, load := curves.cpu, curves.available, curves.load
 	for i := 2; i < len(cpu.samples); i++ {
 		if !times[cpu.samples[i-2].Timestamp.UTC()] {
 			continue

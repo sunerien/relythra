@@ -14,6 +14,7 @@ import (
 	"github.com/Weiki886/relythra/internal/connector/github"
 	"github.com/Weiki886/relythra/internal/connector/loki"
 	"github.com/Weiki886/relythra/internal/connector/prometheus"
+	runtimeconnector "github.com/Weiki886/relythra/internal/connector/runtime"
 	"github.com/Weiki886/relythra/internal/diagnosis"
 	"github.com/Weiki886/relythra/internal/evidence"
 	"github.com/Weiki886/relythra/internal/security/redact"
@@ -21,11 +22,21 @@ import (
 )
 
 func TestPersistedSlowQueryChange(t *testing.T) {
-	t.Run("ready", func(t *testing.T) { runPersistedSlowQueryChange(t, true) })
-	t.Run("failed", func(t *testing.T) { runPersistedSlowQueryChange(t, false) })
+	t.Run("ready", func(t *testing.T) { runPersistedSlowQueryChange(t, true, nil) })
+	t.Run("failed", func(t *testing.T) { runPersistedSlowQueryChange(t, false, nil) })
 }
 
-func runPersistedSlowQueryChange(t *testing.T, ready bool) {
+func TestPersistedSlowQueryControls(t *testing.T) {
+	t.Run("complete", func(t *testing.T) { runPersistedSlowQueryChange(t, true, []string{}) })
+	t.Run("failed probe", func(t *testing.T) { runPersistedSlowQueryChange(t, false, []string{}) })
+	t.Run("runtime gaps", func(t *testing.T) {
+		runPersistedSlowQueryChange(t, true, []string{"exporter_scrape_freshness_unavailable", "healthy_peer_evidence_unavailable"})
+	})
+}
+
+// A nil gap list exercises the original wait counters. A non-nil list
+// supplies the Runtime batch for the resource control scenario.
+func runPersistedSlowQueryChange(t *testing.T, ready bool, runtimeGaps []string) {
 	t.Helper()
 	db := openDiagnosisTestDB(t)
 	ctx := context.Background()
@@ -148,6 +159,73 @@ func runPersistedSlowQueryChange(t *testing.T, ready bool) {
 		checked.Proof.IndependentSourceGroupCount != 3 || !slices.Contains(checked.Proof.Reasons, "deployed_query_change_matched") ||
 		slices.Contains(checked.Proof.Reasons, "significant_contradiction") == ready {
 		t.Fatalf("probe references: %+v", checked.Proof)
+	}
+	if runtimeGaps != nil {
+		// Exercise the complete Evidence contract. Real Runtime batches still
+		// carry collection gaps and must not be promoted to COMPLETE.
+		samples := func(v float64) []prometheus.Sample {
+			return []prometheus.Sample{{Timestamp: start, Value: v}, {Timestamp: start.Add(time.Minute), Value: v}, {Timestamp: end, Value: v}}
+		}
+		hostMetric := func(v float64) runtimeconnector.Measurement {
+			return runtimeconnector.Measurement{SourceReference: "https://metrics.example.test/graph", Samples: samples(v)}
+		}
+		batch := runtimeconnector.Result{Runtime: "docker-compose", Service: "checkout-api", Environment: "prod", HostID: "private-node", MappingVersion: 1, Start: start, End: end, Step: time.Minute,
+			Hosts: []runtimeconnector.Host{{HostID: "private-node", Instance: "node:9100", CPU: hostMetric(.2), Load: hostMetric(.3), MemoryAvailable: hostMetric(2 << 30), LastObservedAt: &end}}}
+		batch.Gaps = runtimeGaps
+		batch.Partial = len(runtimeGaps) > 0
+		records, _, err := repository.PersistRuntimeEvidence(ctx, batch, store.RuntimeEvidencePersistenceContext{InvestigationID: investigationID, ServiceID: serviceID, CollectedAt: end}, filter)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, item := range records {
+			if strings.HasPrefix(item.IndependenceGroup, "prometheus:prometheus.runtime.host.") {
+				wantSupport = append(wantSupport, item.ID)
+			}
+		}
+		save := func(template, unit string, value float64) string {
+			t.Helper()
+			metric := probe
+			metric.TemplateID, metric.Unit, metric.Query = template, unit, "private "+template
+			labels := probe.Series[0].Labels
+			if unit == "requests_per_second" {
+				labels = map[string]string{"route": "/stock"}
+			}
+			metric.Series = []prometheus.Series{{Labels: labels, Samples: samples(value)}}
+			return persist(evidence.FromPrometheusResult(ctx, metric, evidence.PrometheusEvidenceContext{InvestigationID: investigationID, EntityType: "SERVICE", EntityID: serviceID, CollectedAt: end}, filter))
+		}
+		wantSupport = append(wantSupport, save("prometheus.service.request_rate.v1", "requests_per_second", 12))
+		for _, kind := range []string{"pool", "lock", "io"} {
+			wantSupport = append(wantSupport, save("prometheus.database."+kind+"_waits.v1", "waits", 2))
+		}
+		wantSupport = append(wantSupport, save("prometheus.database.cpu_pressure.v1", "percent", .25))
+		if before := read(); before.Confidence != diagnosis.ConfidenceMedium || slices.Contains(before.Proof.Reasons, "sampled_slow_query_resource_controls") {
+			t.Fatalf("incomplete controls: %+v", before.Proof)
+		}
+		wantSupport = append(wantSupport, save("prometheus.database.io_pressure.v1", "percent", 0))
+		slices.Sort(wantSupport)
+		want := diagnosis.ConfidenceMedium
+		if ready {
+			want = diagnosis.ConfidenceHigh
+		}
+		full := read()
+		if batch.Partial {
+			if full.Confidence != diagnosis.ConfidenceMedium || !slices.Equal(full.SupportEvidenceIDs, checked.SupportEvidenceIDs) || slices.Contains(full.Proof.Reasons, "sampled_slow_query_resource_controls") {
+				t.Fatalf("partial host controls: %+v", full.Proof)
+			}
+			return
+		}
+		if len(wantSupport)+len(wantCounter) != 15 || full.Confidence != want || full.Proof.Confidence != want || !slices.Equal(full.SupportEvidenceIDs, wantSupport) ||
+			!slices.Equal(full.Proof.SupportEvidenceIDs, wantSupport) || !slices.Equal(full.ContradictEvidenceIDs, wantCounter) ||
+			!slices.Equal(full.Proof.IndependentSourceGroups, []string{"deployment", "loki", "prometheus"}) ||
+			!slices.Contains(full.Proof.Reasons, "sampled_slow_query_resource_controls") || full.TriggerChange != "" {
+			t.Fatalf("complete controls: %+v", full.Proof)
+		}
+		save("prometheus.database.io_pressure.v1", "percent", 12)
+		if ambiguous := read(); ambiguous.Confidence != diagnosis.ConfidenceMedium || slices.Contains(ambiguous.Proof.Reasons, "sampled_slow_query_resource_controls") ||
+			!slices.Equal(ambiguous.SupportEvidenceIDs, checked.SupportEvidenceIDs) {
+			t.Fatalf("conflicting pressure snapshot: %+v", ambiguous.Proof)
+		}
+		return
 	}
 	// A second snapshot cannot be used to choose a more favorable verdict.
 	probe.Series[0].Samples[1].Value = 1 - probe.Series[0].Samples[1].Value
