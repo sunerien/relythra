@@ -262,6 +262,11 @@ func TestDiagnosisFromPersistedConfigurationErrorEvidence(t *testing.T) {
 }
 
 func TestDiagnosisFromPersistedHostResourceEvidence(t *testing.T) {
+	t.Run("aligned", func(t *testing.T) { checkPersistedHostPressure(t, true) })
+	t.Run("disjoint trends", func(t *testing.T) { checkPersistedHostPressure(t, false) })
+}
+
+func checkPersistedHostPressure(t *testing.T, aligned bool) {
 	db := openDiagnosisTestDB(t)
 	ctx := context.Background()
 	investigationID, serviceID := insertDiagnosisFixture(t, db)
@@ -288,6 +293,12 @@ func TestDiagnosisFromPersistedHostResourceEvidence(t *testing.T) {
 		}},
 		Containers: []runtimeconnector.Container{}, Events: []runtimeconnector.Event{}, Gaps: []string{}, Failures: []runtimeconnector.CollectionFailure{},
 	}
+	runtimeResult.Step = time.Minute
+	if !aligned {
+		for i := range runtimeResult.Hosts[0].Load.Samples {
+			runtimeResult.Hosts[0].Load.Samples[i].Timestamp = start.Add(time.Duration(i+3) * time.Minute)
+		}
+	}
 	_, normalizeErr := evidence.FromRuntimeResult(ctx, runtimeResult, evidence.RuntimeEvidenceContext{InvestigationID: investigationID, CollectedAt: start.Add(11 * time.Minute)}, filter)
 	if normalizeErr != nil {
 		t.Fatalf("normalize runtime test result: %v", normalizeErr)
@@ -310,6 +321,12 @@ func TestDiagnosisFromPersistedHostResourceEvidence(t *testing.T) {
 		t.Fatal(err)
 	}
 	result := envelope.Data
+	if !aligned {
+		if result.Status != diagnosis.StatusInconclusive || len(result.Candidates) != 0 || !slices.Contains(result.MissingRequirements, "aligned_host_resource_samples") {
+			t.Fatalf("misaligned trends generated host pressure: %+v", result)
+		}
+		return
+	}
 	if result.RuleSetVersion != diagnosis.RuleSetVersion || result.Status != diagnosis.StatusCandidatesFound || len(result.Candidates) != 1 {
 		t.Fatalf("persisted host resource Evidence result = %+v", result)
 	}
@@ -326,6 +343,10 @@ func TestDiagnosisFromPersistedHostResourceEvidence(t *testing.T) {
 	slices.Sort(expectedIDs)
 	if !reflect.DeepEqual(candidate.SupportEvidenceIDs, expectedIDs) {
 		t.Fatalf("support Evidence IDs = %v, want %v", candidate.SupportEvidenceIDs, expectedIDs)
+	}
+	window := candidate.HostPressureWindow
+	if window == nil || !window.Start.Equal(start.Add(time.Minute)) || !window.Middle.Equal(start.Add(2*time.Minute)) || !window.End.Equal(start.Add(3*time.Minute)) {
+		t.Fatalf("unexpected persisted host window %+v", window)
 	}
 	for _, private := range []string{"private-host-resource-query", "node:9100", "prometheus.runtime.host.cpu.v1"} {
 		if strings.Contains(response.Body.String(), private) {
