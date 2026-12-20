@@ -22,7 +22,7 @@ import (
 )
 
 const (
-	RuleSetVersion               = "v0.38.0"
+	RuleSetVersion               = "v0.39.0"
 	RuleSlowQueryLatency         = "slow-query-latency-correlation.v1"
 	RuleContainerMemoryGrowth    = "container-memory-growth-trend.v1"
 	RuleConfigurationErrorSignal = "configuration-error-log-signal.v1"
@@ -100,6 +100,7 @@ type Candidate struct {
 	MissingRequirements        []string              `json:"missing_requirements"`
 	TriggerChange              string                `json:"trigger_change,omitempty"`
 	PeerComparison             *PeerMemoryComparison `json:"peer_memory_comparison,omitempty"`
+	HostOOMWindows             []HostOOMWindow       `json:"host_oom_windows,omitempty"`
 	HostPressureWindow         *HostPressureWindow   `json:"host_pressure_window,omitempty"`
 	Proof                      *ProofEvaluation      `json:"proof,omitempty"`
 	latencyLogPairs            []latencyLogEvidencePair
@@ -171,6 +172,7 @@ type lokiSummary struct {
 }
 
 type runtimeMeasurementObservation struct {
+	InstanceID       string                       `json:"instance_id,omitempty"`
 	Instance         string                       `json:"instance,omitempty"`
 	ReadinessBinding json.RawMessage              `json:"readiness_binding,omitempty"`
 	EntityType       string                       `json:"entity_type"`
@@ -1061,6 +1063,9 @@ func attachCandidateProof(candidate *Candidate, input AnalysisInput, serviceLate
 			candidate.SupportEvidenceIDs = appendUnique(candidate.SupportEvidenceIDs, proofIDs...)
 			sort.Strings(candidate.SupportEvidenceIDs)
 		}
+		if candidate.FaultType == ProofFaultRuntimeResource && id == "matching_runtime_event" {
+			candidate.HostOOMWindows, proofIDs = hostOOMWindows(*candidate, evidenceByID, comparisonMetrics, scope, investigationID)
+		}
 		if id == "dependency_probes_ready" && sqlChecks.probeID != "" {
 			status, proofIDs = sqlChecks.probeStatus, []string{sqlChecks.probeID}
 			if status == ProofStatusSatisfied {
@@ -1134,6 +1139,12 @@ func attachCandidateProof(candidate *Candidate, input AnalysisInput, serviceLate
 	proof, err := EvaluateProofs(proofInput)
 	if err != nil {
 		return err
+	}
+	if len(candidate.HostOOMWindows) > 0 {
+		candidate.SupportEvidenceIDs = slices.Clone(proof.SupportEvidenceIDs)
+		proof.Reasons = append(proof.Reasons, "host_pressure_followed_by_oom_window")
+		sort.Strings(proof.Reasons)
+		proof.Explanation += " Mapped container memory grew at the three host pressure samples before a positive five-minute OOM estimate. The metrics share one source. Exact event times, counts and causality remain unknown."
 	}
 	if candidate.FaultType == ProofFaultConfiguration {
 		candidate.SupportEvidenceIDs = uniqueSorted(append(candidate.SupportEvidenceIDs, proof.SupportEvidenceIDs...))
