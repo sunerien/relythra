@@ -57,7 +57,7 @@ func compareHostReadiness(windows []HostOOMWindow, memory, starts, estimates *ho
 	if len(bindings) != len(memory.observations) {
 		return nil, false
 	}
-	series := indexInstanceSeries(probe, runtimeMetricStep(memory.item), scope, func(s instanceSeries, start time.Time, step time.Duration, n int) bool {
+	series := indexInstanceSeries(probe, runtimeMetricStep(memory.item), scope, q.HostID, func(s instanceSeries, start time.Time, step time.Duration, n int) bool {
 		return s.readyAtAllSamples(start, step, n) != nil
 	})
 	if len(series) != len(bindings) {

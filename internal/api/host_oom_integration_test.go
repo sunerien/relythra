@@ -180,11 +180,14 @@ func persistHostReadiness(t *testing.T, repo *store.Postgres, filter *redact.Fil
 	t.Helper()
 	metric := prometheus.Result{TemplateID: "prometheus.service.readiness.v1", TemplateVersion: 1, Service: "checkout-api", Environment: "prod", QueryType: "range", Unit: "boolean",
 		Query: "fixed readiness query", SourceReference: "https://metrics.example.test/private-query", Start: start, End: end, Step: 2 * time.Minute}
-	for _, name := range []string{"private-peer", "private-target"} {
-		series := prometheus.Series{Labels: map[string]string{"project": "diagnosis", "service": "checkout-api", "env": "prod", "runtime_type": "docker-compose", "host_id": host, "container": name, "release": "private-release"}}
+	// Readiness is queried service-wide, while Runtime maps just one host.
+	for _, instance := range []struct{ host, name string }{
+		{host, "private-peer"}, {host, "private-target"}, {"other-host", "private-peer"},
+	} {
+		series := prometheus.Series{Labels: map[string]string{"project": "diagnosis", "service": "checkout-api", "env": "prod", "runtime_type": "docker-compose", "host_id": instance.host, "container": instance.name, "release": "private-release"}}
 		for at := start; !at.After(end); at = at.Add(metric.Step) {
 			value := 1.0
-			if at.Equal(end) && (uniform || name == "private-target") {
+			if at.Equal(end) && instance.host == host && (uniform || instance.name == "private-target") {
 				value = 0
 			}
 			series.Samples = append(series.Samples, prometheus.Sample{Timestamp: at, Value: value})

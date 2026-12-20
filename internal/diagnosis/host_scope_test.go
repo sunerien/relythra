@@ -3,6 +3,7 @@ package diagnosis
 import (
 	"context"
 	"encoding/json"
+	"maps"
 	"reflect"
 	"slices"
 	"strings"
@@ -104,6 +105,9 @@ func TestHostPressureReadinessScope(t *testing.T) {
 		control      bool
 	}{
 		{"isolated", ProofStatusSatisfied, true}, {"first interior point", ProofStatusSatisfied, true},
+		{"isolated across hosts", ProofStatusSatisfied, true}, {"uniform across hosts", ProofStatusContradicted, false},
+		{"sparse remote grid", ProofStatusSatisfied, true}, {"duplicate remote probe", ProofStatusSatisfied, true},
+		{"peer on wrong host", ProofStatusMissing, false}, {"extra local probe", ProofStatusMissing, false},
 		{"uniform", ProofStatusContradicted, false}, {"later uniform", ProofStatusContradicted, false},
 		{"peer memory rises", ProofStatusSatisfied, false}, {"peer positive OOM", ProofStatusSatisfied, false},
 		{"target always ready", ProofStatusMissing, false}, {"left boundary", ProofStatusMissing, false},
@@ -129,6 +133,28 @@ func TestHostPressureReadinessScope(t *testing.T) {
 				editMemoryRestartSummary(t, &input.Evidence[index], func(s *runtimeSummary) { fn(&s.Measurements[1]) })
 			}
 			switch tc.name {
+			case "isolated across hosts", "uniform across hosts", "extra local probe", "sparse remote grid", "duplicate remote probe":
+				// Container names may repeat on different hosts.
+				extra := probes.Series[1]
+				extra.Labels = maps.Clone(extra.Labels)
+				extra.Samples = slices.Clone(peer)
+				extra.Labels["host_id"] = "other-host"
+				switch tc.name {
+				case "isolated across hosts":
+					extra.Samples[7].Value = 0
+				case "uniform across hosts":
+					peer[7].Value = 0
+				case "sparse remote grid":
+					extra.Samples = extra.Samples[1:]
+				case "duplicate remote probe":
+					probes.Series = append(probes.Series, extra)
+				case "extra local probe":
+					extra.Labels["host_id"] = ruleTestHostID
+					extra.Labels["container"] = "private-extra"
+				}
+				probes.Series = append(probes.Series, extra)
+			case "peer on wrong host":
+				probes.Series[1].Labels["host_id"] = "other-host"
 			case "first interior point":
 				target[3].Value = 0
 			case "uniform":

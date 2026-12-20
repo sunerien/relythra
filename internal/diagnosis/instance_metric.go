@@ -47,11 +47,12 @@ type instanceKey struct{ host, container string }
 // Instance signals must match the same scope and complete latency grid.
 // Reject ambiguous peers before looking up any particular slow query.
 func indexSlowQueryInstances(item Evidence, grid *serviceMetricGrid, scope ServiceScope, valid func(instanceSeries, time.Time, time.Duration, int) bool) map[instanceKey]instanceSeries {
-	return indexInstanceSeries(item, grid.step, scope, valid)
+	return indexInstanceSeries(item, grid.step, scope, "", valid)
 }
 
 // Runtime and application signals use the same instance labels and sampling contract.
-func indexInstanceSeries(item Evidence, step time.Duration, scope ServiceScope, valid func(instanceSeries, time.Time, time.Duration, int) bool) map[instanceKey]instanceSeries {
+// An empty hostID keeps the service-wide scope used by slow-query checks.
+func indexInstanceSeries(item Evidence, step time.Duration, scope ServiceScope, hostID string, valid func(instanceSeries, time.Time, time.Duration, int) bool) map[instanceKey]instanceSeries {
 	if step <= 0 {
 		return nil
 	}
@@ -71,8 +72,15 @@ func indexInstanceSeries(item Evidence, step time.Duration, scope ServiceScope, 
 		binding := datasource.ReadinessBinding{Container: labels["container"], Release: labels["release"]}
 		key := instanceKey{labels["host_id"], binding.Container}
 		if len(labels) != 7 || labels["project"] != scope.ProjectSlug || labels["service"] != scope.ServiceSlug || labels["env"] != scope.Environment ||
-			labels["runtime_type"] != "docker-compose" || !validHostID(key.host) || !binding.Valid() ||
-			!valid(series, item.ObservedStart, step, points) {
+			labels["runtime_type"] != "docker-compose" || !validHostID(key.host) || !binding.Valid() {
+			return nil
+		}
+		// Readiness is queried service-wide. Check snapshot limits and labels
+		// globally, but require unique, complete peers only on the selected host.
+		if hostID != "" && key.host != hostID {
+			continue
+		}
+		if !valid(series, item.ObservedStart, step, points) {
 			return nil
 		}
 		// Two releases under one container name are ambiguous, even if one matches.
