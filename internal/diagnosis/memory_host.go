@@ -23,9 +23,10 @@ type HostMemoryDecline struct {
 }
 
 type hostMetricCurve struct {
-	hostID, evidenceID string
-	controlInstance    string
-	samples            []prometheusconnector.Sample
+	hostID, evidenceID       string
+	controlInstance          string
+	verifiedForPartialMemory bool
+	samples                  []prometheusconnector.Sample
 }
 
 // Match the full runtime scope and window before checking quality. Two
@@ -59,7 +60,7 @@ func alignedHostMetric(memory Evidence, metadata queryMetadata, metrics map[quer
 	if !ok {
 		return nil
 	}
-	// Runtime always carries batch gaps for exporter freshness and peer health.
+	// Older snapshots can carry gaps for exporter freshness and peer health.
 	// Require one intact host measurement even when other metrics are missing.
 	var summary runtimeSummary
 	if json.Unmarshal(host.ValueSummary, &summary) != nil || len(summary.Measurements) != 1 ||
@@ -79,9 +80,16 @@ func alignedHostMetric(memory Evidence, metadata queryMetadata, metrics map[quer
 	curve := &hostMetricCurve{hostID: metadata.HostID, evidenceID: host.ID, samples: samples}
 	// Preserve the descriptive comparison for older snapshots. Formal
 	// controls also need an identifiable scrape instance and a unique grid.
+	templateIsMemory := metadata.TemplateID == "prometheus.runtime.container.memory.v1"
 	metadata.TemplateID = template
 	last := samples[len(samples)-1].Timestamp
-	if len(metrics[metadata]) == 1 && host.Completeness == memory.Completeness && allowsMemoryTiming(host.Completeness, summary) &&
+	if host.Completeness == "COMPLETE" && memory.Completeness == "PARTIAL" && templateIsMemory {
+		var q struct {
+			MaxAge int `json:"host_scrape_max_age_seconds"`
+		}
+		curve.verifiedForPartialMemory = json.Unmarshal(host.QueryParameters, &q) == nil && q.MaxAge == prometheusconnector.HostScrapeMaxAgeSeconds
+	}
+	if len(metrics[metadata]) == 1 && (host.Completeness == memory.Completeness || curve.verifiedForPartialMemory) && allowsMemoryTiming(host.Completeness, summary) &&
 		explicitMemorySampleValues(host) &&
 		strings.TrimSpace(obs.Instance) != "" && strings.TrimSpace(m.SourceReference) != "" &&
 		obs.LastObservedAt != nil && obs.LastObservedAt.Equal(last) && m.Delay == host.ObservedEnd.Sub(last) &&
@@ -99,7 +107,8 @@ func (available *hostMetricCurve) controlEvidenceIDs(memory Evidence, metadata q
 	}
 	cpu := alignedHostMetric(memory, metadata, metrics, hostCPUtemplateID)
 	load := alignedHostMetric(memory, metadata, metrics, hostLoadTemplateID)
-	if cpu == nil || load == nil || cpu.controlInstance != available.controlInstance || load.controlInstance != available.controlInstance {
+	if cpu == nil || load == nil || cpu.controlInstance != available.controlInstance || load.controlInstance != available.controlInstance ||
+		cpu.verifiedForPartialMemory != available.verifiedForPartialMemory || load.verifiedForPartialMemory != available.verifiedForPartialMemory {
 		return nil
 	}
 	for i, point := range available.samples {

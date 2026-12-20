@@ -24,6 +24,8 @@ type RuntimeEvidenceContext struct {
 }
 
 type runtimeQueryParameters struct {
+	HostScrapeMaxAgeSeconds int `json:"host_scrape_max_age_seconds,omitempty"`
+
 	Runtime          datasource.RuntimeType `json:"runtime"`
 	Service          string                 `json:"service"`
 	Environment      string                 `json:"environment"`
@@ -223,6 +225,7 @@ func FromRuntimeResult(ctx context.Context, result runtimeconnector.Result, meta
 	if err := sortRuntimeObservations(oomWindows); err != nil {
 		return nil, err
 	}
+	completeHost := result.CompleteHostGrid(metadata.CollectedAt) && hostSummariesFit(buckets[:3])
 	gaps := append([]string{}, result.Gaps...)
 	sort.Strings(gaps)
 	records := make([]Record, 0, len(templates))
@@ -248,7 +251,12 @@ func FromRuntimeResult(ctx context.Context, result runtimeconnector.Result, meta
 		if template == "prometheus.runtime.container.oom_events.v1" {
 			summary.OOMWindowObservations = oomWindows
 		}
-		partial := result.Partial || len(gaps) > 0
+		verifiedHost := completeHost && strings.HasPrefix(template, "prometheus.runtime.host.")
+		if verifiedHost {
+			summary.Partial = false
+			summary.Gaps = []string{}
+		}
+		partial := summary.Partial || len(summary.Gaps) > 0
 		hasData, hasEmpty := false, false
 		reference := ""
 		for j := range summary.Measurements {
@@ -311,6 +319,9 @@ func FromRuntimeResult(ctx context.Context, result runtimeconnector.Result, meta
 		}
 		query := runtimeQueryParameters{Runtime: result.Runtime, Service: result.Service, Environment: result.Environment,
 			HostID: result.HostID, MappingVersion: result.MappingVersion, TemplateID: template, TemplateVersion: 1, UnderlyingSource: origin, TimeBasis: basis}
+		if verifiedHost && completeness == CompletenessComplete {
+			query.HostScrapeMaxAgeSeconds = prometheus.HostScrapeMaxAgeSeconds
+		}
 		if origin == SourcePrometheus && result.Step != 0 {
 			query.Step = result.Step.String()
 		}
@@ -337,6 +348,20 @@ func FromRuntimeResult(ctx context.Context, result runtimeconnector.Result, meta
 		records = append(records, record)
 	}
 	return records, nil
+}
+
+// Preflight the three host records together. A later payload reduction
+// in just one template must withhold verification from the whole set.
+func hostSummariesFit(hosts [][]runtimeMeasurementObservation) bool {
+	for _, observations := range hosts {
+		encoded, err := json.Marshal(runtimeValueSummary{
+			Measurements: observations, Events: []runtimeconnector.Event{}, Gaps: []string{}, SourceReferenceAvailable: true,
+		})
+		if err != nil || len(encoded) > maxJSONBytes {
+			return false
+		}
+	}
+	return true
 }
 
 func boundRuntimeValueSummary(summary *runtimeValueSummary) (bool, error) {

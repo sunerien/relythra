@@ -100,6 +100,9 @@ type Series struct {
 }
 
 type Result struct {
+	// HostScrapesChecked is local provenance from the fixed host queries.
+	HostScrapesChecked bool `json:"-"`
+
 	TemplateID      string        `json:"template_id"`
 	TemplateVersion int           `json:"template_version"`
 	Service         string        `json:"service,omitempty"`
@@ -276,6 +279,7 @@ func (connector *Connector) Query(ctx context.Context, target Target, query data
 	if len(result.Warnings) > 0 {
 		result.Partial = true
 	}
+	hostQuery := strings.HasPrefix(query.TemplateID, "prometheus.runtime.host.")
 	totalPoints := 0
 	allSeriesStale := true
 	staleAfter := max(2*query.Step, 2*time.Minute)
@@ -296,6 +300,11 @@ func (connector *Connector) Query(ctx context.Context, target Target, query data
 			result.Partial = true
 			addWarning(&result.Warnings, "one or more series had no valid samples")
 			continue
+		}
+		if hostQuery && (len(series.Samples) != len(rawSeries.Values) || !validHostGrid(series, query, queryType)) {
+			// Retain partial observations for inspection, never as complete controls.
+			result.Partial = true
+			addWarning(&result.Warnings, "invalid host identity or incomplete sample grid")
 		}
 		if metric, _, _ := instanceMetric(query.TemplateID); metric != "" {
 			labels, ok := instanceLabels(series.Labels, query)
@@ -344,6 +353,7 @@ func (connector *Connector) Query(ctx context.Context, target Target, query data
 	}
 	result.Empty = len(result.Series) == 0
 	result.Stale = !result.Empty && allSeriesStale
+	result.HostScrapesChecked = hostQuery && queryType == datasource.QueryTypeRange && !result.Empty && !result.Partial && !result.Stale
 	return result, nil
 }
 
@@ -579,11 +589,11 @@ func buildExpression(query datasource.NormalizedQuery) (string, string, error) {
 	case "prometheus.runtime.container.start_time.v1":
 		return "max by (id, host_id, mapping_status, container_label_com_docker_compose_service) (container_start_time_seconds{" + selector + "})", "unix_seconds", nil
 	case "prometheus.runtime.host.cpu.v1":
-		return "sum by (host_id, instance) (rate(node_cpu_seconds_total{" + selector + ",mode!=\"idle\"}[5m]))", "cores", nil
+		return hostExpression("node_cpu_seconds_total{"+selector+`,mode!="idle"}`, true), "cores", nil
 	case "prometheus.runtime.host.memory_available.v1":
-		return "max by (host_id, instance) (node_memory_MemAvailable_bytes{" + selector + "})", "bytes", nil
+		return hostExpression("node_memory_MemAvailable_bytes{"+selector+"}", false), "bytes", nil
 	case "prometheus.runtime.host.load.v1":
-		return "max by (host_id, instance) (node_load1{" + selector + "})", "load_average", nil
+		return hostExpression("node_load1{"+selector+"}", false), "load_average", nil
 	default:
 		return "", "", errors.New("template is not registered for Prometheus execution")
 	}

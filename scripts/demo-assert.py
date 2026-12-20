@@ -550,6 +550,7 @@ def runtime_evidence(investigation_id, host_id, baseline_path=None):
             assert isinstance(evidence, dict) and evidence.get("id") == item["id"], f"Runtime {template} Evidence deep link"
             assert evidence.get("investigation_id") == investigation_id, f"Runtime {template} deep link investigation ownership"
             assert evidence.get("source_type") == "RUNTIME", f"Runtime {template} deep link source"
+            assert evidence.get("completeness") == item["completeness"], f"Runtime {template} deep link completeness"
             assert evidence.get("entity_type") == "HOST" and evidence.get("entity_id") == host_id, f"Runtime {template} deep link host ownership"
             assert evidence.get("query_parameters") == item.get("query_parameters"), f"Runtime {template} deep link query metadata"
             assert evidence.get("value_summary") == item.get("value_summary"), f"Runtime {template} deep link summary"

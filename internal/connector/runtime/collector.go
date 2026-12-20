@@ -141,6 +141,8 @@ type CollectionFailure struct {
 }
 
 type Result struct {
+	hostScrapesChecked bool
+
 	Runtime        datasource.RuntimeType `json:"runtime"`
 	Service        string                 `json:"service"`
 	Environment    string                 `json:"environment"`
@@ -204,6 +206,7 @@ func (collector *Collector) Query(ctx context.Context, target Target, request Re
 	}
 
 	metricResults := make(map[string]prometheus.Result, 7)
+	verifiedHostMetrics := 0
 	for _, specification := range runtimeMetricTemplates {
 		if err := ctx.Err(); err != nil {
 			return Result{}, err
@@ -229,6 +232,12 @@ func (collector *Collector) Query(ctx context.Context, target Target, request Re
 			})
 			continue
 		}
+		if strings.HasPrefix(specification.id, "prometheus.runtime.host.") && metricResult.HostScrapesChecked && metricResult.TemplateID == query.TemplateID &&
+			metricResult.TemplateVersion == query.Version && metricResult.Service == service && metricResult.Environment == request.Environment &&
+			metricResult.Start.Equal(request.Start) && metricResult.End.Equal(request.End) && metricResult.Step == request.Step &&
+			metricResult.QueryType == datasource.QueryTypeRange && !metricResult.Partial && !metricResult.Empty && !metricResult.Stale && len(metricResult.Warnings) == 0 {
+			verifiedHostMetrics++
+		}
 		metricResult.Series = rejectDuplicateSeries(metricResult.Series, &result)
 		metricResults[specification.id] = metricResult
 		if metricResult.Partial || metricResult.Stale || metricResult.Empty {
@@ -242,6 +251,7 @@ func (collector *Collector) Query(ctx context.Context, target Target, request Re
 	if err := ctx.Err(); err != nil {
 		return Result{}, err
 	}
+	result.hostScrapesChecked = verifiedHostMetrics == 3
 	result.Hosts = collectHosts(request, metricResults, &result)
 	result.Containers = collectContainers(request, metricResults, &result)
 	if len(result.Containers) > request.MaxSeries {
@@ -473,7 +483,9 @@ func collectHosts(request Request, results map[string]prometheus.Result, result 
 			measurement := makeMeasurement(series.Samples, metricResult.SourceReference, metricResult.Partial, request)
 			metricType.set(host, measurement)
 			updateLatest(&host.LastObservedAt, series.Samples)
-			host.ClockSkew = host.ClockSkew || hasFutureSample(series.Samples, request.End)
+			// Host observation metadata must flag even sub-minute overruns
+			// before Evidence normalization validates the end of the window.
+			host.ClockSkew = host.LastObservedAt != nil && host.LastObservedAt.After(request.End)
 		}
 	}
 	ordered := make([]Host, 0, len(hosts))

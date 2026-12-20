@@ -235,6 +235,13 @@ func TestRegisteredTemplatesBuildExpectedPromQLAndUnits(t *testing.T) {
 			if err != nil {
 				t.Fatalf("buildExpression: %v", err)
 			}
+			if strings.HasPrefix(testCase.templateID, "prometheus.runtime.host.") {
+				// The fixed aggregation is followed by source timestamp checks.
+				if !strings.HasPrefix(query, testCase.query+" ") || unit != testCase.unit {
+					t.Fatalf("unexpected host query %s (%s)", query, unit)
+				}
+				return
+			}
 			if query != testCase.query || unit != testCase.unit {
 				t.Fatalf("expression = %q (%s), want %q (%s)", query, unit, testCase.query, testCase.unit)
 			}
@@ -715,5 +722,44 @@ func TestDatabasePressureQuery(t *testing.T) {
 				}
 			}
 		}
+	}
+}
+
+func TestHostQueriesCheckSourceTimestamps(t *testing.T) {
+	for _, tc := range []struct{ template, metric string }{
+		{"cpu", "node_cpu_seconds_total"}, {"memory_available", "node_memory_MemAvailable_bytes"}, {"load", "node_load1"},
+	} {
+		t.Run(tc.template, func(t *testing.T) {
+			q := validQuery("prometheus.runtime.host." + tc.template + ".v1")
+			q.Service = "host"
+			q.Start = q.End.Add(-q.Step)
+			const matrix = `{"status":"success","data":{"resultType":"matrix","result":[{"metric":{"host_id":"host-1","instance":"node:9100"},"values":[[1793772270,"1"],[1793772300,"2"]]}]}}`
+			for _, tc2 := range []struct {
+				before, after string
+				partial       bool
+			}{
+				{"", "", false},
+				{"1793772270", "1793772270.001", true},
+				{`[1793772270,"1"],`, "", true},
+				{`[1793772270,"1"]`, `[1793772270,"NaN"]`, true},
+				{`"1"`, `"-1"`, true},
+				{`"node:9100"`, `""`, true},
+				{`"node:9100"`, `" node:9100"`, true},
+			} {
+				server, _ := newCountingServer(t, strings.Replace(matrix, tc2.before, tc2.after, 1))
+				result, err := newTestConnector(t, server, nil).Query(context.Background(), Target{Endpoint: server.URL}, q)
+				if err != nil || result.Partial != tc2.partial || result.HostScrapesChecked == tc2.partial {
+					t.Fatalf("case=%+v result=%+v err=%v", tc2, result, err)
+				}
+				for _, term := range []string{"timestamp(" + tc.metric + `{service="host",env="prod"`, "time() - 15", "<= time()"} {
+					if !strings.Contains(result.Query, term) {
+						t.Fatalf("missing %s in %s", term, result.Query)
+					}
+				}
+				if tc.template == "cpu" && (strings.Count(result.Query, "unless") < 3 || !strings.Contains(result.Query, "[15s] offset 285s")) {
+					t.Fatalf("missing CPU membership guards: %s", result.Query)
+				}
+			}
+		})
 	}
 }
