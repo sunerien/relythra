@@ -19,13 +19,14 @@ type HostOOMWindow struct {
 }
 
 type hostRuntimeProof struct {
+	timing      *HostDeploymentTiming
 	windows     []HostOOMWindow
 	eventIDs    []string
 	comparison  *HostReadinessComparison
 	peerControl bool
 }
 
-func hostRuntimeEvidence(candidate Candidate, items map[string]Evidence, metrics map[queryMetadata][]Evidence, scope *ServiceScope, investigationID string, readiness []Evidence) hostRuntimeProof {
+func hostRuntimeEvidence(candidate Candidate, items map[string]Evidence, metrics map[queryMetadata][]Evidence, scope *ServiceScope, investigationID string, readiness, deployments []Evidence) hostRuntimeProof {
 	if candidate.HostPressureWindow == nil || len(candidate.SupportEvidenceIDs) != 3 || scope == nil ||
 		scope.InvestigationID != investigationID || !domain.IsID(scope.ProjectID) || !domain.IsID(scope.ServiceID) ||
 		scope.ServiceSlug == "" || scope.Environment == "" {
@@ -37,25 +38,26 @@ func hostRuntimeEvidence(candidate Candidate, items map[string]Evidence, metrics
 		q.Runtime != "docker-compose" || q.UnderlyingSource != "PROMETHEUS" || q.MappingVersion < 1 {
 		return hostRuntimeProof{}
 	}
-	q.TemplateID = "prometheus.runtime.container.memory.v1"
-	if len(metrics[q]) != 1 {
-		return hostRuntimeProof{}
-	}
-	memory := metrics[q][0]
-	// Bind to the already selected pressure witness. Never switch to a
-	// different host snapshot merely because it has a matching estimate.
+	// Verify the selected host grid independently of container availability.
+	// Both the deployment and OOM comparisons must use this same witness.
 	for _, template := range []string{hostCPUtemplateID, hostMemoryTemplateID, hostLoadTemplateID} {
-		curve := alignedHostMetric(memory, q, metrics, template)
+		curve := alignedHostMetric(anchor, q, metrics, template)
 		if curve == nil || curve.controlInstance == "" || !slices.Contains(candidate.SupportEvidenceIDs, curve.evidenceID) ||
 			!verifiedHostScrapes(items[curve.evidenceID]) {
 			return hostRuntimeProof{}
 		}
 	}
+	result := hostRuntimeProof{timing: compareHostDeployment(*candidate.HostPressureWindow, deployments)}
+	q.TemplateID = "prometheus.runtime.container.memory.v1"
+	memory, ok := alignedRuntimeMetric(anchor, q, metrics, q.TemplateID)
+	if !ok || len(metrics[q]) != 1 {
+		return result
+	}
 	growing := hostContainerSeries(memory, q, metrics, q.TemplateID)
 	starts := hostContainerSeries(memory, q, metrics, containerStartTimeTemplateID)
 	estimates := hostContainerSeries(memory, q, metrics, containerOOMTemplateID)
 	if growing == nil || starts == nil || estimates == nil {
-		return hostRuntimeProof{}
+		return result
 	}
 	var windows []HostOOMWindow
 	for id, obs := range growing.observations {
@@ -70,11 +72,11 @@ func hostRuntimeEvidence(candidate Candidate, items map[string]Evidence, metrics
 		}
 	}
 	if len(windows) == 0 {
-		return hostRuntimeProof{}
+		return result
 	}
 	sort.Slice(windows, func(i, j int) bool { return windows[i].ContainerID < windows[j].ContainerID })
 	ids := append(slices.Clone(candidate.SupportEvidenceIDs), memory.ID, starts.item.ID, estimates.item.ID)
-	result := hostRuntimeProof{windows: windows, eventIDs: uniqueSorted(ids)}
+	result.windows, result.eventIDs = windows, uniqueSorted(ids)
 	if len(readiness) > 0 {
 		result.comparison, result.peerControl = compareHostReadiness(windows, growing, starts, estimates, q, *scope, readiness)
 	}
