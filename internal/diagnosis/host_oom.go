@@ -24,6 +24,7 @@ type hostRuntimeProof struct {
 	requestFailure  *HostRequestFailure
 	clockConflictID string
 	serviceClock    *HostClockConflict
+	alignment       *HostClockAlignment
 	timing          *HostDeploymentTiming
 	windows         []HostOOMWindow
 	eventIDs        []string
@@ -93,24 +94,31 @@ func hostRuntimeEvidence(candidate Candidate, items map[string]Evidence, metrics
 	sort.Slice(windows, func(i, j int) bool { return windows[i].ContainerID < windows[j].ContainerID })
 	ids := append(slices.Clone(candidate.SupportEvidenceIDs), memory.ID, starts.item.ID, estimates.item.ID)
 	result.windows, result.eventIDs = windows, uniqueSorted(ids)
-	result.serviceClock = compareServiceClock(growing, starts, q.HostID, *scope, instances.clockDifferences, candidate.HostPressureWindow.Start, windows[0].EndInclusive)
+	var bounds *HostClockAlignment
+	result.serviceClock, bounds = compareServiceClock(growing, starts, q.HostID, *scope, instances.clockDifferences, candidate.HostPressureWindow.Start, windows[0].EndInclusive)
 	if result.serviceClock != nil {
 		return result
-	}
-	if result.clockConflictID == "" && len(windows) == 1 {
-		id := windows[0].ContainerID
-		result.heap = hostHeapGrowth(items, *scope, growing, id, q.HostID, *candidate.HostPressureWindow, starts.observations[id].Measurement.Samples[0].Value)
 	}
 	if len(instances.readiness) > 0 {
 		result.comparison, result.peerControl = compareHostReadiness(windows, growing, starts, estimates, q, *scope, instances.readiness)
 	}
-	// Only a single OOM target with an isolated probe failure has a
-	// well-defined comparison group for request logs.
-	if result.clockConflictID == "" && len(windows) == 1 && result.comparison != nil && len(result.comparison.ReadyContainerIDs) > 0 {
-		result.requestFailure = hostRequestFailure(items, *scope, growing, windows[0], q.HostID)
-		if result.peerRequestFailed() {
-			result.peerControl = false
-		}
+	if result.clockConflictID != "" || len(windows) != 1 {
+		return result
+	}
+	window := windows[0]
+	id := window.ContainerID
+	result.heap, bounds = hostHeapGrowth(items, *scope, growing, id, q.HostID, *candidate.HostPressureWindow,
+		starts.observations[id].Measurement.Samples[0].Value, bounds)
+	// A request comparison needs an isolated failure. The stronger clock
+	// check also needs certified scrape timing for the whole probe group.
+	if result.comparison == nil || len(result.comparison.ReadyContainerIDs) == 0 {
+		return result
+	}
+	result.requestFailure, bounds = hostRequestFailure(items, *scope, growing, window, q.HostID, bounds)
+	if result.peerRequestFailed() {
+		result.peerControl = false
+	} else if result.comparison.ScrapeMaxAgeSeconds > 0 {
+		result.alignment = bounds
 	}
 	return result
 }
