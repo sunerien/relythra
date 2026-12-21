@@ -336,6 +336,12 @@ func parseResponse(body []byte) (rawResponse, error) {
 	return response, nil
 }
 
+// OutsideClockTolerance applies the same inclusive tolerance to live Loki
+// entries and persisted Runtime events. It does not measure clock offset.
+func OutsideClockTolerance(timestamp, start, end time.Time) bool {
+	return timestamp.Before(start.Add(-maxAllowedClockSkew)) || timestamp.After(end.Add(maxAllowedClockSkew))
+}
+
 func (connector *Connector) normalizeEntries(ctx context.Context, streams []rawStream, query datasource.NormalizedQuery) ([]Entry, bool, bool, error) {
 	entries := make([]Entry, 0)
 	partial, timeSkew := false, false
@@ -382,7 +388,7 @@ func (connector *Connector) normalizeEntries(ctx context.Context, streams []rawS
 				continue
 			}
 			timestamp := time.Unix(0, nanos).UTC()
-			outside := timestamp.Before(query.Start.Add(-maxAllowedClockSkew)) || timestamp.After(query.End.Add(maxAllowedClockSkew))
+			outside := OutsideClockTolerance(timestamp, query.Start, query.End)
 			if outside {
 				timeSkew = true
 			}

@@ -20,19 +20,24 @@ import (
 )
 
 func TestDiagnosisPersistedHostOOM(t *testing.T) {
+	const host = "checkout-host"
 	for _, tc := range []struct {
 		name         string
 		positive     int
 		matched      bool
 		scopeStatus  string
 		timingReason string
+		logHost      string
+		wantConflict bool
 	}{
-		{"after growth", 5, true, "", ""}, {"overlaps growth", 4, false, "", ""},
-		{"target not ready", 5, true, diagnosis.ProofStatusSatisfied, ""},
-		{"all not ready", 5, true, diagnosis.ProofStatusContradicted, ""},
-		{"before rollout with group failure", 5, true, diagnosis.ProofStatusContradicted, "host_pressure_predates_deployment"},
-		{"after rollout without OOM match", 4, false, "", "host_pressure_sampled_after_deployment"},
-		{"touching rollout", 5, true, diagnosis.ProofStatusSatisfied, "host_pressure_overlaps_deployment"},
+		{name: "after growth", positive: 5, matched: true}, {name: "overlaps growth", positive: 4},
+		{name: "target not ready", positive: 5, matched: true, scopeStatus: diagnosis.ProofStatusSatisfied},
+		{name: "all not ready", positive: 5, matched: true, scopeStatus: diagnosis.ProofStatusContradicted},
+		{name: "before rollout with group failure", positive: 5, matched: true, scopeStatus: diagnosis.ProofStatusContradicted, timingReason: "host_pressure_predates_deployment"},
+		{name: "after rollout without OOM match", positive: 4, timingReason: "host_pressure_sampled_after_deployment"},
+		{name: "touching rollout", positive: 5, matched: true, scopeStatus: diagnosis.ProofStatusSatisfied, timingReason: "host_pressure_overlaps_deployment"},
+		{name: "mapped log beyond tolerance", positive: 5, logHost: host, wantConflict: true, timingReason: "host_pressure_predates_deployment"},
+		{name: "skew on another host", positive: 5, logHost: "other-host"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			db := openDiagnosisTestDB(t)
@@ -45,13 +50,31 @@ func TestDiagnosisPersistedHostOOM(t *testing.T) {
 			ctx := context.Background()
 			start := time.Date(2026, 12, 15, 0, 0, 0, 500000000, time.UTC)
 			end := start.Add(10 * time.Minute)
-			const host = "checkout-host"
 			const raw = "/system.slice/docker-sensitive.scope"
 			const peerRaw = "/system.slice/docker-peer.scope"
 			mappings := []datasource.RuntimeContainerMapping{{HostID: host, CgroupID: raw}}
 			if tc.scopeStatus != "" {
 				mappings[0].ReadinessBinding = &datasource.ReadinessBinding{Container: "private-target", Release: "private-release"}
 				mappings = append(mappings, datasource.RuntimeContainerMapping{HostID: host, CgroupID: peerRaw, ReadinessBinding: &datasource.ReadinessBinding{Container: "private-peer", Release: "private-release"}})
+			}
+			logs := loki.Result{SourceReference: "https://logs.example.test/private-query", Empty: true}
+			if tc.logHost != "" {
+				logs.Empty = false
+				logs.TimeSkew = true
+				logs.Entries = []loki.Entry{{
+					Timestamp: end.Add(5*time.Minute + time.Millisecond), OutsideTimeWindow: true,
+					Labels: map[string]string{"cgroup_id": raw, "host_id": tc.logHost, "service": "checkout-api", "env": "prod"},
+					Line:   redact.UntrustedData{Trust: "untrusted_data", Source: "loki", Content: "private-restart", OriginalBytes: len("private-restart")},
+				}}
+				if tc.logHost != host {
+					// The remote entry sets the query-wide skew flag. A local
+					// entry can be outside the query but still within tolerance.
+					logs.Entries = append(logs.Entries, loki.Entry{
+						Timestamp: end.Add(time.Minute),
+						Labels:    map[string]string{"cgroup_id": raw, "host_id": host, "service": "checkout-api", "env": "prod"},
+						Line:      logs.Entries[0].Line,
+					})
+				}
 			}
 			collector, err := runtimeconnector.NewCollector(diagnosisRuntimeMetrics(func(q datasource.NormalizedQuery) prometheus.Result {
 				labels := map[string]string{"host_id": host, "id": raw}
@@ -90,7 +113,7 @@ func TestDiagnosisPersistedHostOOM(t *testing.T) {
 				return prometheus.Result{TemplateID: q.TemplateID, TemplateVersion: q.Version, Service: q.Service, Environment: q.Environment,
 					QueryType: datasource.QueryTypeRange, Start: q.Start, End: q.End, Step: q.Step, HostScrapesChecked: q.Service == "host",
 					SourceReference: "https://metrics.example.test/private-query", Series: series}
-			}), diagnosisRuntimeLogClient{result: loki.Result{SourceReference: "https://logs.example.test/private-query", Empty: true}})
+			}), diagnosisRuntimeLogClient{result: logs})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -102,24 +125,38 @@ func TestDiagnosisPersistedHostOOM(t *testing.T) {
 			if err != nil || !batch.Partial || !batch.CompleteHostGrid(end) || len(batch.Containers) != len(mappings) {
 				t.Fatalf("runtime gaps %v: %v", batch.Gaps, err)
 			}
+			if tc.logHost != "" && (len(batch.Events) != 1 || batch.Events[0].ContainerID == "" || !batch.Events[0].OutsideTimeWindow ||
+				!slices.Contains(batch.Gaps, "container_lifecycle_events_time_skewed") || !slices.Contains(batch.Gaps, "container_lifecycle_events_outside_window")) {
+				t.Fatalf("expected mapped out-of-window event and both time flags, gaps %v", batch.Gaps)
+			}
 			records, _, err := repo.PersistRuntimeEvidence(ctx, batch, store.RuntimeEvidencePersistenceContext{InvestigationID: id, ServiceID: serviceID, CollectedAt: end}, filter)
 			if err != nil || len(records) != 8 {
 				t.Fatalf("runtime persistence %d: %v", len(records), err)
 			}
+			var logID string
 			var want []string
 			for _, item := range records {
+				if item.IndependenceGroup == "loki:loki.container.restarts.v1:v1" {
+					logID = item.ID
+				}
 				if strings.Contains(item.IndependenceGroup, ".runtime.host.") || tc.matched && strings.Contains(item.IndependenceGroup, ".runtime.container.") && !strings.Contains(item.IndependenceGroup, ".cpu.") {
 					want = append(want, item.ID)
 				}
 			}
 			var counter []string
+			if tc.wantConflict {
+				if logID == "" {
+					t.Fatal("missing persisted Loki record")
+				}
+				counter = []string{logID}
+			}
 			var readinessID string
 			if tc.scopeStatus != "" {
 				readinessID = persistHostReadiness(t, repo, filter, id, serviceID, host, start, end, tc.scopeStatus == diagnosis.ProofStatusContradicted)
 				if tc.scopeStatus == diagnosis.ProofStatusSatisfied {
 					want = append(want, readinessID)
 				} else {
-					counter = []string{readinessID}
+					counter = append(counter, readinessID)
 				}
 			}
 			var deploymentID string
@@ -135,6 +172,7 @@ func TestDiagnosisPersistedHostOOM(t *testing.T) {
 				deploymentID = persistHostDeployment(t, repo, filter, id, serviceID, rolloutStart, end)
 			}
 			slices.Sort(want)
+			slices.Sort(counter)
 			response := serve(NewHandler(repo, discardLogger()), http.MethodGet, "/api/v1/investigations/"+id+"/diagnosis")
 			var envelope struct {
 				Data investigationDiagnosis `json:"data"`
@@ -156,9 +194,21 @@ func TestDiagnosisPersistedHostOOM(t *testing.T) {
 					slices.Contains(c.Proof.Reasons, "host_pressure_followed_by_oom_window") != tc.matched {
 					t.Fatalf("unexpected host proof %+v, want %v", c.Proof, want)
 				}
+				status := diagnosis.ProofStatusMissing
+				var clockIDs []string
+				if tc.wantConflict {
+					status = diagnosis.ProofStatusContradicted
+					clockIDs = []string{logID}
+				}
+				index := slices.IndexFunc(c.Proof.Assessments, func(a diagnosis.ProofAssessment) bool { return a.ObligationID == "clock_skew_checked" })
+				if index < 0 || c.Proof.Assessments[index].Status != status || !slices.Equal(c.Proof.Assessments[index].EvidenceIDs, clockIDs) ||
+					!slices.Equal(c.ContradictEvidenceIDs, counter) || !slices.Equal(c.Proof.ContradictEvidenceIDs, counter) ||
+					slices.Contains(c.Proof.Reasons, "runtime_log_timestamp_out_of_bounds") != tc.wantConflict {
+					t.Fatalf("clock counterevidence %v, want %v", c.ContradictEvidenceIDs, counter)
+				}
 				if tc.timingReason != "" {
 					if !slices.Contains(c.Proof.Reasons, tc.timingReason) || c.HostDeploymentTiming == nil || c.HostDeploymentTiming.DeploymentEvidenceID != deploymentID ||
-						!slices.Equal(c.ContradictEvidenceIDs, counter) || c.TriggerChange != "" {
+						c.TriggerChange != "" {
 						t.Fatalf("wrong persisted timing: %+v", c.Proof)
 					}
 				} else if strings.Contains(response.Body.String(), `"host_deployment_timing"`) {
@@ -169,9 +219,13 @@ func TestDiagnosisPersistedHostOOM(t *testing.T) {
 				}
 				if tc.scopeStatus != "" {
 					comparison := c.HostReadinessComparison
-					if !slices.Equal(c.ContradictEvidenceIDs, counter) || comparison == nil || !comparison.SampledAt.Equal(end) ||
-						comparison.ReadinessEvidenceID != readinessID || len(comparison.NotReadyContainerIDs) != 1+len(counter) ||
-						len(comparison.ReadyContainerIDs) != 1-len(counter) {
+					failed := 1
+					if tc.scopeStatus == diagnosis.ProofStatusContradicted {
+						failed = 2
+					}
+					if comparison == nil || !comparison.SampledAt.Equal(end) ||
+						comparison.ReadinessEvidenceID != readinessID || len(comparison.NotReadyContainerIDs) != failed ||
+						len(comparison.ReadyContainerIDs) != 2-failed {
 						t.Fatalf("unexpected persisted comparison: %+v, counter %v", comparison, c.ContradictEvidenceIDs)
 					}
 					var status string
