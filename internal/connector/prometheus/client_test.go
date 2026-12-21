@@ -568,7 +568,7 @@ func TestReadinessQueryKeepsSeparateInstancesAndFreshProbes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if result.Partial || result.Empty || result.Unit != "boolean" || len(result.Series) != 2 {
+	if result.Partial || result.Empty || !result.ReadinessScrapesChecked || result.Unit != "boolean" || len(result.Series) != 2 {
 		t.Fatalf("expected two complete series: %+v", result)
 	}
 	for i, name := range []string{"one", "two"} {
@@ -588,6 +588,38 @@ func TestReadinessQueryKeepsSeparateInstancesAndFreshProbes(t *testing.T) {
 		if !strings.Contains(result.Query, term) {
 			t.Errorf("missing freshness or identity check %q: %s", term, result.Query)
 		}
+	}
+}
+
+func TestReadinessScrapeTiming(t *testing.T) {
+	query := validQuery(readinessTemplateID)
+	expr, _, err := buildExpression(query)
+	if err != nil {
+		t.Fatal(err)
+	}
+	scope := `{service="checkout-api",env="prod",job="demo",runtime_type="docker-compose"}`
+	scraped := "timestamp(demo_service_ready" + scope + ")"
+	completed := "demo_service_readiness_timestamp_seconds" + scope
+	for _, term := range []string{
+		scraped + " > time() - 15", scraped + " <= time()",
+		scraped + " == timestamp(" + completed + ")",
+		scraped + " == timestamp(demo_service_info" + scope + ")",
+		completed + " <= " + scraped,
+		"(time() - " + completed + ") < 15",
+	} {
+		if !strings.Contains(expr, term) {
+			t.Errorf("missing readiness check %q", term)
+		}
+	}
+}
+
+func TestReadinessInstantDoesNotAttestRange(t *testing.T) {
+	query := validQuery(readinessTemplateID)
+	query.QueryType, query.Start, query.Step, query.MaxPoints = datasource.QueryTypeInstant, query.End, 0, 1
+	server, _ := newCountingServer(t, `{"status":"success","data":{"resultType":"vector","result":[{"metric":{"job":"demo","project":"shop","env":"prod","service":"checkout-api","host_id":"node","host":"node","runtime_type":"docker-compose","release":"v1","container":"one"},"value":[1793772300,"1"]}]}}`)
+	result, err := newTestConnector(t, server, nil).Query(context.Background(), Target{Endpoint: server.URL}, query)
+	if err != nil || result.Empty || result.Partial || result.ReadinessScrapesChecked {
+		t.Fatalf("unexpected instant result: %+v, %v", result, err)
 	}
 }
 
@@ -631,7 +663,7 @@ func TestReadinessQueryRejectsInvalidSeriesAndMarksGaps(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			server, _ := newCountingServer(t, strings.Replace(valid, tc.before, tc.after, 1))
 			result, err := newTestConnector(t, server, nil).Query(context.Background(), Target{Endpoint: server.URL}, query)
-			if err != nil || !result.Partial || result.Empty == tc.keep || len(result.Warnings) == 0 {
+			if err != nil || !result.Partial || result.ReadinessScrapesChecked || result.Empty == tc.keep || len(result.Warnings) == 0 {
 				t.Fatalf("expected incomplete evidence, keep=%v: %+v err=%v", tc.keep, result, err)
 			}
 			if tc.keep && (len(result.Series[0].Samples) != 1 || result.Series[0].Samples[0].Value != 1) {

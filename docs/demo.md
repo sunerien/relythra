@@ -107,9 +107,14 @@ Compose 每 5 秒请求一次 `/health/ready`。inventory 检查数据库和库�
 首次探测前或距上次探测已满 15 秒时，服务省略这两个样本。调用方断开导致的取消不更新结果。下面的查询按全部标签匹配，过滤掉缺少实例信息、过期或时间在未来的探测。没有结果时状态未知。
 
 ```promql
-demo_service_ready{job="demo"} and demo_service_info
+demo_service_ready{job="demo"} and (demo_service_info == 1)
   and ((time() - demo_service_readiness_timestamp_seconds) >= 0)
   and ((time() - demo_service_readiness_timestamp_seconds) < 15)
+  and (timestamp(demo_service_ready) > time() - 15)
+  and (timestamp(demo_service_ready) <= time())
+  and (timestamp(demo_service_ready) == timestamp(demo_service_readiness_timestamp_seconds))
+  and (timestamp(demo_service_ready) == timestamp(demo_service_info))
+  and (demo_service_readiness_timestamp_seconds <= timestamp(demo_service_ready))
 ```
 
 `make demo-smoke` 在库存表缺失和演示数据库停机时分别等待两个服务上报 0，恢复后等待两者上报 1。就绪仅代表探测时依赖可用。`release` 来自演示配置，`container` 来自 hostname。两者不能证明镜像版本或 cgroup 归属，单靠就绪采样无法认定健康对照。
@@ -121,6 +126,10 @@ demo_service_ready{job="demo"} and demo_service_info
 手工启用时，在对应项目、服务、环境的 Prometheus 映射中保留原有模板并追加此 ID。更新映射要带当前 `expected_version`。只配置 Runtime 映射不会启用这个查询。Worker 按 2 分钟步长查询，每次最多保留 2 条序列。每个点只描述求值时刻前 15 秒内的最近一次探测，无法证明两个采样点之间的状态。
 
 固定查询限定 `job="demo"`、`runtime_type="docker-compose"` 和请求中的服务、环境。就绪值、值为 1 的实例信息和有效期内的探测时间必须匹配全部标签。证据只保留 `project`、`service`、`env`、`host_id`、`container`、`release`、`runtime_type`。主机或导出标签冲突、非法值、重复或偏离步长的时间点会使该序列被丢弃。缺点、超限或多个抓取目标报告同一实例和发布时标记采集不完整，不合并实例或填补空值。没有有效样本时记录缺失。
+
+Prometheus 回看时可能从不同抓取中选出各指标的最新值。比如 10:00:20 求值时，就绪值仍来自 10:00:04，而探测时间已在 10:00:19 更新，这两条记录不能组合。查询要求三项指标的原始样本时间一致，且满足 `求值时间 − 15 秒 < 探测完成时间 ≤ 抓取时间 ≤ 求值时间`。若探测时钟超前，后续求值也不能让该次异常抓取变为有效。
+
+新 Worker 仅给完整的就绪区间结果写入 `query_parameters.readiness_scrape_max_age_seconds=15`。瞬时查询、空结果、过期或部分结果不带该标记。此处使用演示服务由 Prometheus 赋予的样本时间，不能据此证明跨系统时钟同步。
 
 #### 为容器内存证据绑定就绪实例
 

@@ -7,6 +7,7 @@ import (
 	"time"
 
 	prometheusconnector "github.com/Weiki886/relythra/internal/connector/prometheus"
+	"github.com/Weiki886/relythra/internal/datasource"
 	"github.com/Weiki886/relythra/internal/security/redact"
 )
 
@@ -20,14 +21,15 @@ type PrometheusEvidenceContext struct {
 }
 
 type prometheusQueryParameters struct {
-	TemplateID      string `json:"template_id"`
-	TemplateVersion int    `json:"template_version"`
-	Service         string `json:"service,omitempty"`
-	Environment     string `json:"environment,omitempty"`
-	QueryType       string `json:"query_type"`
-	Unit            string `json:"unit"`
-	Step            string `json:"step"`
-	ResponseSHA256  string `json:"response_sha256"`
+	TemplateID                   string `json:"template_id"`
+	TemplateVersion              int    `json:"template_version"`
+	Service                      string `json:"service,omitempty"`
+	Environment                  string `json:"environment,omitempty"`
+	QueryType                    string `json:"query_type"`
+	Unit                         string `json:"unit"`
+	Step                         string `json:"step"`
+	ResponseSHA256               string `json:"response_sha256"`
+	ReadinessScrapeMaxAgeSeconds int    `json:"readiness_scrape_max_age_seconds,omitempty"`
 }
 
 type prometheusValueSummary struct {
@@ -48,14 +50,11 @@ func FromPrometheusResult(
 	if result.TemplateID == "" || result.TemplateVersion <= 0 || result.QueryType == "" || result.Query == "" {
 		return Record{}, ErrInvalidInput
 	}
-	queryParameters, err := json.Marshal(prometheusQueryParameters{
+	params := prometheusQueryParameters{
 		TemplateID: result.TemplateID, TemplateVersion: result.TemplateVersion,
 		Service: result.Service, Environment: result.Environment,
 		QueryType: result.QueryType, Unit: result.Unit, Step: result.Step.String(),
 		ResponseSHA256: result.ResponseSHA256,
-	})
-	if err != nil {
-		return Record{}, fmt.Errorf("%w: encode Prometheus query metadata", ErrInvalidInput)
 	}
 	series := result.Series
 	if series == nil {
@@ -77,6 +76,15 @@ func FromPrometheusResult(
 		completeness = CompletenessExpired
 	case result.Partial || len(result.Warnings) > 0:
 		completeness = CompletenessPartial
+	}
+	if result.ReadinessScrapesChecked && result.TemplateID == "prometheus.service.readiness.v1" && result.TemplateVersion == 1 &&
+		result.QueryType == datasource.QueryTypeRange && result.Unit == "boolean" && result.Step > 0 && len(result.Series) > 0 &&
+		completeness == CompletenessComplete {
+		params.ReadinessScrapeMaxAgeSeconds = prometheusconnector.ReadinessScrapeMaxAgeSeconds
+	}
+	queryParameters, err := json.Marshal(params)
+	if err != nil {
+		return Record{}, fmt.Errorf("%w: encode Prometheus query metadata", ErrInvalidInput)
 	}
 	var freshnessSeconds *int
 	if result.LatestSampleAt != nil && !result.LatestSampleAt.After(metadata.CollectedAt) {

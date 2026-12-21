@@ -281,12 +281,15 @@ func TestDiagnosisPersistedHostOOM(t *testing.T) {
 					t.Fatal("wrong window presence")
 				}
 				if tc.scopeStatus != "" {
+					if !slices.Contains(c.Proof.Reasons, "readiness_scrape_timing_checked") {
+						t.Fatal("missing persisted scrape timing")
+					}
 					comparison := c.HostReadinessComparison
 					failed := 1
 					if tc.scopeStatus == diagnosis.ProofStatusContradicted {
 						failed = 2
 					}
-					if comparison == nil || !comparison.SampledAt.Equal(end) ||
+					if comparison == nil || comparison.ScrapeMaxAgeSeconds != 15 || !comparison.SampledAt.Equal(end) ||
 						comparison.ReadinessEvidenceID != readinessID || len(comparison.NotReadyContainerIDs) != failed ||
 						len(comparison.ReadyContainerIDs) != 2-failed {
 						t.Fatalf("unexpected persisted comparison: %+v, counter %v", comparison, c.ContradictEvidenceIDs)
@@ -366,7 +369,7 @@ func persistHostDeployment(t *testing.T, repo *store.Postgres, filter *redact.Fi
 func persistHostReadiness(t *testing.T, repo *store.Postgres, filter *redact.Filter, id, serviceID, host string, start, end time.Time, uniform bool) string {
 	t.Helper()
 	metric := prometheus.Result{TemplateID: "prometheus.service.readiness.v1", TemplateVersion: 1, Service: "checkout-api", Environment: "prod", QueryType: "range", Unit: "boolean",
-		Query: "fixed readiness query", SourceReference: "https://metrics.example.test/private-query", Start: start, End: end, Step: 2 * time.Minute}
+		ReadinessScrapesChecked: true, Query: "fixed readiness query", SourceReference: "https://metrics.example.test/private-query", Start: start, End: end, Step: 2 * time.Minute}
 	// Readiness is queried service-wide, while Runtime maps just one host.
 	for _, instance := range []struct{ host, name string }{
 		{host, "private-peer"}, {host, "private-target"}, {"other-host", "private-peer"},
