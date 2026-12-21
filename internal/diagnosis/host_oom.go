@@ -22,6 +22,7 @@ type hostRuntimeProof struct {
 	restarts        []HostRestartSignal
 	heap            *HostHeapGrowth
 	requestFailure  *HostRequestFailure
+	codeConflict    *HostCodeConflict
 	clockConflictID string
 	serviceClock    *HostClockConflict
 	alignment       *HostClockAlignment
@@ -32,7 +33,8 @@ type hostRuntimeProof struct {
 	peerControl     bool
 }
 
-func hostRuntimeEvidence(candidate Candidate, items map[string]Evidence, metrics map[queryMetadata][]Evidence, scope *ServiceScope, investigationID string, instances instanceMetrics, deployments []Evidence) hostRuntimeProof {
+func hostRuntimeEvidence(candidate Candidate, items map[string]Evidence, metrics map[queryMetadata][]Evidence,
+	scope *ServiceScope, investigationID string, instances instanceMetrics, deployments []Evidence, scopedConfiguration *Candidate) hostRuntimeProof {
 	if candidate.HostPressureWindow == nil || len(candidate.SupportEvidenceIDs) != 3 || scope == nil ||
 		scope.InvestigationID != investigationID || !domain.IsID(scope.ProjectID) || !domain.IsID(scope.ServiceID) ||
 		scope.ServiceSlug == "" || scope.Environment == "" {
@@ -107,8 +109,12 @@ func hostRuntimeEvidence(candidate Candidate, items map[string]Evidence, metrics
 	}
 	window := windows[0]
 	id := window.ContainerID
-	result.heap, bounds = hostHeapGrowth(items, *scope, growing, id, q.HostID, *candidate.HostPressureWindow,
-		starts.observations[id].Measurement.Samples[0].Value, bounds)
+	containerStart := starts.observations[id].Measurement.Samples[0].Value
+	if scopedConfiguration != nil && bounds != nil && result.timing != nil && result.timing.Relation == "after" &&
+		containerStart >= unixSeconds(result.timing.DeploymentStart) && containerStart <= unixSeconds(result.timing.DeploymentEnd) {
+		result.codeConflict = hostConfigurationConflict(*scopedConfiguration, items, growing, id, candidate, *bounds)
+	}
+	result.heap, bounds = hostHeapGrowth(items, *scope, growing, id, q.HostID, *candidate.HostPressureWindow, containerStart, bounds)
 	// A request comparison needs an isolated failure. The stronger clock
 	// check also needs certified scrape timing for the whole probe group.
 	if result.comparison == nil || len(result.comparison.ReadyContainerIDs) == 0 {

@@ -22,7 +22,7 @@ import (
 )
 
 const (
-	RuleSetVersion               = "v0.48.0"
+	RuleSetVersion               = "v0.49.0"
 	RuleSlowQueryLatency         = "slow-query-latency-correlation.v1"
 	RuleContainerMemoryGrowth    = "container-memory-growth-trend.v1"
 	RuleConfigurationErrorSignal = "configuration-error-log-signal.v1"
@@ -100,6 +100,7 @@ type Candidate struct {
 	MissingRequirements        []string                 `json:"missing_requirements"`
 	TriggerChange              string                   `json:"trigger_change,omitempty"`
 	PeerComparison             *PeerMemoryComparison    `json:"peer_memory_comparison,omitempty"`
+	HostCodeConflict           *HostCodeConflict        `json:"host_code_conflict,omitempty"`
 	HostClockAlignment         *HostClockAlignment      `json:"host_clock_alignment,omitempty"`
 	HostClockConflict          *HostClockConflict       `json:"host_clock_conflict,omitempty"`
 	HostHeapGrowth             *HostHeapGrowth          `json:"host_heap_growth,omitempty"`
@@ -903,6 +904,8 @@ func Analyze(ctx context.Context, input AnalysisInput) (AnalysisResult, error) {
 		result.Candidates = append(result.Candidates, *candidate)
 	}
 
+	// Evaluate configuration before host pressure, independently of display order.
+	var scopedConfiguration *Candidate
 	configurationByService := make(map[string]*Candidate)
 	completeConfigurationByService := make(map[string]bool)
 	for _, configurationError := range configurationErrorEvidence {
@@ -934,6 +937,12 @@ func Analyze(ctx context.Context, input AnalysisInput) (AnalysisResult, error) {
 		}
 		sort.Strings(candidate.SupportEvidenceIDs)
 		sort.Strings(candidate.MissingRequirements)
+		if err := attachCandidateProof(candidate, input, serviceLatencyEvidence, serviceDeployments, instances, comparisonMetrics, nil); err != nil {
+			return AnalysisResult{}, err
+		}
+		if input.Scope != nil && id == input.Scope.ServiceID && candidate.Confidence == ConfidenceHigh {
+			scopedConfiguration = candidate
+		}
 		result.Candidates = append(result.Candidates, *candidate)
 	}
 	restartCandidates := make(map[containerRestartIdentity]*Candidate)
@@ -976,7 +985,10 @@ func Analyze(ctx context.Context, input AnalysisInput) (AnalysisResult, error) {
 		return result.Candidates[left].RuleID < result.Candidates[right].RuleID
 	})
 	for index := range result.Candidates {
-		if err := attachCandidateProof(&result.Candidates[index], input, serviceLatencyEvidence, serviceDeployments, instances, comparisonMetrics); err != nil {
+		if result.Candidates[index].Proof != nil {
+			continue
+		}
+		if err := attachCandidateProof(&result.Candidates[index], input, serviceLatencyEvidence, serviceDeployments, instances, comparisonMetrics, scopedConfiguration); err != nil {
 			return AnalysisResult{}, err
 		}
 	}
@@ -988,7 +1000,7 @@ func Analyze(ctx context.Context, input AnalysisInput) (AnalysisResult, error) {
 }
 
 func attachCandidateProof(candidate *Candidate, input AnalysisInput, serviceLatencyEvidence []observedLatency,
-	serviceDeployments []Evidence, instances instanceMetrics, comparisonMetrics map[queryMetadata][]Evidence) error {
+	serviceDeployments []Evidence, instances instanceMetrics, comparisonMetrics map[queryMetadata][]Evidence, scopedConfiguration *Candidate) error {
 	evidence, scope, investigationID := input.Evidence, input.Scope, input.InvestigationID
 	policy, supported := LookupProofPolicy(candidate.FaultType)
 	if !supported {
@@ -1047,7 +1059,9 @@ func attachCandidateProof(candidate *Candidate, input AnalysisInput, serviceLate
 	}
 	var host hostRuntimeProof
 	if candidate.FaultType == ProofFaultRuntimeResource {
-		host = hostRuntimeEvidence(*candidate, evidenceByID, comparisonMetrics, scope, investigationID, instances, serviceDeployments)
+		host = hostRuntimeEvidence(*candidate, evidenceByID, comparisonMetrics, scope, investigationID, instances, serviceDeployments, scopedConfiguration)
+		candidate.HostCodeConflict = host.codeConflict
+		proofInput.ConflictingCandidates = host.codeConflict != nil
 		candidate.HostClockConflict = host.serviceClock
 		candidate.HostClockAlignment = host.alignment
 		candidate.HostDeploymentTiming = host.timing
@@ -1184,6 +1198,10 @@ func attachCandidateProof(candidate *Candidate, input AnalysisInput, serviceLate
 	}
 	if host.timing != nil {
 		host.timing.explain(&proof)
+	}
+	if host.codeConflict != nil {
+		proof.Reasons = append(proof.Reasons, "competing_deployed_configuration_change")
+		proof.Explanation += " A high-confidence configuration candidate links repeated errors on the same mapped container during pressure to a deployed configuration change. The resource observations remain valid but cannot identify the cause of the failure."
 	}
 	if host.alignment != nil {
 		proof.Reasons = append(proof.Reasons, "sampled_host_clock_alignment")
