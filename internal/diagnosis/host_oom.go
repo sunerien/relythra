@@ -19,11 +19,12 @@ type HostOOMWindow struct {
 }
 
 type hostRuntimeProof struct {
-	timing      *HostDeploymentTiming
-	windows     []HostOOMWindow
-	eventIDs    []string
-	comparison  *HostReadinessComparison
-	peerControl bool
+	clockConflictID string
+	timing          *HostDeploymentTiming
+	windows         []HostOOMWindow
+	eventIDs        []string
+	comparison      *HostReadinessComparison
+	peerControl     bool
 }
 
 func hostRuntimeEvidence(candidate Candidate, items map[string]Evidence, metrics map[queryMetadata][]Evidence, scope *ServiceScope, investigationID string, readiness, deployments []Evidence) hostRuntimeProof {
@@ -39,7 +40,7 @@ func hostRuntimeEvidence(candidate Candidate, items map[string]Evidence, metrics
 		return hostRuntimeProof{}
 	}
 	// Verify the selected host grid independently of container availability.
-	// Both the deployment and OOM comparisons must use this same witness.
+	// Clock, deployment and OOM comparisons must use this same witness.
 	for _, template := range []string{hostCPUtemplateID, hostMemoryTemplateID, hostLoadTemplateID} {
 		curve := alignedHostMetric(anchor, q, metrics, template)
 		if curve == nil || curve.controlInstance == "" || !slices.Contains(candidate.SupportEvidenceIDs, curve.evidenceID) ||
@@ -47,7 +48,10 @@ func hostRuntimeEvidence(candidate Candidate, items map[string]Evidence, metrics
 			return hostRuntimeProof{}
 		}
 	}
-	result := hostRuntimeProof{timing: compareHostDeployment(*candidate.HostPressureWindow, deployments)}
+	result := hostRuntimeProof{
+		timing:          compareHostDeployment(*candidate.HostPressureWindow, deployments),
+		clockConflictID: hostLogClockConflict(anchor, q, metrics),
+	}
 	q.TemplateID = "prometheus.runtime.container.memory.v1"
 	memory, ok := alignedRuntimeMetric(anchor, q, metrics, q.TemplateID)
 	if !ok || len(metrics[q]) != 1 {

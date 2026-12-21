@@ -22,7 +22,7 @@ import (
 )
 
 const (
-	RuleSetVersion               = "v0.41.0"
+	RuleSetVersion               = "v0.42.0"
 	RuleSlowQueryLatency         = "slow-query-latency-correlation.v1"
 	RuleContainerMemoryGrowth    = "container-memory-growth-trend.v1"
 	RuleConfigurationErrorSignal = "configuration-error-log-signal.v1"
@@ -365,7 +365,7 @@ func Analyze(ctx context.Context, input AnalysisInput) (AnalysisResult, error) {
 			// Count matching snapshots before filtering by quality. A later
 			// correction cannot be distinguished from the original record.
 			switch metadata.TemplateID {
-			case containerOOMTemplateID, containerStartTimeTemplateID, hostMemoryTemplateID, hostCPUtemplateID, hostLoadTemplateID, "prometheus.runtime.container.memory.v1":
+			case containerRestartTemplateID, containerOOMTemplateID, containerStartTimeTemplateID, hostMemoryTemplateID, hostCPUtemplateID, hostLoadTemplateID, "prometheus.runtime.container.memory.v1":
 				comparisonMetrics[metadata] = append(comparisonMetrics[metadata], item)
 			}
 			if metadata.TemplateID == "prometheus.runtime.container.memory.v1" {
@@ -1159,6 +1159,10 @@ func attachCandidateProof(candidate *Candidate, input AnalysisInput, serviceLate
 	}
 	if host.timing != nil {
 		host.timing.explain(&proof)
+	}
+	if host.clockConflictID != "" {
+		proof.Reasons = append(proof.Reasons, "runtime_log_timestamp_out_of_bounds")
+		proof.Explanation += " A mapped container log timestamp falls outside the host query window by more than the Loki tolerance. This conflicts with cross-source timing but does not establish clock drift or a restart."
 	}
 	if candidate.FaultType == ProofFaultRuntimeResource {
 		sort.Strings(proof.Reasons)

@@ -18,6 +18,8 @@ type HostReadinessComparison struct {
 
 func (h hostRuntimeProof) assessment(id string) (string, []string) {
 	switch {
+	case id == "clock_skew_checked" && h.clockConflictID != "":
+		return ProofStatusContradicted, []string{h.clockConflictID}
 	case id == "matching_runtime_event" && len(h.eventIDs) > 0:
 		return ProofStatusSatisfied, h.eventIDs
 	case id == "affected_scope_confirmed" && h.comparison != nil && len(h.comparison.ReadyContainerIDs) == 0:
