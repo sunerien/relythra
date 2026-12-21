@@ -3,12 +3,14 @@ package diagnosis
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"reflect"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/Weiki886/relythra/internal/connector/loki"
 	"github.com/Weiki886/relythra/internal/connector/prometheus"
 	"github.com/Weiki886/relythra/internal/datasource"
 )
@@ -210,6 +212,125 @@ func TestHostPressureConfigurationAlternative(t *testing.T) {
 			reversed, err := Analyze(context.Background(), input)
 			if err != nil || !reflect.DeepEqual(reversed, result) {
 				t.Fatal("unstable candidates")
+			}
+		})
+	}
+}
+
+// The SQL proof has already verified the deployed fingerprint and quiet
+// controls. Exercise the additional join to the selected Runtime evidence.
+func TestHostQueryConflict(t *testing.T) {
+	for _, name := range []string{
+		"matched", "multiple events", "other host", "other release", "other container", "different curves",
+		"legacy probes", "gap", "overlapping rise", "inconsistent application time", "clock spread before pressure",
+		"shift to start", "shift to pressure", "inside pressure boundary", "second event on boundary", "no clock", "wrong page", "no change", "no binding",
+	} {
+		t.Run(name, func(t *testing.T) {
+			in := hostConfigurationFixture(t, name)
+			snapshot := func(e Evidence) *hostContainerSnapshot {
+				var summary runtimeSummary
+				q, ok, err := registeredTemplate(e)
+				if !ok || err != nil || json.Unmarshal(e.ValueSummary, &summary) != nil {
+					t.Fatal("invalid Runtime fixture")
+				}
+				return validatedHostSeries(e, q, summary, false)
+			}
+			memory, starts := snapshot(in.Evidence[0]), snapshot(in.Evidence[1])
+			id := memory.summary.Measurements[0].EntityID
+			first := memory.item.ObservedStart
+			last := first.Add(2 * time.Minute)
+			host := Candidate{EntityID: ruleTestHostID, HostPressureWindow: &HostPressureWindow{Start: last},
+				SupportEvidenceIDs: []string{in.Evidence[3].ID, in.Evidence[4].ID, in.Evidence[5].ID}}
+			instances := instanceMetrics{}
+			var change, log Evidence
+			for _, item := range in.Evidence {
+				switch item.SourceType {
+				case "GITHUB":
+					change = item
+				case "PROMETHEUS":
+					if item.IndependenceGroup == "prometheus:"+serviceClockTemplateID+":v1" {
+						instances.clockDifferences = append(instances.clockDifferences, item)
+					} else {
+						instances.readiness = append(instances.readiness, item)
+					}
+				case "LOKI":
+					log = item
+				}
+			}
+			if name == "clock spread before pressure" || name == "shift to start" {
+				clock := &instances.clockDifferences[0]
+				var summary prometheusSummary
+				if err := json.Unmarshal(clock.ValueSummary, &summary); err != nil {
+					t.Fatal(err)
+				}
+				summary.Series[0].Samples[0].Value = 14.5
+				if name == "shift to start" {
+					summary.Series[0].Samples[0].Value = .5
+				}
+				clock.ValueSummary = marshalMemoryRestart(t, summary)
+			}
+			log.IndependenceGroup = "loki:" + slowQueryTemplateID + ":v1"
+			log.QueryParameters = marshalMemoryRestart(t, map[string]any{"template_id": slowQueryTemplateID, "template_version": 1, "first_page": true, "limit": 20, "direction": "backward", "severity": ""})
+			at := first.Add(time.Minute)
+			switch name {
+			case "shift to start":
+				at = first.Add(time.Second / 2)
+			case "shift to pressure":
+				at = last.Add(-time.Second / 2)
+			case "inside pressure boundary":
+				at = last.Add(-time.Second/2 - time.Nanosecond)
+			case "gap":
+				host.HostPressureWindow.Start = last.Add(time.Minute)
+			}
+			times := []time.Time{at}
+			if name == "multiple events" {
+				times = []time.Time{first.Add(90 * time.Second), at}
+			}
+			if name == "second event on boundary" {
+				times = []time.Time{last.Add(-time.Second / 2), at}
+			}
+			pair := latencyLogEvidencePair{logID: log.ID, complete: true}
+			var entries []loki.Entry
+			for _, ts := range times {
+				bodyTime := ts
+				if name == "inconsistent application time" {
+					bodyTime = bodyTime.Add(time.Nanosecond)
+				}
+				labels := map[string]string{"project": "shop", "service": "checkout-api", "env": "prod", "release": "v1", "host": ruleTestHostID, "container": "app-1", "runtime_type": "docker-compose"}
+				line := fmt.Sprintf(`{"time":"%s","project":"shop","service":"checkout-api","env":"prod","release":"v1","host":"%s","container":"app-1","runtime_type":"docker-compose",%s`, bodyTime.Format(time.RFC3339Nano), ruleTestHostID, slowQueryMessage[1:])
+				entries = append(entries, loki.Entry{Timestamp: ts, Labels: labels, Line: slowQueryLine(line)})
+				pair.rises = append(pair.rises, slowQueryRise{first: first, last: last, slowQueryEvent: slowQueryEvent{at: ts, hostID: ruleTestHostID, container: "app-1", release: "v1"}})
+			}
+			log.ValueSummary = marshalMemoryRestart(t, map[string]any{"entries": entries, "empty": false, "time_skew": false, "partial": false, "has_more": false})
+			switch name {
+			case "other host":
+				pair.rises[0].hostID = "other"
+			case "other release":
+				pair.rises[0].release = "v2"
+			case "other container":
+				pair.rises[0].container = "other"
+			case "overlapping rise":
+				other := pair.rises[0]
+				other.first = other.first.Add(time.Minute)
+				other.last = other.last.Add(time.Minute)
+				pair.rises = append(pair.rises, other)
+			}
+			support := append(slices.Clone(host.SupportEvidenceIDs), change.ID, instances.readiness[0].ID, log.ID)
+			if name == "different curves" {
+				support = support[1:]
+			}
+			if name == "wrong page" {
+				pair.logID = "unrelated"
+			}
+			if name == "no change" {
+				support = slices.DeleteFunc(support, func(id string) bool { return id == change.ID })
+			}
+			sql := Candidate{RuleID: RuleSlowQueryLatency, EntityID: in.Scope.ServiceID, Confidence: ConfidenceHigh, Proof: &ProofEvaluation{SupportEvidenceIDs: support}, latencyLogPairs: []latencyLogEvidencePair{pair}}
+			window := HostOOMWindow{ContainerID: id, EndInclusive: memory.item.ObservedEnd}
+			got := hostQueryConflict(sql, map[string]Evidence{log.ID: log, change.ID: change}, memory, starts, window, host, *in.Scope, instances)
+			want := name == "matched" || name == "multiple events" || name == "inside pressure boundary"
+			if (got != nil) != want {
+				t.Fatalf("conflict=%+v want %t", got, want)
 			}
 		})
 	}

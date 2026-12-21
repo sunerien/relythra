@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -33,12 +34,17 @@ func TestPersistedSlowQueryControls(t *testing.T) {
 	t.Run("runtime gaps", func(t *testing.T) { runPersistedSlowQueryChange(t, true, uncheckedHostControls) })
 }
 
+func TestPersistedSlowQueryHostConflict(t *testing.T) {
+	runPersistedSlowQueryChange(t, true, pressureAfterSQL)
+}
+
 type hostControlScenario int
 
 const (
 	noHostControls hostControlScenario = iota
 	verifiedHostControls
 	uncheckedHostControls
+	pressureAfterSQL
 )
 
 func runPersistedSlowQueryChange(t *testing.T, ready bool, controls hostControlScenario) {
@@ -57,6 +63,16 @@ func runPersistedSlowQueryChange(t *testing.T, ready bool, controls hostControlS
 	}
 	start := time.Date(2026, 11, 18, 2, 0, 0, 345000000, time.UTC)
 	end := start.Add(2 * time.Minute)
+	if controls == pressureAfterSQL {
+		end = start.Add(9 * time.Minute)
+	}
+	samples := func(v float64) []prometheus.Sample {
+		var points []prometheus.Sample
+		for at := start; !at.After(end); at = at.Add(time.Minute) {
+			points = append(points, prometheus.Sample{Timestamp: at, Value: v})
+		}
+		return points
+	}
 	finished := start.Add(-time.Minute)
 	event := store.DeploymentEvent{
 		ID: "99999999-9999-4999-8999-999999999999", ProjectID: scope.Project.ID, ServiceID: serviceID, ReleaseID: "11111111-1111-4111-8111-111111111112",
@@ -98,8 +114,9 @@ func runPersistedSlowQueryChange(t *testing.T, ready bool, controls hostControlS
 		PullRequests: []github.PullRequest{{Number: 1, Title: title, State: "closed"}},
 	}, evidence.GitHubEvidenceContext{InvestigationID: investigationID, EntityType: "SERVICE", EntityID: serviceID, CollectedAt: end}, filter)))
 
+	changeID := ids[1]
 	fingerprint := fmt.Sprintf("%x", sha256.Sum256([]byte(path+"\n"+statement+"\n")))
-	line := fmt.Sprintf(`{"msg":"slow query observed","operation":"SELECT","duration_ms":200,"success":true,"release":"v1","host":"private-node","container":"private-app","runtime_type":"docker-compose","query_sha256":"%s"}`, fingerprint)
+	line := fmt.Sprintf(`{"time":"%s","project":"diagnosis","service":"checkout-api","env":"prod","msg":"slow query observed","operation":"SELECT","duration_ms":200,"success":true,"release":"v1","host":"private-node","container":"private-app","runtime_type":"docker-compose","query_sha256":"%s"}`, start.Add(time.Minute).Format(time.RFC3339Nano), fingerprint)
 	logs := loki.Result{TemplateID: "loki.service.slow_queries.v1", TemplateVersion: 1, Query: "private query", Direction: "backward", Limit: 20, FirstPage: true, Start: start, End: end,
 		SourceReference: "https://loki.example.test/loki/api/v1/query_range", Entries: []loki.Entry{{Timestamp: start.Add(time.Minute), Labels: map[string]string{
 			"project": "diagnosis", "service": "checkout-api", "env": "prod", "release": "v1", "host": "private-node", "container": "private-app", "runtime_type": "docker-compose"}, Line: *text("loki", line)}}}
@@ -108,25 +125,51 @@ func runPersistedSlowQueryChange(t *testing.T, ready bool, controls hostControlS
 		"prometheus.database.query_latency.v1": {"operation": "SELECT"},
 		"prometheus.service.latency.v1":        {"route": "/stock"},
 	} {
+		latencies := samples(.3)
+		latencies[0].Value, latencies[1].Value = .1, .2
 		metric := prometheus.Result{TemplateID: template, TemplateVersion: 1, Service: "checkout-api", Environment: "prod", QueryType: "range", Query: "private " + template, Unit: "seconds", Start: start, End: end, Step: time.Minute,
-			SourceReference: "https://prometheus.example.test/graph", Series: []prometheus.Series{{Labels: labels, Samples: []prometheus.Sample{{Timestamp: start, Value: .1}, {Timestamp: start.Add(time.Minute), Value: .2}, {Timestamp: end, Value: .3}}}}}
+			SourceReference: "https://prometheus.example.test/graph", Series: []prometheus.Series{{Labels: labels, Samples: latencies}}}
 		ids = append(ids, persist(evidence.FromPrometheusResult(ctx, metric, evidence.PrometheusEvidenceContext{InvestigationID: investigationID, EntityType: "SERVICE", EntityID: serviceID, CollectedAt: end}, filter)))
 	}
-	read := func() diagnosis.Candidate {
+	withRuntime := false
+	readCandidates := func() []diagnosis.Candidate {
 		t.Helper()
 		response := serve(NewHandler(repository, discardLogger()), http.MethodGet, "/api/v1/investigations/"+investigationID+"/diagnosis")
 		var body struct {
 			Data investigationDiagnosis `json:"data"`
 		}
-		if response.Code != http.StatusOK || json.Unmarshal(response.Body.Bytes(), &body) != nil || len(body.Data.Candidates) != 1 {
+		if response.Code != http.StatusOK || json.Unmarshal(response.Body.Bytes(), &body) != nil || body.Data.RuleSetVersion != diagnosis.RuleSetVersion {
 			t.Fatalf("diagnosis: %d %s", response.Code, response.Body.String())
 		}
-		for _, private := range []string{fingerprint, path, "demo_stock", event.CommitSHA, "diff --git", "private ", "private-node", "private-app"} {
+		for _, private := range []string{fingerprint, path, "demo_stock", event.CommitSHA, "diff --git", "private ", "private-app", "docker-private.scope", "node:9100"} {
 			if strings.Contains(response.Body.String(), private) {
 				t.Fatalf("diagnosis leaked %q", private)
 			}
 		}
-		return body.Data.Candidates[0]
+		// Check the entire payload until the registered host becomes a public
+		// Runtime entity. Keep checking the SQL candidate and conflict link.
+		if !withRuntime && strings.Contains(response.Body.String(), "private-node") {
+			t.Fatal("unexpected host in SQL-only diagnosis")
+		}
+		for _, c := range body.Data.Candidates {
+			var value any = c.HostCodeConflict
+			if c.RuleID == diagnosis.RuleSlowQueryLatency {
+				value = c
+			}
+			raw, err := json.Marshal(value)
+			if err != nil || strings.Contains(string(raw), "private-node") {
+				t.Fatal("unexpected host label")
+			}
+		}
+		return body.Data.Candidates
+	}
+	read := func() diagnosis.Candidate {
+		t.Helper()
+		candidates := readCandidates()
+		if len(candidates) != 1 || candidates[0].RuleID != diagnosis.RuleSlowQueryLatency {
+			t.Fatalf("expected only the slow query, got %d candidates", len(candidates))
+		}
+		return candidates[0]
 	}
 	slices.Sort(ids)
 	c := read()
@@ -134,12 +177,12 @@ func runPersistedSlowQueryChange(t *testing.T, ready bool, controls hostControlS
 		!slices.Contains(c.Proof.Reasons, "deployed_query_change_matched") || c.TriggerChange != "" {
 		t.Fatalf("deployment proof=%+v", c.Proof)
 	}
-	probe := prometheus.Result{
+	probe := prometheus.Result{ReadinessScrapesChecked: controls == pressureAfterSQL,
 		TemplateID: "prometheus.service.readiness.v1", TemplateVersion: 1, Service: "checkout-api", Environment: "prod",
 		QueryType: "range", Query: "private probes", Unit: "boolean", Start: start, End: end, Step: time.Minute,
 		SourceReference: "https://prometheus.example.test/graph", Series: []prometheus.Series{{
 			Labels:  map[string]string{"project": "diagnosis", "service": "checkout-api", "env": "prod", "release": "v1", "host_id": "private-node", "container": "private-app", "runtime_type": "docker-compose"},
-			Samples: []prometheus.Sample{{Timestamp: start, Value: 1}, {Timestamp: start.Add(time.Minute), Value: 1}, {Timestamp: end, Value: 1}},
+			Samples: samples(1),
 		}},
 	}
 	saveProbe := func() string {
@@ -166,10 +209,32 @@ func runPersistedSlowQueryChange(t *testing.T, ready bool, controls hostControlS
 		t.Fatalf("probe references: %+v", checked.Proof)
 	}
 	if controls != noHostControls {
-		// Run the real Runtime collector against controlled metric and log responses.
-		samples := func(v float64) []prometheus.Sample {
-			return []prometheus.Sample{{Timestamp: start, Value: v}, {Timestamp: start.Add(time.Minute), Value: v}, {Timestamp: end, Value: v}}
+		save := func(template, unit string, value float64) string {
+			t.Helper()
+			metric := probe
+			metric.TemplateID, metric.Unit, metric.Query = template, unit, "private "+template
+			labels := probe.Series[0].Labels
+			if unit == "requests_per_second" {
+				labels = map[string]string{"route": "/stock"}
+			}
+			metric.Series = []prometheus.Series{{Labels: labels, Samples: samples(value)}}
+			return persist(evidence.FromPrometheusResult(ctx, metric, evidence.PrometheusEvidenceContext{InvestigationID: investigationID, EntityType: "SERVICE", EntityID: serviceID, CollectedAt: end}, filter))
 		}
+		wantSupport = append(wantSupport, save("prometheus.service.request_rate.v1", "requests_per_second", 12))
+		for _, kind := range []string{"pool", "lock", "io"} {
+			wantSupport = append(wantSupport, save("prometheus.database."+kind+"_waits.v1", "waits", 2))
+		}
+		wantSupport = append(wantSupport, save("prometheus.database.cpu_pressure.v1", "percent", .25))
+		if controls == pressureAfterSQL {
+			save("prometheus.database.io_pressure.v1", "percent", 0)
+			withRuntime = true
+			clockID := persistCompetingHost(t, repository, filter, investigationID, serviceID, probe, 2)
+			checkPersistedSQLConflict(t, readCandidates, start, serviceID, changeID, clockID, func() {
+				save("prometheus.database.io_pressure.v1", "percent", 12)
+			})
+			return
+		}
+		// Run the real Runtime collector against controlled metric and log responses.
 		collector, err := runtimeconnector.NewCollector(diagnosisRuntimeMetrics(func(q datasource.NormalizedQuery) prometheus.Result {
 			values := map[string]float64{"prometheus.runtime.host.cpu.v1": .2, "prometheus.runtime.host.load.v1": .3, "prometheus.runtime.host.memory_available.v1": 2 << 30}
 			v, ok := values[q.TemplateID]
@@ -198,22 +263,6 @@ func runPersistedSlowQueryChange(t *testing.T, ready bool, controls hostControlS
 				wantSupport = append(wantSupport, item.ID)
 			}
 		}
-		save := func(template, unit string, value float64) string {
-			t.Helper()
-			metric := probe
-			metric.TemplateID, metric.Unit, metric.Query = template, unit, "private "+template
-			labels := probe.Series[0].Labels
-			if unit == "requests_per_second" {
-				labels = map[string]string{"route": "/stock"}
-			}
-			metric.Series = []prometheus.Series{{Labels: labels, Samples: samples(value)}}
-			return persist(evidence.FromPrometheusResult(ctx, metric, evidence.PrometheusEvidenceContext{InvestigationID: investigationID, EntityType: "SERVICE", EntityID: serviceID, CollectedAt: end}, filter))
-		}
-		wantSupport = append(wantSupport, save("prometheus.service.request_rate.v1", "requests_per_second", 12))
-		for _, kind := range []string{"pool", "lock", "io"} {
-			wantSupport = append(wantSupport, save("prometheus.database."+kind+"_waits.v1", "waits", 2))
-		}
-		wantSupport = append(wantSupport, save("prometheus.database.cpu_pressure.v1", "percent", .25))
 		if before := read(); before.Confidence != diagnosis.ConfidenceMedium || slices.Contains(before.Proof.Reasons, "sampled_slow_query_resource_controls") {
 			t.Fatalf("incomplete controls: %+v", before.Proof)
 		}
@@ -309,5 +358,47 @@ func runPersistedSlowQueryChange(t *testing.T, ready bool, controls hostControlS
 	saveDeployment()
 	if corrected := read(); len(corrected.SupportEvidenceIDs) != 3 || slices.Contains(corrected.Proof.Reasons, "deployed_query_change_matched") {
 		t.Fatalf("ambiguous deployment: %+v", corrected.Proof)
+	}
+}
+
+func checkPersistedSQLConflict(t *testing.T, readCandidates func() []diagnosis.Candidate, start time.Time, serviceID, changeID, clockID string, invalidateControl func()) {
+	t.Helper()
+	readPair := func() (diagnosis.Candidate, diagnosis.Candidate) {
+		t.Helper()
+		var sql, host diagnosis.Candidate
+		for _, c := range readCandidates() {
+			switch c.RuleID {
+			case diagnosis.RuleSlowQueryLatency:
+				sql = c
+			case diagnosis.RuleHostResourcePressure:
+				host = c
+			}
+		}
+		if sql.Proof == nil || host.Proof == nil || len(host.HostOOMWindows) != 1 || host.HostPressureWindow == nil || !host.HostPressureWindow.Start.Equal(start.Add(2*time.Minute)) {
+			t.Fatalf("missing paired signals: sql=%s host=%s window=%+v OOM=%v", sql.Confidence, host.Confidence, host.HostPressureWindow, host.HostOOMWindows)
+		}
+		return sql, host
+	}
+	sql, host := readPair()
+	if sql.Confidence != diagnosis.ConfidenceHigh || !slices.Contains(sql.SupportEvidenceIDs, changeID) || sql.Proof.IndependentSourceGroupCount != 3 || len(sql.SupportEvidenceIDs) != 15 {
+		t.Fatalf("SQL proof: %+v", sql.Proof)
+	}
+	if againSQL, againHost := readPair(); !reflect.DeepEqual(againSQL, sql) || !reflect.DeepEqual(againHost, host) {
+		t.Fatal("identical evidence produced unstable diagnoses")
+	}
+	conflict := host.HostCodeConflict
+	if conflict == nil || conflict.RuleID != sql.RuleID || conflict.ServiceID != serviceID || conflict.ContainerID != host.HostOOMWindows[0].ContainerID ||
+		conflict.GitHubEvidenceID != changeID || conflict.ClockEvidenceID != clockID || host.Confidence != diagnosis.ConfidenceInconclusive ||
+		!slices.Equal(host.ContradictEvidenceIDs, []string{changeID}) || slices.Contains(host.SupportEvidenceIDs, changeID) ||
+		!slices.Equal(host.Proof.ContradictEvidenceIDs, host.ContradictEvidenceIDs) || host.Proof.IndependentSourceGroupCount != 1 ||
+		!slices.Contains(host.Proof.Reasons, "competing_deployed_query_change") || !slices.Contains(host.Proof.Reasons, "conflicting_candidates") ||
+		host.TriggerChange != "" || sql.TriggerChange != "" {
+		t.Fatalf("missing SQL conflict: %+v %s %v", conflict, host.Confidence, host.Proof.Reasons)
+	}
+	invalidateControl()
+	sql, host = readPair()
+	if sql.Confidence != diagnosis.ConfidenceMedium || host.HostCodeConflict != nil || len(host.ContradictEvidenceIDs) != 0 ||
+		host.Confidence != diagnosis.ConfidenceLow || slices.Contains(host.Proof.Reasons, "conflicting_candidates") {
+		t.Fatalf("ambiguous SQL controls: %s %+v", sql.Confidence, host.Proof)
 	}
 }
