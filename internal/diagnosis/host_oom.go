@@ -19,6 +19,7 @@ type HostOOMWindow struct {
 }
 
 type hostRuntimeProof struct {
+	requestFailure  *HostRequestFailure
 	clockConflictID string
 	timing          *HostDeploymentTiming
 	windows         []HostOOMWindow
@@ -83,6 +84,14 @@ func hostRuntimeEvidence(candidate Candidate, items map[string]Evidence, metrics
 	result.windows, result.eventIDs = windows, uniqueSorted(ids)
 	if len(readiness) > 0 {
 		result.comparison, result.peerControl = compareHostReadiness(windows, growing, starts, estimates, q, *scope, readiness)
+	}
+	// Only a single OOM target with an isolated probe failure has a
+	// well-defined comparison group for request logs.
+	if result.clockConflictID == "" && len(windows) == 1 && result.comparison != nil && len(result.comparison.ReadyContainerIDs) > 0 {
+		result.requestFailure = hostRequestFailure(items, *scope, growing, windows[0], q.HostID)
+		if result.peerRequestFailed() {
+			result.peerControl = false
+		}
 	}
 	return result
 }

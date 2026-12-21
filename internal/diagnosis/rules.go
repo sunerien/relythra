@@ -22,7 +22,7 @@ import (
 )
 
 const (
-	RuleSetVersion               = "v0.42.0"
+	RuleSetVersion               = "v0.43.0"
 	RuleSlowQueryLatency         = "slow-query-latency-correlation.v1"
 	RuleContainerMemoryGrowth    = "container-memory-growth-trend.v1"
 	RuleConfigurationErrorSignal = "configuration-error-log-signal.v1"
@@ -100,6 +100,7 @@ type Candidate struct {
 	MissingRequirements        []string                 `json:"missing_requirements"`
 	TriggerChange              string                   `json:"trigger_change,omitempty"`
 	PeerComparison             *PeerMemoryComparison    `json:"peer_memory_comparison,omitempty"`
+	HostRequestFailure         *HostRequestFailure      `json:"host_request_failure,omitempty"`
 	HostReadinessComparison    *HostReadinessComparison `json:"host_readiness_comparison,omitempty"`
 	HostOOMWindows             []HostOOMWindow          `json:"host_oom_windows,omitempty"`
 	HostDeploymentTiming       *HostDeploymentTiming    `json:"host_deployment_timing,omitempty"`
@@ -1043,6 +1044,7 @@ func attachCandidateProof(candidate *Candidate, input AnalysisInput, serviceLate
 		candidate.HostDeploymentTiming = host.timing
 		candidate.HostOOMWindows = host.windows
 		candidate.HostReadinessComparison = host.comparison
+		candidate.HostRequestFailure = host.requestFailure
 	}
 	var correlatedIDs []string
 	var sqlChecks slowQueryChecks
