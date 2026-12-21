@@ -16,6 +16,8 @@ from demo_artifacts import NoRedirect
 from demo_assertions import (
     GITHUB_DEMO_ENDPOINT,
     GITHUB_DEMO_REPOSITORY,
+    LOKI_HEAP_TEMPLATE,
+    LOKI_REQUEST_TEMPLATE,
     assert_deployment_evidence_timeline,
     assert_finite_latency_response,
     assert_demo_alert_rules,
@@ -324,7 +326,8 @@ def healthy():
     assert set(identities) == {"orders", "inventory"}, "Explicit instance identities"
 
     def logs():
-        status, raw = http(23100, "/loki/api/v1/query_range?" + urllib.parse.urlencode({"query": '{project="relythra-demo",env="demo"}', "limit": 10}), True)
+        selector = '{project="relythra-demo",env="demo"} |= "request completed"'
+        status, raw = http(23100, "/loki/api/v1/query_range?" + urllib.parse.urlencode({"query": selector, "limit": 10}), True)
         assert status == 200, ("loki", status, raw[:200])
         result = json.loads(raw)["data"]["result"]
         assert result, "Loki has no business logs"
@@ -509,18 +512,19 @@ def loki_evidence(investigation_id, service_id):
         assert status == 200, ("Loki timeline read", status)
         timeline = json.loads(raw).get("data")
         assert isinstance(timeline, dict), "Loki timeline response has no data"
-        item = assert_loki_evidence_timeline(timeline, investigation_id, service_id)
-        assert item.get("id"), "Loki Evidence has no ID"
-        source = urllib.parse.urlparse(item.get("raw_reference", ""))
-        assert source.hostname == "observability-gateway" and source.port == 3100 and source.path == "/loki/api/v1/query_range", "Loki original query reference"
-        status, raw = http(28080, f"/api/v1/evidence/{item['id']}")
-        evidence = json.loads(raw).get("data") if status == 200 else None
-        assert isinstance(evidence, dict) and evidence.get("id") == item["id"], "Loki Evidence deep link"
-        assert evidence.get("investigation_id") == investigation_id, "Loki deep link investigation ownership"
-        assert_loki_evidence_timeline({"investigation_id": investigation_id, "items": [evidence]}, investigation_id, service_id)
+        for template in (LOKI_REQUEST_TEMPLATE, LOKI_HEAP_TEMPLATE):
+            item = assert_loki_evidence_timeline(timeline, investigation_id, service_id, template)
+            assert item.get("id"), "Loki Evidence has no ID"
+            source = urllib.parse.urlparse(item.get("raw_reference", ""))
+            assert source.hostname == "observability-gateway" and source.port == 3100 and source.path == "/loki/api/v1/query_range", "Loki original query reference"
+            status, raw = http(28080, f"/api/v1/evidence/{item['id']}")
+            evidence = json.loads(raw).get("data") if status == 200 else None
+            assert isinstance(evidence, dict) and evidence.get("id") == item["id"], "Loki Evidence deep link"
+            assert evidence.get("investigation_id") == investigation_id, "Loki deep link investigation ownership"
+            assert_loki_evidence_timeline({"investigation_id": investigation_id, "items": [evidence]}, investigation_id, service_id, template)
 
     eventually(collected, timeout=180)
-    print(f"Worker Loki request log Evidence verified for Investigation {investigation_id}")
+    print(f"Worker Loki request and heap sample Evidence verified for Investigation {investigation_id}")
 
 
 def runtime_evidence(investigation_id, host_id, baseline_path=None):

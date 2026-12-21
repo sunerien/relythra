@@ -22,7 +22,7 @@ import (
 )
 
 const (
-	RuleSetVersion               = "v0.46.0"
+	RuleSetVersion               = "v0.47.0"
 	RuleSlowQueryLatency         = "slow-query-latency-correlation.v1"
 	RuleContainerMemoryGrowth    = "container-memory-growth-trend.v1"
 	RuleConfigurationErrorSignal = "configuration-error-log-signal.v1"
@@ -101,6 +101,7 @@ type Candidate struct {
 	TriggerChange              string                   `json:"trigger_change,omitempty"`
 	PeerComparison             *PeerMemoryComparison    `json:"peer_memory_comparison,omitempty"`
 	HostClockConflict          *HostClockConflict       `json:"host_clock_conflict,omitempty"`
+	HostHeapGrowth             *HostHeapGrowth          `json:"host_heap_growth,omitempty"`
 	HostRequestFailure         *HostRequestFailure      `json:"host_request_failure,omitempty"`
 	HostReadinessComparison    *HostReadinessComparison `json:"host_readiness_comparison,omitempty"`
 	HostRestartSignals         []HostRestartSignal      `json:"host_restart_signals,omitempty"`
@@ -1052,6 +1053,7 @@ func attachCandidateProof(candidate *Candidate, input AnalysisInput, serviceLate
 		candidate.HostOOMWindows = host.windows
 		candidate.HostReadinessComparison = host.comparison
 		candidate.HostRequestFailure = host.requestFailure
+		candidate.HostHeapGrowth = host.heap
 	}
 	var correlatedIDs []string
 	var sqlChecks slowQueryChecks
@@ -1172,6 +1174,11 @@ func attachCandidateProof(candidate *Candidate, input AnalysisInput, serviceLate
 		if host.comparison != nil {
 			host.explain(&proof)
 		}
+	}
+	if host.heap != nil {
+		candidate.MissingRequirements = slices.DeleteFunc(candidate.MissingRequirements, func(gap string) bool { return gap == "independent_resource_corroboration" })
+		proof.Reasons = append(proof.Reasons, "mapped_heap_growth")
+		proof.Explanation += " Application logs independently show rising Go heap object bytes in the mapped container during host pressure. These samples do not establish a leak or explain the OOM estimate."
 	}
 	if host.timing != nil {
 		host.timing.explain(&proof)

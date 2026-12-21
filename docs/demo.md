@@ -120,6 +120,21 @@ orders 和 inventory 在处理每次 `/metrics` 请求时生成 `demo_service_ti
 3. 要让宿主机诊断使用此证据，还需[显式绑定就绪实例](#为容器内存证据绑定就绪实例)并命中 OOM 估算。`make demo-smoke` 的隔离 inventory 映射会核对时差样本的时间线和证据详情，不注入时钟故障。
 4. 回滚前先从已启用的映射移除此模板，再恢复上一版 Worker、API 和演示服务。无需改动数据库或删除已入库证据。
 
+### 核对应用堆样本
+
+orders 和 inventory 在未取消的 `/health/ready` 探测完成时读取 Go 运行时的 `/memory/classes/heap/objects:bytes`，每个服务进程每分钟最多记录一次。探测失败仍可采样，停止探测会留下空档。该值表示堆对象占用的字节数，含尚未回收的对象，与 cgroup 工作集的统计口径不同。
+
+1. 更新演示服务、Worker 和 API。在服务的 Loki 映射中保留已有模板，带当前 `expected_version` 添加 `loki.service.heap_samples.v1`。既有映射不会自动启用。可在 Grafana Explore 用下面的 LogQL 核对 inventory 的原始记录。
+2. 在调查时间线确认 `heap sample` 日志包含正整数 `heap_objects_bytes`，正文时间与 Loki 时间一致。启用[显式实例绑定](#为容器内存证据绑定就绪实例)后，诊断核对宿主机、应用容器、发布及作用域。采样器初始化时间 `observer_started_at` 必须一致，且在容器启动至压力首点之间，含两端。
+3. 例如压力采样在 10:00、10:02 和 10:04，堆样本须覆盖 [10:00, 10:01)、[10:01, 10:03) 和 [10:03, 10:04]。全部目标样本都参与判断。中途回落、重复时间、换版、截断或有下一页均不采信。未命中时仍保留原有压力和 OOM 估算。
+4. 回滚前先从映射移除新模板，再恢复上一版 Worker、API 和演示服务。无需迁移数据库或清理历史证据。
+
+```logql
+{service="inventory",env="demo"} |= "heap sample"
+```
+
+`make demo-smoke` 在隔离的 inventory 映射中检查堆样本的时间线和证据详情。默认演示环境没有显式 cgroup 身份绑定，不能据此确认堆增长与 OOM 的关联。
+
 ### 查看依赖就绪状态
 
 Compose 每 5 秒请求一次 `/health/ready`。inventory 检查数据库和库存数据，orders 检查 inventory 的就绪接口。两个服务都把最近完成的探测结果写入 `demo_service_ready`（成功为 1，失败为 0），并用 `demo_service_readiness_timestamp_seconds` 记录探测完成时的 Unix 秒数。两个指标沿用 `demo_service_info` 的全部实例和发布标签。抓取 `/metrics` 不发起探测，业务请求和存活检查也不刷新时间。

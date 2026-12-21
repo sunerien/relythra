@@ -20,6 +20,7 @@ type HostOOMWindow struct {
 
 type hostRuntimeProof struct {
 	restarts        []HostRestartSignal
+	heap            *HostHeapGrowth
 	requestFailure  *HostRequestFailure
 	clockConflictID string
 	serviceClock    *HostClockConflict
@@ -95,6 +96,10 @@ func hostRuntimeEvidence(candidate Candidate, items map[string]Evidence, metrics
 	result.serviceClock = compareServiceClock(growing, starts, q.HostID, *scope, instances.clockDifferences, candidate.HostPressureWindow.Start, windows[0].EndInclusive)
 	if result.serviceClock != nil {
 		return result
+	}
+	if result.clockConflictID == "" && len(windows) == 1 {
+		id := windows[0].ContainerID
+		result.heap = hostHeapGrowth(items, *scope, growing, id, q.HostID, *candidate.HostPressureWindow, starts.observations[id].Measurement.Samples[0].Value)
 	}
 	if len(instances.readiness) > 0 {
 		result.comparison, result.peerControl = compareHostReadiness(windows, growing, starts, estimates, q, *scope, instances.readiness)

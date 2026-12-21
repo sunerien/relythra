@@ -446,6 +446,8 @@ func buildLogQL(query datasource.NormalizedQuery) (string, error) {
 	switch query.TemplateID {
 	case "loki.service.errors.v1":
 		expression = selector + ` |~ "(?i)(error|exception|panic|failed|unavailable)"`
+	case "loki.service.heap_samples.v1":
+		expression = selector + ` |= "heap sample"`
 	case "loki.service.slow_queries.v1":
 		expression = selector + ` |~ "(?i)(slow query|query_id|duration_ms)"`
 	case "loki.container.restarts.v1":

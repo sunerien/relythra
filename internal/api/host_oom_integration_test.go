@@ -34,8 +34,11 @@ func TestDiagnosisPersistedHostOOM(t *testing.T) {
 		wantRestart     bool
 		clockDelta      float64
 		clockConflict   bool
+		heap            bool
 	}{
-		{name: "slow application clock", positive: 5, matched: true, scopeStatus: diagnosis.ProofStatusSatisfied, clockDelta: -300.25, clockConflict: true},
+		{name: "heap growth", positive: 5, matched: true, scopeStatus: diagnosis.ProofStatusSatisfied, heap: true},
+		{name: "heap and HTTP share Loki", positive: 5, matched: true, scopeStatus: diagnosis.ProofStatusSatisfied, heap: true, failedContainer: "private-target"},
+		{name: "slow application clock", heap: true, positive: 5, matched: true, scopeStatus: diagnosis.ProofStatusSatisfied, clockDelta: -300.25, clockConflict: true},
 		{name: "app clock within tolerance", positive: 5, matched: true, scopeStatus: diagnosis.ProofStatusSatisfied, clockDelta: 300},
 		{name: "mapped restart", restartLog: "container restarted", wantRestart: true},
 		{name: "negated restart", restartLog: "container restart failed"},
@@ -208,6 +211,14 @@ func TestDiagnosisPersistedHostOOM(t *testing.T) {
 					counter = append(counter, requestID)
 				}
 			}
+			var heapID string
+			if tc.heap {
+				heapID = persistHostHeap(t, repo, filter, id, serviceID, host, start, end)
+				if !tc.clockConflict {
+					want = append(want, heapID)
+					groups = 2
+				}
+			}
 			var deploymentID string
 			if tc.timingReason != "" {
 				// The selected pressure samples are at minutes 0, 2 and 4.
@@ -269,6 +280,19 @@ func TestDiagnosisPersistedHostOOM(t *testing.T) {
 					}
 				} else if c.HostRequestFailure != nil {
 					t.Fatal("unexpected request failure")
+				}
+				if tc.heap && !tc.clockConflict {
+					growth := c.HostHeapGrowth
+					if growth == nil || len(c.HostOOMWindows) != 1 || growth.ContainerID != c.HostOOMWindows[0].ContainerID || growth.EvidenceID != heapID || len(growth.Samples) != 3 {
+						t.Fatalf("wrong persisted heap growth %+v", growth)
+					}
+					for i, sample := range growth.Samples {
+						if !sample.ObservedAt.Equal(start.Add(time.Duration(i)*2*time.Minute)) || sample.HeapObjectsBytes != uint64(1024+i) {
+							t.Fatalf("unexpected heap sample %+v", sample)
+						}
+					}
+				} else if c.HostHeapGrowth != nil {
+					t.Fatal("unexpected heap support")
 				}
 				status := diagnosis.ProofStatusMissing
 				var clockIDs []string
@@ -345,6 +369,29 @@ func TestDiagnosisPersistedHostOOM(t *testing.T) {
 			t.Fatal("host candidate missing")
 		})
 	}
+}
+
+func persistHostHeap(t *testing.T, repo *store.Postgres, filter *redact.Filter, id, serviceID, host string, start, end time.Time) string {
+	t.Helper()
+	labels := map[string]string{"project": "diagnosis", "service": "checkout-api", "env": "prod", "host": host, "runtime_type": "docker-compose", "container": "private-target", "release": "private-release"}
+	page := loki.Result{TemplateID: "loki.service.heap_samples.v1", TemplateVersion: 1, FirstPage: true, Direction: "backward", Limit: 20, Query: "fixed heap query", SourceReference: "https://logs.example.test/private-heap", Start: start, End: end}
+	for i := 2; i >= 0; i-- {
+		at := start.Add(time.Duration(i) * 2 * time.Minute)
+		fields := map[string]any{"time": at, "msg": "heap sample", "observer_started_at": start.Add(-time.Minute), "heap_objects_bytes": 1024 + i}
+		for key, value := range labels {
+			fields[key] = value
+		}
+		line, err := json.Marshal(fields)
+		if err != nil {
+			t.Fatal(err)
+		}
+		page.Entries = append(page.Entries, loki.Entry{Timestamp: at, Labels: labels, Line: redact.UntrustedData{Trust: "untrusted_data", Source: "loki", Content: string(line), OriginalBytes: len(line)}})
+	}
+	record, created, err := repo.PersistLokiEvidence(context.Background(), page, evidence.LokiEvidenceContext{InvestigationID: id, EntityType: "SERVICE", EntityID: serviceID, CollectedAt: end}, filter)
+	if err != nil || !created {
+		t.Fatalf("persist heap: %v", err)
+	}
+	return record.ID
 }
 
 func persistHostRequest(t *testing.T, repo *store.Postgres, filter *redact.Filter, id, serviceID, host, container string, start, end time.Time) string {

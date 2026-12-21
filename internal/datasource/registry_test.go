@@ -30,6 +30,7 @@ func TestResolveTemplatesReturnsServerMetadata(t *testing.T) {
 func TestResolveTemplatesReturnsLokiDiagnosisTemplates(t *testing.T) {
 	templateIDs := []string{
 		"loki.service.errors.v1",
+		"loki.service.heap_samples.v1",
 		"loki.service.slow_queries.v1",
 		"loki.container.restarts.v1",
 		"loki.service.config_errors.v1",

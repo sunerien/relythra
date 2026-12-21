@@ -222,6 +222,11 @@ var templateRegistry = map[string]Template{
 		Purpose:      "Read bounded error log entries.",
 		ResultSchema: "log.entry_list.v1", AllowedParameters: lokiParameters,
 	},
+	"loki.service.heap_samples.v1": {
+		ID: "loki.service.heap_samples.v1", Version: 1, Source: SourceLoki,
+		Purpose:      "Read bounded application heap samples.",
+		ResultSchema: "log.entry_list.v1", AllowedParameters: lokiParameters,
+	},
 	"loki.service.slow_queries.v1": {
 		ID: "loki.service.slow_queries.v1", Version: 1, Source: SourceLoki,
 		Purpose:      "Read bounded slow database query log entries.",
