@@ -23,10 +23,10 @@ type HostRequestFailure struct {
 // The existing duration_ms selector returns request completions as well
 // as slow queries. Require a complete first page with no severity filter.
 func hostRequestFailure(items map[string]Evidence, scope ServiceScope, memory *hostContainerSnapshot,
-	window HostOOMWindow, host string) *HostRequestFailure {
+	window HostOOMWindow, host string, bounds *HostClockAlignment) (*HostRequestFailure, *HostClockAlignment) {
 	page, entries := alignedHostLogPage(items, scope, memory, slowQueryTemplateID)
 	if len(entries) == 0 {
-		return nil
+		return nil, bounds
 	}
 	bindings := uniqueReadinessBindings(memory.summary)
 	byInstance := make(map[datasource.ReadinessBinding]string, len(bindings))
@@ -35,7 +35,7 @@ func hostRequestFailure(items map[string]Evidence, scope ServiceScope, memory *h
 	}
 	var target, peer *HostRequestFailure
 	for _, entry := range entries {
-		if !entry.Timestamp.After(window.StartExclusive) || entry.Timestamp.After(window.EndInclusive) || entry.Labels["host"] != host {
+		if entry.Labels["host"] != host {
 			continue
 		}
 		id := byInstance[datasource.ReadinessBinding{Container: entry.Labels["container"], Release: entry.Labels["release"]}]
@@ -44,6 +44,18 @@ func hostRequestFailure(items map[string]Evidence, scope ServiceScope, memory *h
 		}
 		status := requestFailureStatus(entry, scope)
 		if status == 0 {
+			continue
+		}
+		// Check all mapped failures, including peers just outside the window.
+		// An uncertain boundary cancels timing support, not the original observation.
+		if bounds != nil {
+			early, late := bounds.timeRange(entry.Timestamp)
+			if early.After(window.StartExclusive) != late.After(window.StartExclusive) ||
+				early.After(window.EndInclusive) != late.After(window.EndInclusive) {
+				bounds = nil
+			}
+		}
+		if !entry.Timestamp.After(window.StartExclusive) || entry.Timestamp.After(window.EndInclusive) {
 			continue
 		}
 		failure := &HostRequestFailure{ContainerID: id, CompletedAt: entry.Timestamp.UTC(), Status: status, EvidenceID: page.ID}
@@ -56,9 +68,9 @@ func hostRequestFailure(items map[string]Evidence, scope ServiceScope, memory *h
 	// A page has one proof role. A failed peer invalidates the healthy control
 	// even if the page also contains an earlier failure on the target.
 	if peer != nil {
-		return peer
+		return peer, nil
 	}
-	return target
+	return target, bounds
 }
 
 func earlierRequestFailure(a, b *HostRequestFailure) *HostRequestFailure {

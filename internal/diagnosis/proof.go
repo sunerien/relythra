@@ -9,7 +9,7 @@ import (
 )
 
 const (
-	ProofPolicyVersion = "v1.14.0"
+	ProofPolicyVersion = "v1.15.0"
 
 	ProofFaultSlowSQL         = "DATABASE_PERFORMANCE"
 	ProofFaultMemoryLeak      = "CONTAINER_MEMORY_GROWTH_SIGNAL"
@@ -157,6 +157,7 @@ var proofPolicies = map[string]ProofPolicy{
 			"affected_scope_confirmed",
 			"healthy_peer_comparison",
 			"clock_skew_checked",
+			"stronger_code_alternatives_checked",
 		},
 		ExpectedSourceFamilies: map[string][]string{
 			"host_or_container_resource_pressure": {"prometheus"},
@@ -164,6 +165,7 @@ var proofPolicies = map[string]ProofPolicy{
 			"affected_scope_confirmed":            {"prometheus", "loki", "deployment"},
 			"healthy_peer_comparison":             {"prometheus", "loki"},
 			"clock_skew_checked":                  {"prometheus", "loki"},
+			"stronger_code_alternatives_checked":  {"github"},
 		},
 	},
 }

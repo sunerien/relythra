@@ -43,7 +43,7 @@ Web 首页提供基础只读调查工作台。输入已有 Investigation UUID，
 
 时间线支持 `source_type=GRAFANA`。后端提供 `PersistGrafanaAlertEvidence`，将数据库中与调查所属事件关联的规范告警保存为不可变、脱敏的证据快照；持续触发的告警以触发时间为点事件，恢复后追加结束时间已知的区间快照，同一告警的状态快照共享独立性分组。未映射、缺来源引用或恢复时间未知时标记为 `PARTIAL`。接收告警会保存 Grafana Alert/Incident Evidence 与部署候选快照；Worker 自动调用已映射的 Prometheus、Loki 固定模板；配置完整 Runtime 映射及同作用域底层模板授权后，也自动持久化 8 类 Runtime Evidence。GitHub 映射授权完整模板包并关联部署候选后，Worker 只读采集 Commit、PR、Diff 与依赖文件并写入 GitHub Evidence；无候选和失败情况以结构化 Evidence 缺口呈现。演示 Compose 已配置 Grafana 原生 HMAC Webhook，并在隔离 smoke 中验证真实告警送达；它不代表完整故障诊断链已接通。部署该能力前先执行迁移 `000009`；存在 `GRAFANA` 历史证据时，该迁移拒绝降级以保留数据，回滚应用可以保留扩展后的数据库约束。
 
-`GET /api/v1/investigations/{id}/diagnosis` 对已入库 Evidence 即时执行 v0 固定规则，当前规则集版本为 `v0.47.0`，返回规则集版本、候选实体类型与 ID、支持/反证 Evidence ID、缺口，以及 `evidence_total`、`evidence_limit=100`、`evidence_truncated`。接口不接受查询参数，不触发外部采集或写入假设/报告；一次读取同一数据库快照中的完整时间线，超过 100 条时返回 `INCONCLUSIVE`、空候选与 `complete_evidence_snapshot` 缺口，避免用截断子集下结论。当前规则包括同服务、重叠时间窗内的数据库耗时样本与慢查询模板日志关联，服务级容器内存模板中单个容器同一 Prometheus 序列至少三个严格递增样本形成的增长信号，以及显式 Runtime 映射容器的实例级内存增长与已映射 peer 趋势对照；peer 对照只说明观测窗内是否出现递增趋势，不代表 peer 健康，缺少完整的同一时间窗采样或无法核实双向映射时标记不可比较。该 Runtime 候选按证明义务确定置信等级，并保留内存泄漏因果未证实、peer 健康状态未建立的缺口。固定配置错误 Loki 模板在服务时间窗内命中日志形成的配置错误信号，同一宿主机连续三个采样点上 CPU 与负载同步递增且可用内存递减的资源压力信号，以及明确映射容器的原始启动时间样本显示 incarnation 更新（报告启动时刻晚于前一评估且不晚于当前评估）、同容器 Loki 生命周期日志在两份 Evidence 时间窗交集内且与报告启动时刻相差不超过五分钟时产生的低置信重启信号；该规则不依赖采集器无法唯一判定时留空的 `StartTime`/`InstanceID`。宿主机与容器规则以已持久化的 `RUNTIME` Evidence 为基础，按证明项核对已有的部署、就绪和流量证据，不发起查询。重启候选标记为 `CONTAINER`、置信等级固定 `LOW`，并保留生命周期日志未经核验、独立重启佐证缺失和重启原因未明的缺口；不表示 Docker 已确认重启，也不说明影响、OOM 或发布因果。数据库候选只说明慢查询日志与同类操作的延迟指标相互印证，不能证明具体 SQL 或发布导致故障；内存候选不证明内存泄漏、OOM、重启或根因；配置错误候选不证明日志信号导致告警或服务故障；宿主机候选不证明机器故障、资源耗尽、OOM、应用受影响或发布因果。内存和配置错误候选由版本化证明引擎给出定性等级，宿主机和容器重启候选固定为 `LOW`；数据库 `COMPLETE` 配对为 `MEDIUM`，只有 `PARTIAL` 配对时为 `LOW`。`MISSING`、`EXPIRED` 不作为支持证据。没有足够证据时为 `INCONCLUSIVE`；不存在的调查返回 `404`，损坏的规则输入返回通用 `500`。该端点沿用现有只读 API 的本地/受信网络边界。
+`GET /api/v1/investigations/{id}/diagnosis` 对已入库 Evidence 即时执行 v0 固定规则，当前规则集版本为 `v0.48.0`，返回规则集版本、候选实体类型与 ID、支持/反证 Evidence ID、缺口，以及 `evidence_total`、`evidence_limit=100`、`evidence_truncated`。接口不接受查询参数，不触发外部采集或写入假设/报告；一次读取同一数据库快照中的完整时间线，超过 100 条时返回 `INCONCLUSIVE`、空候选与 `complete_evidence_snapshot` 缺口，避免用截断子集下结论。当前规则包括同服务、重叠时间窗内的数据库耗时样本与慢查询模板日志关联，服务级容器内存模板中单个容器同一 Prometheus 序列至少三个严格递增样本形成的增长信号，以及显式 Runtime 映射容器的实例级内存增长与已映射 peer 趋势对照；peer 对照只说明观测窗内是否出现递增趋势，不代表 peer 健康，缺少完整的同一时间窗采样或无法核实双向映射时标记不可比较。该 Runtime 候选按证明义务确定置信等级，并保留内存泄漏因果未证实、peer 健康状态未建立的缺口。固定配置错误 Loki 模板在服务时间窗内命中日志形成的配置错误信号，同一宿主机连续三个采样点上 CPU 与负载同步递增且可用内存递减的资源压力信号，以及明确映射容器的原始启动时间样本显示 incarnation 更新（报告启动时刻晚于前一评估且不晚于当前评估）、同容器 Loki 生命周期日志在两份 Evidence 时间窗交集内且与报告启动时刻相差不超过五分钟时产生的低置信重启信号；该规则不依赖采集器无法唯一判定时留空的 `StartTime`/`InstanceID`。宿主机与容器规则以已持久化的 `RUNTIME` Evidence 为基础，按证明项核对已有的部署、就绪和流量证据，不发起查询。重启候选标记为 `CONTAINER`、置信等级固定 `LOW`，并保留生命周期日志未经核验、独立重启佐证缺失和重启原因未明的缺口；不表示 Docker 已确认重启，也不说明影响、OOM 或发布因果。数据库候选只说明慢查询日志与同类操作的延迟指标相互印证，不能证明具体 SQL 或发布导致故障；内存候选不证明内存泄漏、OOM、重启或根因；配置错误候选不证明日志信号导致告警或服务故障；宿主机候选不证明机器故障、资源耗尽、OOM、应用受影响或发布因果。内存和配置错误候选由版本化证明引擎给出定性等级，宿主机和容器重启候选固定为 `LOW`；数据库 `COMPLETE` 配对为 `MEDIUM`，只有 `PARTIAL` 配对时为 `LOW`。`MISSING`、`EXPIRED` 不作为支持证据。没有足够证据时为 `INCONCLUSIVE`；不存在的调查返回 `404`，损坏的规则输入返回通用 `500`。该端点沿用现有只读 API 的本地/受信网络边界。
 
 从规则集 `v0.38.0` 起，宿主机压力候选 `HOST_RESOURCE_PRESSURE_SIGNAL` 会返回 `host_pressure_window`。其中 `start`、`middle`、`end` 是三条曲线共同命中的 UTC 求值时刻，可用 `support_evidence_ids` 逐条回查。
 
@@ -77,7 +77,7 @@ Web 首页提供基础只读调查工作台。输入已有 Investigation UUID，
 
 从规则集 `v0.42.0` 起，宿主机压力候选会检查同一查询窗口内 Runtime 保存的 Loki 生命周期日志。若已核验的三项宿主机指标与唯一一份日志快照属于同一服务、环境、宿主机和映射版本，且日志快照同时标记时间偏差和窗口外事件，规则会逐条核对保留的显式映射事件。只有事件本身标为窗口外且时间戳超出查询起止边界超过五分钟，`clock_skew_checked` 才为 `contradicted`，`proof.reasons` 包含 `runtime_log_timestamp_out_of_bounds`。
 
-例如查询 10:00 至 10:10，10:15 整仍在容差内，10:15:01 则超出容差。其他宿主机引发的服务级告警、未映射日志、重复快照或没有超限记录时，此项保持 `missing`。这项检查只能发现时间冲突，无法测量时钟偏移、确认同步或证明容器重启。只将该日志证据 ID 列为反证，不增加独立支持来源，不返回日志原文。
+例如查询 10:00 至 10:10，10:15 整仍在容差内，10:15:01 则超出容差。其他宿主机引发的服务级告警、未映射日志、重复快照或没有超限记录时，仅凭这些日志无法判定时间一致。这项检查只能发现时间冲突，无法测量时钟偏移、确认同步或证明容器重启。只将该日志证据 ID 列为反证，不增加独立支持来源，不返回日志原文。
 
 从规则集 `v0.46.0` 起，宿主机压力候选命中 OOM 估算后，还会检查[应用时间与抓取时间的差值](docs/demo.md#核对应用时间与抓取时间)。可选模板 `prometheus.service.clock_difference.v1` 返回应用时间减去 Prometheus 原始样本时间的秒数。它与资源指标共用 Prometheus 来源。
 
@@ -102,6 +102,18 @@ Web 首页提供基础只读调查工作台。输入已有 Investigation UUID，
 - 固定模板 `loki.service.heap_samples.v1` 必须返回唯一完整首屏，窗口与 Runtime 对齐。压力首末点之间按相邻采样时刻的中点划分三段。每段都要有目标实例的样本，全部样本按时间严格递增，堆对象字节数也须逐次上升。
 - 命中时 `host_heap_growth` 返回匿名 `container_id`、`evidence_id` 和按时间排列的 `samples`，每项含 `observed_at` 与 `heap_objects_bytes`。原因码为 `mapped_heap_growth`。该证据只支持 `matching_runtime_event`，与请求日志共计一个 Loki 来源。
 - 仅移除 `independent_resource_corroboration` 缺口，保留 `host_pressure_causality_unproven`。堆增长可能来自正常分配或尚未回收的对象，不能确认内存泄漏、OOM 原因或业务影响。
+
+从规则集 `v0.48.0` 起，宿主机候选可以用已采集的 Prometheus 和 Loki 证据[验证采样时差是否影响判断](docs/demo.md#核对跨系统采样时间)。`clock_skew_checked` 的三种结果如下。
+
+| 结果 | 判断依据 |
+| --- | --- |
+| `contradicted` | 优先保留已有的应用时差或 Runtime 日志时间超限反证，沿用五分钟阈值。 |
+| `satisfied` | 单个 OOM 目标的堆增长与独立探测失败均已匹配，整组就绪抓取时效已核验，同组没有已匹配的其他实例 5xx。所有映射实例时差序列完整，含零的时差跨度小于 15 秒，按该范围平移应用时间不会改变日志分段、堆样本先后或失败请求与 OOM 窗口的关系。 |
+| `missing` | 缺少必要样本、绑定或时效核验，或时差足以改变判断，但没有明确超限反证。保留原有观测。 |
+
+通过时，`proof.reasons` 包含 `sampled_host_clock_alignment`。`host_clock_alignment` 返回时差证据 ID、核验的实例数 `instance_count`、总样本数 `sample_count` 和实测时差极值 `min_difference_seconds`、`max_difference_seconds`。证明项引用对应的 Runtime、就绪、时差、堆和已匹配请求证据。来源仍为 Prometheus 和 Loki 两类。该检查无法证明采样间隔内始终同步。
+
+证明策略 `v1.15.0` 为宿主机候选增加高置信必需项 `stronger_code_alternatives_checked`。当前自动诊断尚未核验是否存在解释力更强的代码变更，保留 `missing`。其他条件都满足时最高为 `MEDIUM`，存在部分支持证据时仍为 `LOW`。
 
 从规则集 `v0.27.0` 起，慢 SQL 候选要求两种观测在同一服务的重叠窗口内同时达到演示环境的 150 毫秒阈值。
 

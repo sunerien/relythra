@@ -247,6 +247,27 @@ func TestEvaluateProofsExpiredRequiredEvidenceIsInconclusive(t *testing.T) {
 	}
 }
 
+func TestHostClockSupportStillRequiresCodeAlternativesCheck(t *testing.T) {
+	input := ProofEvaluationInput{InvestigationID: proofTestInvestigationID, FaultType: ProofFaultRuntimeResource, TemporalAligned: true, ScopeAligned: true}
+	for i, obligation := range []string{"host_or_container_resource_pressure", "matching_runtime_event", "affected_scope_confirmed", "healthy_peer_comparison", "clock_skew_checked"} {
+		id := fmt.Sprintf("10000000-0000-4000-8000-%012d", i+1)
+		group := "prometheus:" + obligation
+		if obligation == "matching_runtime_event" {
+			group = "loki:heap"
+		}
+		input.Evidence = append(input.Evidence, proofEvidence(id, group, "COMPLETE"))
+		input.Assessments = append(input.Assessments, proofSatisfied(obligation, id))
+	}
+	result, err := EvaluateProofs(input)
+	if err != nil || result.Confidence != ConfidenceMedium || !contains(result.Reasons, "high_confidence_obligations_missing") {
+		t.Fatalf("missing alternative check: %s %v", result.Confidence, err)
+	}
+	input.Assessments = append(input.Assessments, proofSatisfied("stronger_code_alternatives_checked", input.Evidence[0].ID))
+	if _, err := EvaluateProofs(input); !errors.Is(err, ErrInvalidInput) {
+		t.Fatal("resource signal cannot exclude code changes")
+	}
+}
+
 func TestEvaluateProofsCanReachHighOnlyWithCompletePolicyForEachFaultType(t *testing.T) {
 	faultTypes := []string{
 		ProofFaultSlowSQL,

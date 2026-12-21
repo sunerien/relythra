@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/Weiki886/relythra/internal/connector/loki"
+	"github.com/Weiki886/relythra/internal/connector/prometheus"
 )
 
 type hostLifecycle struct {
@@ -76,6 +77,24 @@ type HostClockConflict struct {
 	EvidenceID        string    `json:"evidence_id"`
 }
 
+// HostClockAlignment summarizes observed application-minus-scrape values.
+// It describes a sensitivity check, not a guarantee of synchronized clocks.
+type HostClockAlignment struct {
+	EvidenceID           string  `json:"evidence_id"`
+	InstanceCount        int     `json:"instance_count"`
+	SampleCount          int     `json:"sample_count"`
+	MinDifferenceSeconds float64 `json:"min_difference_seconds"`
+	MaxDifferenceSeconds float64 `json:"max_difference_seconds"`
+}
+
+// Include the original timestamp and round outwards. A fast application
+// clock moves an event earlier on the scrape timeline.
+func (a HostClockAlignment) timeRange(at time.Time) (time.Time, time.Time) {
+	early := time.Duration(math.Ceil(max(0, a.MaxDifferenceSeconds) * float64(time.Second)))
+	late := time.Duration(math.Ceil(max(0, -a.MinDifferenceSeconds) * float64(time.Second)))
+	return at.Add(-early), at.Add(late)
+}
+
 func validClockSeries(series instanceSeries, start time.Time, step time.Duration, n int) bool {
 	if len(series.Samples) != n {
 		return false
@@ -90,17 +109,19 @@ func validClockSeries(series instanceSeries, start time.Time, step time.Duration
 
 // Only compare stable, explicitly bound instances in the selected pressure
 // and OOM interval. Lack of a conflict cannot certify clock synchronization.
-func compareServiceClock(memory, starts *hostContainerSnapshot, host string, scope ServiceScope, items []Evidence, from, to time.Time) *HostClockConflict {
+func compareServiceClock(memory, starts *hostContainerSnapshot, host string, scope ServiceScope, items []Evidence, from, to time.Time) (*HostClockConflict, *HostClockAlignment) {
 	if scope.ProjectSlug == "" || len(items) == 0 {
-		return nil
+		return nil, nil
 	}
 	item, ok := alignedInstanceMetric(memory.item, &scope, items, serviceClockTemplateID, "seconds")
 	if !ok {
-		return nil
+		return nil, nil
 	}
 	byInstance := indexInstanceSeries(item, runtimeMetricStep(memory.item), scope, host, validClockSeries)
 	var first *HostClockConflict
-	for id, binding := range uniqueReadinessBindings(memory.summary) {
+	bounds := &HostClockAlignment{EvidenceID: item.ID}
+	bindings := uniqueReadinessBindings(memory.summary)
+	for id, binding := range bindings {
 		obs, valid := memory.observations[id]
 		start := starts.observations[id]
 		series, found := byInstance[instanceKey{host, binding.Container}]
@@ -108,8 +129,19 @@ func compareServiceClock(memory, starts *hostContainerSnapshot, host string, sco
 			!continuousContainerIncarnation(memory.item, starts.item, obs.Measurement.Samples, start.Measurement.Samples) {
 			continue
 		}
+		bounds.InstanceCount++
 		for _, s := range series.Samples {
-			if s.Timestamp.Before(from) || s.Timestamp.After(to) || math.Abs(*s.Value) <= loki.ClockTolerance.Seconds() {
+			if s.Timestamp.Before(from) || s.Timestamp.After(to) {
+				continue
+			}
+			if bounds.SampleCount == 0 || *s.Value < bounds.MinDifferenceSeconds {
+				bounds.MinDifferenceSeconds = *s.Value
+			}
+			if bounds.SampleCount == 0 || *s.Value > bounds.MaxDifferenceSeconds {
+				bounds.MaxDifferenceSeconds = *s.Value
+			}
+			bounds.SampleCount++
+			if math.Abs(*s.Value) <= loki.ClockTolerance.Seconds() {
 				continue
 			}
 			if first == nil || s.Timestamp.Before(first.SampledAt) || s.Timestamp.Equal(first.SampledAt) && id < first.ContainerID {
@@ -118,5 +150,12 @@ func compareServiceClock(memory, starts *hostContainerSnapshot, host string, sco
 			break
 		}
 	}
-	return first
+	// One mapped conflict suffices. Positive support needs the entire
+	// selected host and a spread below one scrape freshness budget.
+	if first != nil || bounds.SampleCount == 0 || bounds.InstanceCount != len(bindings) ||
+		len(bindings) != len(memory.summary.Measurements) || len(byInstance) != len(bindings) ||
+		max(0, bounds.MaxDifferenceSeconds)-min(0, bounds.MinDifferenceSeconds) >= prometheus.HostScrapeMaxAgeSeconds {
+		return first, nil
+	}
+	return nil, bounds
 }

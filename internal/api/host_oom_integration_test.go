@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"maps"
 	"net/http"
 	"slices"
 	"strings"
@@ -34,8 +35,14 @@ func TestDiagnosisPersistedHostOOM(t *testing.T) {
 		wantRestart     bool
 		clockDelta      float64
 		clockConflict   bool
+		aligned         bool
 		heap            bool
 	}{
+		{name: "aligned clocks", positive: 5, matched: true, scopeStatus: diagnosis.ProofStatusSatisfied, heap: true, clockDelta: -0.25, aligned: true},
+		{name: "aligned HTTP witness", positive: 5, matched: true, scopeStatus: diagnosis.ProofStatusSatisfied, heap: true, clockDelta: -1, aligned: true, failedContainer: "private-target"},
+		{name: "HTTP can shift past OOM", positive: 5, matched: true, scopeStatus: diagnosis.ProofStatusSatisfied, heap: true, clockDelta: -1.001, failedContainer: "private-target"},
+		{name: "peer HTTP conflict", positive: 5, matched: true, scopeStatus: diagnosis.ProofStatusSatisfied, heap: true, clockDelta: -0.25, failedContainer: "private-peer"},
+		{name: "outside alignment budget", positive: 5, matched: true, scopeStatus: diagnosis.ProofStatusSatisfied, heap: true, clockDelta: 15},
 		{name: "heap growth", positive: 5, matched: true, scopeStatus: diagnosis.ProofStatusSatisfied, heap: true},
 		{name: "heap and HTTP share Loki", positive: 5, matched: true, scopeStatus: diagnosis.ProofStatusSatisfied, heap: true, failedContainer: "private-target"},
 		{name: "slow application clock", heap: true, positive: 5, matched: true, scopeStatus: diagnosis.ProofStatusSatisfied, clockDelta: -300.25, clockConflict: true},
@@ -184,6 +191,8 @@ func TestDiagnosisPersistedHostOOM(t *testing.T) {
 				clockID = persistHostClock(t, repo, filter, id, serviceID, host, start, end, tc.clockDelta)
 				if tc.clockConflict {
 					counter = append(counter, clockID)
+				} else if tc.aligned {
+					want = append(want, clockID)
 				}
 			}
 			var readinessID string
@@ -287,7 +296,7 @@ func TestDiagnosisPersistedHostOOM(t *testing.T) {
 						t.Fatalf("wrong persisted heap growth %+v", growth)
 					}
 					for i, sample := range growth.Samples {
-						if !sample.ObservedAt.Equal(start.Add(time.Duration(i)*2*time.Minute)) || sample.HeapObjectsBytes != uint64(1024+i) {
+						if !sample.ObservedAt.Equal(start.Add(time.Duration(10+110*i)*time.Second)) || sample.HeapObjectsBytes != uint64(1024+i) {
 							t.Fatalf("unexpected heap sample %+v", sample)
 						}
 					}
@@ -296,6 +305,17 @@ func TestDiagnosisPersistedHostOOM(t *testing.T) {
 				}
 				status := diagnosis.ProofStatusMissing
 				var clockIDs []string
+				if tc.aligned {
+					status = diagnosis.ProofStatusSatisfied
+					clockIDs = want
+					a := c.HostClockAlignment
+					if a == nil || a.EvidenceID != clockID || a.SampleCount != 12 || a.InstanceCount != 2 || a.MinDifferenceSeconds != tc.clockDelta || a.MaxDifferenceSeconds != 0.125 {
+						t.Fatalf("unexpected persisted clock range %+v", a)
+					}
+				}
+				if strings.Contains(response.Body.String(), `"host_clock_alignment"`) != tc.aligned || slices.Contains(c.Proof.Reasons, "sampled_host_clock_alignment") != tc.aligned {
+					t.Fatal("unexpected clock alignment")
+				}
 				if tc.wantConflict {
 					status = diagnosis.ProofStatusContradicted
 					clockIDs = []string{logID}
@@ -376,7 +396,7 @@ func persistHostHeap(t *testing.T, repo *store.Postgres, filter *redact.Filter, 
 	labels := map[string]string{"project": "diagnosis", "service": "checkout-api", "env": "prod", "host": host, "runtime_type": "docker-compose", "container": "private-target", "release": "private-release"}
 	page := loki.Result{TemplateID: "loki.service.heap_samples.v1", TemplateVersion: 1, FirstPage: true, Direction: "backward", Limit: 20, Query: "fixed heap query", SourceReference: "https://logs.example.test/private-heap", Start: start, End: end}
 	for i := 2; i >= 0; i-- {
-		at := start.Add(time.Duration(i) * 2 * time.Minute)
+		at := start.Add(time.Duration(10+110*i) * time.Second)
 		fields := map[string]any{"time": at, "msg": "heap sample", "observer_started_at": start.Add(-time.Minute), "heap_objects_bytes": 1024 + i}
 		for key, value := range labels {
 			fields[key] = value
@@ -452,7 +472,12 @@ func persistHostClock(t *testing.T, repo *store.Postgres, filter *redact.Filter,
 		}
 		series.Samples = append(series.Samples, prometheus.Sample{Timestamp: at, Value: value})
 	}
-	metric.Series = []prometheus.Series{series}
+	peer := series
+	peer.Labels = maps.Clone(series.Labels)
+	peer.Labels["container"] = "private-peer"
+	peer.Samples = slices.Clone(series.Samples)
+	peer.Samples[len(peer.Samples)-1].Value = 0
+	metric.Series = []prometheus.Series{series, peer}
 	record, created, err := repo.PersistPrometheusEvidence(context.Background(), metric, evidence.PrometheusEvidenceContext{InvestigationID: id, EntityType: "SERVICE", EntityID: serviceID, CollectedAt: end}, filter)
 	if err != nil || !created {
 		t.Fatalf("persist application clock: %v", err)

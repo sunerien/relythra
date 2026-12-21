@@ -22,7 +22,7 @@ import (
 )
 
 const (
-	RuleSetVersion               = "v0.47.0"
+	RuleSetVersion               = "v0.48.0"
 	RuleSlowQueryLatency         = "slow-query-latency-correlation.v1"
 	RuleContainerMemoryGrowth    = "container-memory-growth-trend.v1"
 	RuleConfigurationErrorSignal = "configuration-error-log-signal.v1"
@@ -100,6 +100,7 @@ type Candidate struct {
 	MissingRequirements        []string                 `json:"missing_requirements"`
 	TriggerChange              string                   `json:"trigger_change,omitempty"`
 	PeerComparison             *PeerMemoryComparison    `json:"peer_memory_comparison,omitempty"`
+	HostClockAlignment         *HostClockAlignment      `json:"host_clock_alignment,omitempty"`
 	HostClockConflict          *HostClockConflict       `json:"host_clock_conflict,omitempty"`
 	HostHeapGrowth             *HostHeapGrowth          `json:"host_heap_growth,omitempty"`
 	HostRequestFailure         *HostRequestFailure      `json:"host_request_failure,omitempty"`
@@ -1048,6 +1049,7 @@ func attachCandidateProof(candidate *Candidate, input AnalysisInput, serviceLate
 	if candidate.FaultType == ProofFaultRuntimeResource {
 		host = hostRuntimeEvidence(*candidate, evidenceByID, comparisonMetrics, scope, investigationID, instances, serviceDeployments)
 		candidate.HostClockConflict = host.serviceClock
+		candidate.HostClockAlignment = host.alignment
 		candidate.HostDeploymentTiming = host.timing
 		candidate.HostRestartSignals = host.restarts
 		candidate.HostOOMWindows = host.windows
@@ -1182,6 +1184,10 @@ func attachCandidateProof(candidate *Candidate, input AnalysisInput, serviceLate
 	}
 	if host.timing != nil {
 		host.timing.explain(&proof)
+	}
+	if host.alignment != nil {
+		proof.Reasons = append(proof.Reasons, "sampled_host_clock_alignment")
+		proof.Explanation += " Across mapped instances the sampled application-to-scrape differences and zero spanned less than 15 seconds. Shifting log times within these bounds preserved heap order, pressure intervals and any cited HTTP failure window. This cannot establish clock synchronization between samples or rule out a code change."
 	}
 	if host.serviceClock != nil {
 		proof.Reasons = append(proof.Reasons, "service_clock_difference_out_of_bounds")

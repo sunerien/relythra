@@ -34,6 +34,12 @@ func (h hostRuntimeProof) assessment(id string) (string, []string) {
 			ids = append(ids, h.serviceClock.EvidenceID)
 		}
 		return ProofStatusContradicted, uniqueSorted(ids)
+	case id == "clock_skew_checked" && h.alignment != nil:
+		ids := append(slices.Clone(h.eventIDs), h.heap.EvidenceID, h.comparison.ReadinessEvidenceID, h.alignment.EvidenceID)
+		if h.requestFailure != nil {
+			ids = append(ids, h.requestFailure.EvidenceID)
+		}
+		return ProofStatusSatisfied, uniqueSorted(ids)
 	case id == "matching_runtime_event" && len(h.eventIDs) > 0:
 		if h.heap != nil {
 			return ProofStatusSatisfied, uniqueSorted(append(slices.Clone(h.eventIDs), h.heap.EvidenceID))
