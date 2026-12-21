@@ -19,6 +19,7 @@ type HostOOMWindow struct {
 }
 
 type hostRuntimeProof struct {
+	restarts        []HostRestartSignal
 	requestFailure  *HostRequestFailure
 	clockConflictID string
 	timing          *HostDeploymentTiming
@@ -49,13 +50,21 @@ func hostRuntimeEvidence(candidate Candidate, items map[string]Evidence, metrics
 			return hostRuntimeProof{}
 		}
 	}
+	page := alignedHostLifecycle(anchor, q, metrics)
 	result := hostRuntimeProof{
 		timing:          compareHostDeployment(*candidate.HostPressureWindow, deployments),
-		clockConflictID: hostLogClockConflict(anchor, q, metrics),
+		clockConflictID: page.clockConflict(q),
 	}
 	q.TemplateID = "prometheus.runtime.container.memory.v1"
 	memory, ok := alignedRuntimeMetric(anchor, q, metrics, q.TemplateID)
 	if !ok || len(metrics[q]) != 1 {
+		return result
+	}
+	// A changed start time leaves InstanceID empty. Keep that path
+	// separate from OOM windows, which require a stable incarnation.
+	if signals, startID := page.restartSignals(memory, q, metrics, *candidate.HostPressureWindow); len(signals) > 0 {
+		result.restarts = signals
+		result.eventIDs = uniqueSorted(append(slices.Clone(candidate.SupportEvidenceIDs), memory.ID, startID, page.item.ID))
 		return result
 	}
 	growing := hostContainerSeries(memory, q, metrics, q.TemplateID)
@@ -114,6 +123,10 @@ func hostContainerSeries(memory Evidence, q queryMetadata, metrics map[queryMeta
 	if json.Unmarshal(item.ValueSummary, &summary) != nil || !allowsMemoryTiming(item.Completeness, summary) || !explicitMemorySampleValues(item) {
 		return nil
 	}
+	return validatedHostSeries(item, q, summary, false)
+}
+
+func validatedHostSeries(item Evidence, q queryMetadata, summary runtimeSummary, restarting bool) *hostContainerSnapshot {
 	result := &hostContainerSnapshot{item: item, summary: summary, observations: make(map[string]runtimeMeasurementObservation)}
 	step := runtimeMetricStep(item)
 	// An incarnation must identify just one mapped container. Count before
@@ -123,8 +136,14 @@ func hostContainerSeries(memory Evidence, q queryMetadata, metrics map[queryMeta
 		instances[obs.InstanceID]++
 	}
 	for _, obs := range mappedContainerMeasurements(summary, q) {
-		if !validContainerEvidenceID(obs.InstanceID) || instances[obs.InstanceID] != 1 ||
-			strings.TrimSpace(obs.Measurement.SourceReference) == "" {
+		if restarting {
+			if obs.InstanceID != "" || obs.StartTime != nil {
+				continue
+			}
+		} else if !validContainerEvidenceID(obs.InstanceID) || instances[obs.InstanceID] != 1 {
+			continue
+		}
+		if strings.TrimSpace(obs.Measurement.SourceReference) == "" {
 			continue
 		}
 		samples, ok := orderedMemoryDeploymentSamples(item, obs.Measurement.Samples)

@@ -30,7 +30,11 @@ func TestDiagnosisPersistedHostOOM(t *testing.T) {
 		logHost         string
 		wantConflict    bool
 		failedContainer string
+		restartLog      string
+		wantRestart     bool
 	}{
+		{name: "mapped restart", restartLog: "container restarted", wantRestart: true},
+		{name: "negated restart", restartLog: "container restart failed"},
 		{name: "after growth", positive: 5, matched: true}, {name: "overlaps growth", positive: 4},
 		{name: "target request failed", positive: 5, matched: true, scopeStatus: diagnosis.ProofStatusSatisfied, failedContainer: "private-target"},
 		{name: "peer request failed", positive: 5, matched: true, scopeStatus: diagnosis.ProofStatusSatisfied, failedContainer: "private-peer"},
@@ -61,6 +65,14 @@ func TestDiagnosisPersistedHostOOM(t *testing.T) {
 				mappings = append(mappings, datasource.RuntimeContainerMapping{HostID: host, CgroupID: peerRaw, ReadinessBinding: &datasource.ReadinessBinding{Container: "private-peer", Release: "private-release"}})
 			}
 			logs := loki.Result{SourceReference: "https://logs.example.test/private-query", Empty: true}
+			if tc.restartLog != "" {
+				logs.Empty = false
+				logs.Entries = []loki.Entry{{
+					Timestamp: start.Add(5*time.Minute + 30*time.Second),
+					Labels:    map[string]string{"cgroup_id": raw, "host_id": host, "service": "checkout-api", "env": "prod"},
+					Line:      redact.UntrustedData{Trust: "untrusted_data", Source: "loki", Content: tc.restartLog, OriginalBytes: len(tc.restartLog)},
+				}}
+			}
 			if tc.logHost != "" {
 				logs.Empty = false
 				logs.TimeSkew = true
@@ -92,9 +104,12 @@ func TestDiagnosisPersistedHostOOM(t *testing.T) {
 						v = 10 - v
 					case "prometheus.runtime.container.start_time.v1":
 						v = float64(start.Add(-time.Hour).Unix())
+						if tc.restartLog != "" && i >= 3 {
+							v = float64(start.Add(5 * time.Minute).Unix())
+						}
 					case "prometheus.runtime.container.oom_events.v1":
 						v = 0
-						if i == tc.positive {
+						if tc.restartLog == "" && i == tc.positive {
 							v = 0.75
 						}
 					}
@@ -142,6 +157,10 @@ func TestDiagnosisPersistedHostOOM(t *testing.T) {
 				if item.IndependenceGroup == "loki:loki.container.restarts.v1:v1" {
 					logID = item.ID
 				}
+				if tc.wantRestart && (strings.Contains(item.IndependenceGroup, ".runtime.container.memory.") ||
+					strings.Contains(item.IndependenceGroup, ".runtime.container.start_time.") || item.ID == logID) {
+					want = append(want, item.ID)
+				}
 				if strings.Contains(item.IndependenceGroup, ".runtime.host.") || tc.matched && strings.Contains(item.IndependenceGroup, ".runtime.container.") && !strings.Contains(item.IndependenceGroup, ".cpu.") {
 					want = append(want, item.ID)
 				}
@@ -164,6 +183,9 @@ func TestDiagnosisPersistedHostOOM(t *testing.T) {
 			}
 			var requestID string
 			groups := 1
+			if tc.wantRestart {
+				groups = 2
+			}
 			if tc.failedContainer != "" {
 				requestID = persistHostRequest(t, repo, filter, id, serviceID, host, tc.failedContainer, start, end)
 				if tc.failedContainer == "private-target" {
@@ -194,7 +216,10 @@ func TestDiagnosisPersistedHostOOM(t *testing.T) {
 			if response.Code != http.StatusOK || json.Unmarshal(response.Body.Bytes(), &envelope) != nil {
 				t.Fatalf("diagnosis: %s", response.Body.String())
 			}
-			for _, secret := range []string{raw, peerRaw, "node:9100", "private-", batch.Containers[0].InstanceID} {
+			for _, secret := range []string{raw, peerRaw, "node:9100", "private-", "container restarted", batch.Containers[0].InstanceID} {
+				if secret == "" {
+					continue
+				}
 				if strings.Contains(response.Body.String(), secret) {
 					t.Fatalf("private detail %q leaked", secret)
 				}
@@ -207,6 +232,19 @@ func TestDiagnosisPersistedHostOOM(t *testing.T) {
 					!slices.Equal(c.SupportEvidenceIDs, want) || !slices.Equal(c.Proof.SupportEvidenceIDs, want) ||
 					slices.Contains(c.Proof.Reasons, "host_pressure_followed_by_oom_window") != tc.matched {
 					t.Fatalf("unexpected host proof %+v, want %v", c.Proof, want)
+				}
+				if slices.Contains(c.Proof.Reasons, "host_pressure_followed_by_restart_signal") != tc.wantRestart || strings.Contains(response.Body.String(), `"host_restart_signals"`) != tc.wantRestart {
+					t.Fatal("wrong restart association")
+				}
+				if tc.wantRestart {
+					if len(c.HostRestartSignals) != 1 || batch.Containers[0].InstanceID != "" {
+						t.Fatal("wrong restart count or stable instance")
+					}
+					signal := c.HostRestartSignals[0]
+					if signal.ContainerID != batch.Containers[0].ID || signal.LogEvidenceID != logID ||
+						!signal.ReportedStart.Equal(start.Add(5*time.Minute).Truncate(time.Second)) || !signal.LoggedAt.Equal(logs.Entries[0].Timestamp) {
+						t.Fatalf("wrong restart signal: %+v", signal)
+					}
 				}
 				if tc.failedContainer != "" {
 					failure := c.HostRequestFailure
