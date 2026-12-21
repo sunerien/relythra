@@ -22,15 +22,18 @@ import (
 func TestDiagnosisPersistedHostOOM(t *testing.T) {
 	const host = "checkout-host"
 	for _, tc := range []struct {
-		name         string
-		positive     int
-		matched      bool
-		scopeStatus  string
-		timingReason string
-		logHost      string
-		wantConflict bool
+		name            string
+		positive        int
+		matched         bool
+		scopeStatus     string
+		timingReason    string
+		logHost         string
+		wantConflict    bool
+		failedContainer string
 	}{
 		{name: "after growth", positive: 5, matched: true}, {name: "overlaps growth", positive: 4},
+		{name: "target request failed", positive: 5, matched: true, scopeStatus: diagnosis.ProofStatusSatisfied, failedContainer: "private-target"},
+		{name: "peer request failed", positive: 5, matched: true, scopeStatus: diagnosis.ProofStatusSatisfied, failedContainer: "private-peer"},
 		{name: "target not ready", positive: 5, matched: true, scopeStatus: diagnosis.ProofStatusSatisfied},
 		{name: "all not ready", positive: 5, matched: true, scopeStatus: diagnosis.ProofStatusContradicted},
 		{name: "before rollout with group failure", positive: 5, matched: true, scopeStatus: diagnosis.ProofStatusContradicted, timingReason: "host_pressure_predates_deployment"},
@@ -159,6 +162,17 @@ func TestDiagnosisPersistedHostOOM(t *testing.T) {
 					counter = append(counter, readinessID)
 				}
 			}
+			var requestID string
+			groups := 1
+			if tc.failedContainer != "" {
+				requestID = persistHostRequest(t, repo, filter, id, serviceID, host, tc.failedContainer, start, end)
+				if tc.failedContainer == "private-target" {
+					want = append(want, requestID)
+					groups = 2
+				} else {
+					counter = append(counter, requestID)
+				}
+			}
 			var deploymentID string
 			if tc.timingReason != "" {
 				// The selected pressure samples are at minutes 0, 2 and 4.
@@ -189,10 +203,21 @@ func TestDiagnosisPersistedHostOOM(t *testing.T) {
 				if c.RuleID != diagnosis.RuleHostResourcePressure {
 					continue
 				}
-				if c.Proof == nil || c.Confidence != diagnosis.ConfidenceLow || c.Proof.IndependentSourceGroupCount != 1 ||
+				if c.Proof == nil || c.Confidence != diagnosis.ConfidenceLow || c.Proof.IndependentSourceGroupCount != groups ||
 					!slices.Equal(c.SupportEvidenceIDs, want) || !slices.Equal(c.Proof.SupportEvidenceIDs, want) ||
 					slices.Contains(c.Proof.Reasons, "host_pressure_followed_by_oom_window") != tc.matched {
 					t.Fatalf("unexpected host proof %+v, want %v", c.Proof, want)
+				}
+				if tc.failedContainer != "" {
+					failure := c.HostRequestFailure
+					mapped := slices.IndexFunc(batch.Containers, func(container runtimeconnector.Container) bool {
+						return container.ReadinessBinding != nil && container.ReadinessBinding.Container == tc.failedContainer
+					})
+					if failure == nil || mapped < 0 || failure.ContainerID != batch.Containers[mapped].ID || failure.Status != 503 || !failure.CompletedAt.Equal(end.Add(-time.Second)) || failure.EvidenceID != requestID {
+						t.Fatalf("wrong persisted request failure %+v", failure)
+					}
+				} else if c.HostRequestFailure != nil {
+					t.Fatal("unexpected request failure")
 				}
 				status := diagnosis.ProofStatusMissing
 				var clockIDs []string
@@ -204,7 +229,7 @@ func TestDiagnosisPersistedHostOOM(t *testing.T) {
 				if index < 0 || c.Proof.Assessments[index].Status != status || !slices.Equal(c.Proof.Assessments[index].EvidenceIDs, clockIDs) ||
 					!slices.Equal(c.ContradictEvidenceIDs, counter) || !slices.Equal(c.Proof.ContradictEvidenceIDs, counter) ||
 					slices.Contains(c.Proof.Reasons, "runtime_log_timestamp_out_of_bounds") != tc.wantConflict {
-					t.Fatalf("clock counterevidence %v, want %v", c.ContradictEvidenceIDs, counter)
+					t.Fatalf("counterevidence %v, want %v", c.ContradictEvidenceIDs, counter)
 				}
 				if tc.timingReason != "" {
 					if !slices.Contains(c.Proof.Reasons, tc.timingReason) || c.HostDeploymentTiming == nil || c.HostDeploymentTiming.DeploymentEvidenceID != deploymentID ||
@@ -252,6 +277,28 @@ func TestDiagnosisPersistedHostOOM(t *testing.T) {
 			t.Fatal("host candidate missing")
 		})
 	}
+}
+
+func persistHostRequest(t *testing.T, repo *store.Postgres, filter *redact.Filter, id, serviceID, host, container string, start, end time.Time) string {
+	t.Helper()
+	at := end.Add(-time.Second)
+	labels := map[string]string{"project": "diagnosis", "service": "checkout-api", "env": "prod", "host": host, "runtime_type": "docker-compose", "container": container, "release": "private-release"}
+	fields := map[string]any{"time": at, "msg": "request completed", "duration_ms": 230, "route": "/stock", "status": 503}
+	for key, value := range labels {
+		fields[key] = value
+	}
+	line, err := json.Marshal(fields)
+	if err != nil {
+		t.Fatal(err)
+	}
+	page := loki.Result{TemplateID: "loki.service.slow_queries.v1", TemplateVersion: 1, FirstPage: true, Direction: "backward", Limit: 20,
+		Query: "fixed duration query", SourceReference: "https://logs.example.test/private-request", Start: start, End: end,
+		Entries: []loki.Entry{{Timestamp: at, Labels: labels, Line: redact.UntrustedData{Trust: "untrusted_data", Source: "loki", Content: string(line), OriginalBytes: len(line)}}}}
+	record, created, err := repo.PersistLokiEvidence(context.Background(), page, evidence.LokiEvidenceContext{InvestigationID: id, EntityType: "SERVICE", EntityID: serviceID, CollectedAt: end}, filter)
+	if err != nil || !created {
+		t.Fatalf("persist request: %v", err)
+	}
+	return record.ID
 }
 
 func persistHostDeployment(t *testing.T, repo *store.Postgres, filter *redact.Filter, id, serviceID string, rolloutStart, end time.Time) string {

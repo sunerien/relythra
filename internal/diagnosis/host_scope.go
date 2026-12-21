@@ -16,6 +16,10 @@ type HostReadinessComparison struct {
 	ReadinessEvidenceID  string    `json:"readiness_evidence_id"`
 }
 
+func (h hostRuntimeProof) peerRequestFailed() bool {
+	return h.requestFailure != nil && h.requestFailure.ContainerID != h.windows[0].ContainerID
+}
+
 func (h hostRuntimeProof) assessment(id string) (string, []string) {
 	switch {
 	case id == "clock_skew_checked" && h.clockConflictID != "":
@@ -26,8 +30,14 @@ func (h hostRuntimeProof) assessment(id string) (string, []string) {
 		// The six Runtime records already support the pressure and OOM
 		// assessments. Only the probe snapshot is counterevidence.
 		return ProofStatusContradicted, []string{h.comparison.ReadinessEvidenceID}
+	case id == "healthy_peer_comparison" && h.peerRequestFailed():
+		return ProofStatusContradicted, []string{h.requestFailure.EvidenceID}
 	case id == "affected_scope_confirmed" && h.comparison != nil, id == "healthy_peer_comparison" && h.peerControl:
-		return ProofStatusSatisfied, append(slices.Clone(h.eventIDs), h.comparison.ReadinessEvidenceID)
+		ids := append(slices.Clone(h.eventIDs), h.comparison.ReadinessEvidenceID)
+		if id == "affected_scope_confirmed" && h.requestFailure != nil && !h.peerRequestFailed() {
+			ids = append(ids, h.requestFailure.EvidenceID)
+		}
+		return ProofStatusSatisfied, ids
 	default:
 		return ProofStatusMissing, nil
 	}
@@ -40,7 +50,17 @@ func (h hostRuntimeProof) explain(proof *ProofEvaluation) {
 		return
 	}
 	proof.Reasons = append(proof.Reasons, "isolated_host_probe_failure")
-	proof.Explanation += " Only the mapped container with the OOM estimate failed a dependency probe inside its window. This does not establish request failures or their cause."
+	proof.Explanation += " Only the mapped container with the OOM estimate failed a dependency probe inside its window."
+	switch {
+	case h.peerRequestFailed():
+		proof.Reasons = append(proof.Reasons, "mapped_peer_http_5xx")
+		proof.Explanation += " A mapped peer logged an HTTP 5xx response in the same window despite passing its probes. It cannot serve as a healthy control."
+	case h.requestFailure != nil:
+		proof.Reasons = append(proof.Reasons, "mapped_target_http_5xx")
+		proof.Explanation += " The same container logged an HTTP 5xx response in that window. This corroborates request impact. The cause remains unknown."
+	default:
+		proof.Explanation += " This does not establish request failures or their cause."
+	}
 	if h.peerControl {
 		proof.Reasons = append(proof.Reasons, "sampled_host_peer_control")
 		proof.Explanation += " All mapped peers stayed ready with non-increasing memory, stable start times and no positive OOM estimates. This does not establish continuous health."
