@@ -83,6 +83,45 @@ func TestOrdersCallsInventoryAndRecordsTelemetry(t *testing.T) {
 	}
 }
 
+func TestHeapSamples(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var logs bytes.Buffer
+		h, err := NewHandler(demoConfig("inventory"), &readinessStock{}, nil, slog.New(slog.NewJSONHandler(&logs, nil)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		request(h, "/health/ready")
+		time.Sleep(time.Minute - time.Nanosecond)
+		request(h, "/health/ready")
+		time.Sleep(time.Nanosecond)
+		request(h, "/health/ready")
+		var samples []time.Time
+		for _, line := range bytes.Split(bytes.TrimSpace(logs.Bytes()), []byte("\n")) {
+			var entry struct {
+				Msg       string
+				Started   time.Time `json:"observer_started_at"`
+				Bytes     uint64    `json:"heap_objects_bytes"`
+				Container string
+			}
+			if len(line) == 0 {
+				continue
+			}
+			if err := json.Unmarshal(line, &entry); err != nil {
+				t.Fatal(err)
+			}
+			if entry.Msg == "heap sample" {
+				if entry.Bytes == 0 || entry.Started.IsZero() || entry.Container != demoConfig("inventory").Container {
+					t.Fatal(entry)
+				}
+				samples = append(samples, entry.Started)
+			}
+		}
+		if len(samples) != 2 || !samples[0].Equal(samples[1]) {
+			t.Fatal(samples)
+		}
+	})
+}
+
 func TestServiceClockAtScrape(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		store := &readinessStock{}

@@ -244,6 +244,7 @@ func TestBuildLogQLUsesFixedTemplateAndSeverityFilters(t *testing.T) {
 		contains   string
 	}{
 		{templateID: "loki.service.errors.v1", contains: "error|exception|panic"},
+		{templateID: "loki.service.heap_samples.v1", contains: `|= "heap sample"`},
 		{templateID: "loki.service.slow_queries.v1", contains: "slow query|query_id"},
 		{templateID: "loki.container.restarts.v1", contains: "oom|restart(ed)?"},
 		{templateID: "loki.service.config_errors.v1", contains: "invalid config|configuration error"},

@@ -24,27 +24,8 @@ type HostRequestFailure struct {
 // as slow queries. Require a complete first page with no severity filter.
 func hostRequestFailure(items map[string]Evidence, scope ServiceScope, memory *hostContainerSnapshot,
 	window HostOOMWindow, host string) *HostRequestFailure {
-	var page Evidence
-	for _, item := range items {
-		if item.SourceType != "LOKI" || item.EntityType != "SERVICE" || item.EntityID == nil || *item.EntityID != scope.ServiceID {
-			continue
-		}
-		var q queryMetadata
-		if json.Unmarshal(item.QueryParameters, &q) != nil {
-			return nil
-		}
-		if q.TemplateID != slowQueryTemplateID {
-			continue
-		}
-		if page.ID != "" || q.TemplateVersion != 1 || item.Completeness != "COMPLETE" || item.IndependenceGroup != "loki:"+slowQueryTemplateID+":v1" ||
-			q.Service != "" && q.Service != scope.ServiceSlug || q.Environment != "" && q.Environment != scope.Environment {
-			return nil
-		}
-		page = item
-	}
-	if page.ID == "" || page.ObservedEnd.Sub(page.ObservedStart) > datasource.MaxLokiQueryWindow ||
-		!page.ObservedStart.Round(time.Millisecond).Equal(memory.item.ObservedStart) ||
-		!page.ObservedEnd.Round(time.Millisecond).Equal(memory.item.ObservedEnd) {
+	page, entries := alignedHostLogPage(items, scope, memory, slowQueryTemplateID)
+	if len(entries) == 0 {
 		return nil
 	}
 	bindings := uniqueReadinessBindings(memory.summary)
@@ -53,11 +34,7 @@ func hostRequestFailure(items map[string]Evidence, scope ServiceScope, memory *h
 		byInstance[binding] = id
 	}
 	var target, peer *HostRequestFailure
-	for _, entry := range completeLokiPage(page) {
-		if entry.OutsideTimeWindow || !inWindow(entry.Timestamp, page.ObservedStart, page.ObservedEnd) || entry.Line.Truncated ||
-			entry.Line.Trust != "untrusted_data" || entry.Line.Source != "loki" || len(entry.Line.Content) > loki.MaxLogLineBytes {
-			return nil
-		}
+	for _, entry := range entries {
 		if !entry.Timestamp.After(window.StartExclusive) || entry.Timestamp.After(window.EndInclusive) || entry.Labels["host"] != host {
 			continue
 		}
@@ -91,24 +68,67 @@ func earlierRequestFailure(a, b *HostRequestFailure) *HostRequestFailure {
 	return a
 }
 
+func requestFailureStatus(entry loki.Entry, scope ServiceScope) int {
+	var status int
+	var route string
+	var duration *float64
+	if !decodeHostEvent(entry, scope, "request completed", map[string]any{"route": &route, "duration_ms": &duration, "status": &status}) ||
+		status < 500 || status > 599 || !strings.HasPrefix(route, "/") || duration == nil || *duration < 0 {
+		return 0
+	}
+	return status
+}
+
+func alignedHostLogPage(items map[string]Evidence, scope ServiceScope, memory *hostContainerSnapshot, template string) (Evidence, []loki.Entry) {
+	var page Evidence
+	for _, item := range items {
+		if item.SourceType != "LOKI" || item.EntityType != "SERVICE" || item.EntityID == nil || *item.EntityID != scope.ServiceID {
+			continue
+		}
+		var q queryMetadata
+		if json.Unmarshal(item.QueryParameters, &q) != nil {
+			return Evidence{}, nil
+		}
+		if q.TemplateID != template {
+			continue
+		}
+		if page.ID != "" || q.TemplateVersion != 1 || item.Completeness != "COMPLETE" || item.IndependenceGroup != "loki:"+template+":v1" ||
+			q.Service != "" && q.Service != scope.ServiceSlug || q.Environment != "" && q.Environment != scope.Environment {
+			return Evidence{}, nil
+		}
+		page = item
+	}
+	if page.ID == "" || page.ObservedEnd.Sub(page.ObservedStart) > datasource.MaxLokiQueryWindow ||
+		!page.ObservedStart.Round(time.Millisecond).Equal(memory.item.ObservedStart) ||
+		!page.ObservedEnd.Round(time.Millisecond).Equal(memory.item.ObservedEnd) {
+		return Evidence{}, nil
+	}
+	entries := completeLokiPage(page)
+	for _, entry := range entries {
+		if entry.OutsideTimeWindow || !inWindow(entry.Timestamp, page.ObservedStart, page.ObservedEnd) || entry.Line.Truncated ||
+			entry.Line.Trust != "untrusted_data" || entry.Line.Source != "loki" || len(entry.Line.Content) > loki.MaxLogLineBytes {
+			return Evidence{}, nil
+		}
+	}
+	return page, entries
+}
+
 // Match the structured demo event, including the application time Alloy
 // copied to Loki. Reject duplicate JSON keys, including escaped spellings.
-func requestFailureStatus(entry loki.Entry, scope ServiceScope) int {
+func decodeHostEvent(entry loki.Entry, scope ServiceScope, expectedMessage string, fields map[string]any) bool {
 	d := json.NewDecoder(strings.NewReader(entry.Line.Content))
 	if tok, err := d.Token(); err != nil || tok != json.Delim('{') {
-		return 0
+		return false
 	}
 	seen := map[string]bool{}
 	labels := map[string]string{}
-	var status int
 	var at time.Time
-	var duration *float64
-	var msg, route string
+	var msg string
 	for d.More() {
 		token, err := d.Token()
 		key, ok := token.(string)
 		if err != nil || !ok || seen[key] {
-			return 0
+			return false
 		}
 		seen[key] = true
 		var dest any
@@ -117,41 +137,34 @@ func requestFailureStatus(entry loki.Entry, scope ServiceScope) int {
 		case "project", "service", "env", "release", "host", "host_id", "runtime_type", "container":
 			var value string
 			if d.Decode(&value) != nil || value == "" {
-				return 0
+				return false
 			}
 			labels[key] = value
 			continue
 		case "time":
 			dest = &at
-		case "status":
-			dest = &status
-		case "route":
-			dest = &route
 		case "msg":
 			dest = &msg
-		case "duration_ms":
-			dest = &duration
 		default:
-			dest = &extra
+			dest = fields[key]
+			if dest == nil {
+				dest = &extra
+			}
 		}
 		if d.Decode(dest) != nil {
-			return 0
+			return false
 		}
 	}
 	if tok, err := d.Token(); err != nil || tok != json.Delim('}') {
-		return 0
+		return false
 	}
-	if _, err := d.Token(); err != io.EOF || msg != "request completed" || status < 500 || status > 599 || !strings.HasPrefix(route, "/") ||
-		duration == nil || *duration < 0 || !at.Equal(entry.Timestamp) || slowQueryHostID(entry.Labels, labels, &scope) == "" {
-		return 0
+	if _, err := d.Token(); err != io.EOF || msg != expectedMessage || !at.Equal(entry.Timestamp) || slowQueryHostID(entry.Labels, labels, &scope) == "" {
+		return false
 	}
 	for _, key := range []string{"project", "service", "env", "release", "container"} {
 		if labels[key] == "" || labels[key] != entry.Labels[key] {
-			return 0
+			return false
 		}
 	}
-	if !scope.matchesQueryLabels(labels) {
-		return 0
-	}
-	return status
+	return scope.matchesQueryLabels(labels)
 }

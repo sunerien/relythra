@@ -35,6 +35,9 @@ func (h hostRuntimeProof) assessment(id string) (string, []string) {
 		}
 		return ProofStatusContradicted, uniqueSorted(ids)
 	case id == "matching_runtime_event" && len(h.eventIDs) > 0:
+		if h.heap != nil {
+			return ProofStatusSatisfied, uniqueSorted(append(slices.Clone(h.eventIDs), h.heap.EvidenceID))
+		}
 		return ProofStatusSatisfied, h.eventIDs
 	case id == "affected_scope_confirmed" && h.comparison != nil && len(h.comparison.ReadyContainerIDs) == 0:
 		// The six Runtime records already support the pressure and OOM

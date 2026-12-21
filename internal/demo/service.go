@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
+	"runtime/metrics"
 	"strings"
 	"sync"
 	"time"
@@ -43,16 +44,17 @@ var bounds = [...]float64{.005, .01, .025, .05, .1, .5, 1}
 const readinessTTL = 15 * time.Second
 
 type telemetry struct {
-	mu        sync.Mutex
-	service   string
-	identity  Config
-	requests  map[string]uint64
-	routes    map[string]*observation
-	queries   observation
-	poolStats func() sql.DBStats
-	waits     *waitObserver
-	ready     int
-	probedAt  time.Time
+	mu             sync.Mutex
+	service        string
+	identity       Config
+	requests       map[string]uint64
+	routes         map[string]*observation
+	queries        observation
+	poolStats      func() sql.DBStats
+	waits          *waitObserver
+	ready          int
+	probedAt       time.Time
+	lastHeapSample time.Time
 }
 
 func NewHandler(cfg Config, store StockStore, client *http.Client, logger *slog.Logger) (http.Handler, error) {
@@ -80,6 +82,7 @@ func NewHandler(cfg Config, store StockStore, client *http.Client, logger *slog.
 		return nil, errors.New("logger required")
 	}
 	logger = logger.With("project", cfg.Project, "service", cfg.Service, "env", cfg.Environment, "release", cfg.Release, "host", cfg.Host, "container", cfg.Container, "runtime_type", "docker-compose")
+	observerStartedAt := time.Now().UTC()
 	metrics := &telemetry{service: cfg.Service, identity: cfg, requests: map[string]uint64{}, routes: map[string]*observation{}}
 	if cfg.Service == "inventory" {
 		observed := observedStock{store: store, metrics: metrics, stockLogger: logger, delayLogger: logger}
@@ -139,7 +142,9 @@ func NewHandler(cfg Config, store StockStore, client *http.Client, logger *slog.
 		}
 		// A disconnected caller does not establish dependency failure.
 		if r.Context().Err() == nil {
-			metrics.recordReadiness(err == nil)
+			if metrics.recordReadiness(err == nil) {
+				logHeapSample(logger, observerStartedAt)
+			}
 		}
 		if err != nil {
 			respond(w, 503, map[string]string{"error": "dependency or demo schema unavailable"})
@@ -265,7 +270,17 @@ func (o *observation) record(seconds float64) {
 		}
 	}
 }
-func (m *telemetry) recordReadiness(ready bool) {
+func logHeapSample(logger *slog.Logger, started time.Time) {
+	samples := []metrics.Sample{{Name: "/memory/classes/heap/objects:bytes"}}
+	metrics.Read(samples)
+	if value := samples[0].Value; value.Kind() == metrics.KindUint64 {
+		logger.Info("heap sample", "observer_started_at", started, "heap_objects_bytes", value.Uint64())
+	}
+}
+
+// Reuse the probe schedule. Reserve at most one sample per minute under
+// the telemetry lock, but read the Go runtime and write logs outside it.
+func (m *telemetry) recordReadiness(ready bool) (sampleHeap bool) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.probedAt = time.Now()
@@ -273,6 +288,11 @@ func (m *telemetry) recordReadiness(ready bool) {
 	if ready {
 		m.ready = 1
 	}
+	if !m.lastHeapSample.IsZero() && m.probedAt.Sub(m.lastHeapSample) < time.Minute {
+		return false
+	}
+	m.lastHeapSample = m.probedAt
+	return true
 }
 
 func (m *telemetry) serve(w http.ResponseWriter, _ *http.Request) {

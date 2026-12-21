@@ -15,6 +15,7 @@ IO_WAITS_TEMPLATE = "prometheus.database.io_waits.v1"
 LOCK_WAITS_TEMPLATE = "prometheus.database.lock_waits.v1"
 POOL_WAITS_TEMPLATE = "prometheus.database.pool_waits.v1"
 DATABASE_LATENCY_TEMPLATE = "prometheus.database.query_latency.v1"
+LOKI_HEAP_TEMPLATE = "loki.service.heap_samples.v1"
 LOKI_REQUEST_TEMPLATE = "loki.service.slow_queries.v1"
 GITHUB_DEMO_REPOSITORY = "sunerien/relythra"
 GITHUB_DEMO_ENDPOINT = "http://github-fixture:8081"
@@ -465,7 +466,7 @@ def loki_mapping_payload(project_id, service_id):
         "environment": "demo",
         "source_type": "LOKI",
         "public_settings": {"endpoint": "http://observability-gateway:3100"},
-        "template_ids": [LOKI_REQUEST_TEMPLATE],
+        "template_ids": [LOKI_REQUEST_TEMPLATE, LOKI_HEAP_TEMPLATE],
         "secret_ref": "file:/run/relythra-secrets/observability_token",
     }
 
@@ -611,7 +612,7 @@ def assert_runtime_required_memory_samples(evidence_by_template, host_id):
         assert has_samples, f"Runtime {template} has no collected sample"
 
 
-def assert_loki_evidence_timeline(timeline, investigation_id, service_id):
+def assert_loki_evidence_timeline(timeline, investigation_id, service_id, template=LOKI_REQUEST_TEMPLATE):
     assert timeline.get("investigation_id") == investigation_id, "Loki investigation ownership"
     items = timeline.get("items")
     assert isinstance(items, list), "Loki timeline items are missing"
@@ -620,9 +621,9 @@ def assert_loki_evidence_timeline(timeline, investigation_id, service_id):
         if isinstance(item, dict)
         and item.get("source_type") == "LOKI"
         and isinstance(item.get("query_parameters"), dict)
-        and item["query_parameters"].get("template_id") == LOKI_REQUEST_TEMPLATE
+        and item["query_parameters"].get("template_id") == template
     ]
-    assert evidence_items, "Loki request template Evidence is missing"
+    assert evidence_items, f"Loki Evidence missing for {template}"
     for item in evidence_items:
         assert item.get("entity_type") == "SERVICE" and item.get("entity_id") == service_id, "Loki service ownership"
         assert item.get("completeness") in ("COMPLETE", "PARTIAL"), "Loki Evidence is missing"
@@ -642,11 +643,22 @@ def assert_loki_evidence_timeline(timeline, investigation_id, service_id):
                 log = json.loads(line.get("content"))
             except (ValueError, TypeError):
                 continue
-            if not isinstance(log, dict) or log.get("msg") != "request completed" or log.get("route") != "/stock":
+            if not isinstance(log, dict):
+                continue
+            if template == LOKI_HEAP_TEMPLATE:
+                size = log.get("heap_objects_bytes")
+                if log.get("msg") == "heap sample" and type(size) is int and size > 0:
+                    assert not line.get("truncated") and not entry.get("outside_time_window"), "Incomplete heap sample"
+                    assert evidence_time(log.get("observer_started_at")) <= evidence_time(log.get("time")) == evidence_time(entry["timestamp"]), "Heap sample time"
+                    return item
+                continue
+            if log.get("msg") != "request completed" or log.get("route") != "/stock":
                 continue
             duration = log.get("duration_ms")
             if isinstance(duration, (int, float)) and not isinstance(duration, bool) and math.isfinite(duration) and duration >= 0:
                 return item
+    if template == LOKI_HEAP_TEMPLATE:
+        raise AssertionError("Loki Evidence has no positive Inventory heap sample")
     raise AssertionError("Loki Evidence has no Inventory stock request log with finite duration")
 
 

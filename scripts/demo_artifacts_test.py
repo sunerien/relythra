@@ -16,6 +16,7 @@ from demo_artifacts import MAX_CAPTURE_BYTES, capture_compose, collect, collect_
 from demo_assertions import (
     GITHUB_DEMO_ENDPOINT,
     GITHUB_DEMO_REPOSITORY,
+    LOKI_HEAP_TEMPLATE,
     RUNTIME_EVIDENCE_TEMPLATES,
     assert_github_evidence_timeline,
     assert_finite_latency_response,
@@ -807,6 +808,16 @@ def loki_timeline():
     }
 
 
+def heap_evidence(item, size):
+    heap = copy.deepcopy(item)
+    heap["id"] = "heap-evidence"
+    heap["query_parameters"]["template_id"] = LOKI_HEAP_TEMPLATE
+    entry = heap["value_summary"]["entries"][0]
+    entry["line"]["content"] = json.dumps({"time": entry["timestamp"], "msg": "heap sample",
+                                           "observer_started_at": entry["timestamp"], "heap_objects_bytes": size})
+    return heap
+
+
 class DemoLokiEvidenceTests(unittest.TestCase):
     def load_smoke(self):
         spec = importlib.util.spec_from_file_location("demo_loki_smoke_assert", ROOT / "scripts/demo-assert.py")
@@ -903,7 +914,9 @@ class DemoLokiEvidenceTests(unittest.TestCase):
         timeline = loki_timeline()
         item = timeline["items"][0]
         item["raw_reference"] = "http://observability-gateway:3100/loki/api/v1/query_range?query=demo"
-        evidence = dict(item, investigation_id=deep_investigation)
+        timeline["items"].append(heap_evidence(item, 2048))
+        links = {"/api/v1/evidence/" + value["id"]: dict(value, investigation_id=deep_investigation)
+                 for value in timeline["items"]}
         paths = []
 
         def http(port, path):
@@ -913,20 +926,26 @@ class DemoLokiEvidenceTests(unittest.TestCase):
                 params = smoke.urllib.parse.parse_qs(smoke.urllib.parse.urlparse(path).query)
                 self.assertEqual(params, {"source_type": ["LOKI"], "limit": ["100"]})
                 return 200, json.dumps({"data": timeline}).encode()
-            self.assertEqual(path, "/api/v1/evidence/loki-evidence")
-            return 200, json.dumps({"data": evidence}).encode()
+            return 200, json.dumps({"data": links[path]}).encode()
 
         with patch.object(smoke, "http", side_effect=http), \
              patch.object(smoke, "eventually", side_effect=lambda check, timeout: check()), \
              patch("builtins.print"):
             smoke.loki_evidence("demo-investigation", "inventory-id")
-        self.assertEqual(len(paths), 2)
+        self.assertCountEqual(paths[1:], links)
+
+    def test_heap_template_rejects_invalid_samples(self):
+        for value in (None, 0, -1, True, 2.5, "123"):
+            timeline = loki_timeline()
+            timeline["items"] = [heap_evidence(timeline["items"][0], value)]
+            with self.subTest(value=value), self.assertRaisesRegex(AssertionError, "positive Inventory heap sample"):
+                assert_loki_evidence_timeline(timeline, "demo-investigation", "inventory-id", LOKI_HEAP_TEMPLATE)
 
     def test_mapping_uses_demo_scope_gateway_and_registered_template(self):
         self.assertEqual(loki_mapping_payload("project-id", "service-id"), {
             "project_id": "project-id", "service_id": "service-id", "environment": "demo",
             "source_type": "LOKI", "public_settings": {"endpoint": "http://observability-gateway:3100"},
-            "template_ids": ["loki.service.slow_queries.v1"],
+            "template_ids": ["loki.service.slow_queries.v1", "loki.service.heap_samples.v1"],
             "secret_ref": "file:/run/relythra-secrets/observability_token",
         })
 
