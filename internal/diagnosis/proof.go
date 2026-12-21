@@ -9,7 +9,7 @@ import (
 )
 
 const (
-	ProofPolicyVersion = "v1.15.0"
+	ProofPolicyVersion = "v1.16.0"
 
 	ProofFaultSlowSQL         = "DATABASE_PERFORMANCE"
 	ProofFaultMemoryLeak      = "CONTAINER_MEMORY_GROWTH_SIGNAL"
@@ -165,7 +165,7 @@ var proofPolicies = map[string]ProofPolicy{
 			"affected_scope_confirmed":            {"prometheus", "loki", "deployment"},
 			"healthy_peer_comparison":             {"prometheus", "loki"},
 			"clock_skew_checked":                  {"prometheus", "loki"},
-			"stronger_code_alternatives_checked":  {"github"},
+			"stronger_code_alternatives_checked":  {"deployment", "github"},
 		},
 	},
 }
@@ -254,6 +254,11 @@ func EvaluateProofs(input ProofEvaluationInput) (ProofEvaluation, error) {
 			seenReferences[evidenceID] = struct{}{}
 			if evidence.Completeness != "COMPLETE" && evidence.Completeness != "PARTIAL" {
 				return ProofEvaluation{}, fmt.Errorf("%w: unavailable proof Evidence cannot be cited", ErrInvalidInput)
+			}
+			// A deployed GitHub record shares its deployment family. The
+			// deployment record itself cannot establish a code change.
+			if obligation.id == "stronger_code_alternatives_checked" && evidence.SourceType != "GITHUB" {
+				return ProofEvaluation{}, fmt.Errorf("%w: code alternative requires GitHub Evidence", ErrInvalidInput)
 			}
 			if !containsSourceFamily(policy.ExpectedSourceFamilies[obligation.id], independenceFamily(evidence.IndependenceGroup)) {
 				return ProofEvaluation{}, fmt.Errorf("%w: proof Evidence source type does not match obligation", ErrInvalidInput)

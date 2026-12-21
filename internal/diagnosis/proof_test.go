@@ -247,6 +247,19 @@ func TestEvaluateProofsExpiredRequiredEvidenceIsInconclusive(t *testing.T) {
 	}
 }
 
+func TestHostCodeAlternativeRequiresGitHubRecord(t *testing.T) {
+	const id = "10000000-0000-4000-8000-000000000001"
+	item := proofEvidence(id, "deployment:release", "COMPLETE")
+	input := ProofEvaluationInput{InvestigationID: proofTestInvestigationID, FaultType: ProofFaultRuntimeResource, Evidence: []ProofEvidence{item}, Assessments: []ProofAssessment{proofContradicted("stronger_code_alternatives_checked", id)}}
+	if _, err := EvaluateProofs(input); !errors.Is(err, ErrInvalidInput) {
+		t.Fatal("deployment alone cannot establish a code change")
+	}
+	input.Evidence[0].SourceType = "GITHUB"
+	if _, err := EvaluateProofs(input); err != nil {
+		t.Fatalf("deployed GitHub evidence rejected: %v", err)
+	}
+}
+
 func TestHostClockSupportStillRequiresCodeAlternativesCheck(t *testing.T) {
 	input := ProofEvaluationInput{InvestigationID: proofTestInvestigationID, FaultType: ProofFaultRuntimeResource, TemporalAligned: true, ScopeAligned: true}
 	for i, obligation := range []string{"host_or_container_resource_pressure", "matching_runtime_event", "affected_scope_confirmed", "healthy_peer_comparison", "clock_skew_checked"} {

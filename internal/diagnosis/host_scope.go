@@ -25,6 +25,8 @@ func (h hostRuntimeProof) peerRequestFailed() bool {
 
 func (h hostRuntimeProof) assessment(id string) (string, []string) {
 	switch {
+	case id == "stronger_code_alternatives_checked" && h.codeConflict != nil:
+		return ProofStatusContradicted, []string{h.codeConflict.GitHubEvidenceID}
 	case id == "clock_skew_checked" && (h.clockConflictID != "" || h.serviceClock != nil):
 		var ids []string
 		if h.clockConflictID != "" {
