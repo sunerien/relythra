@@ -2,8 +2,10 @@ package diagnosis
 
 import (
 	"encoding/json"
+	"math"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/Weiki886/relythra/internal/connector/loki"
 )
@@ -61,4 +63,60 @@ func (page hostLifecycle) clockConflict(q queryMetadata) string {
 		}
 	}
 	return ""
+}
+
+const serviceClockTemplateID = "prometheus.service.clock_difference.v1"
+
+// HostClockConflict is a sampled application-minus-scrape difference,
+// including request latency. SampledAt is the UTC evaluation point.
+type HostClockConflict struct {
+	ContainerID       string    `json:"container_id"`
+	SampledAt         time.Time `json:"sampled_at"`
+	DifferenceSeconds float64   `json:"difference_seconds"`
+	EvidenceID        string    `json:"evidence_id"`
+}
+
+func validClockSeries(series instanceSeries, start time.Time, step time.Duration, n int) bool {
+	if len(series.Samples) != n {
+		return false
+	}
+	for i, s := range series.Samples {
+		if s.Value == nil || !s.Timestamp.Equal(start.Add(time.Duration(i)*step)) {
+			return false
+		}
+	}
+	return true
+}
+
+// Only compare stable, explicitly bound instances in the selected pressure
+// and OOM interval. Lack of a conflict cannot certify clock synchronization.
+func compareServiceClock(memory, starts *hostContainerSnapshot, host string, scope ServiceScope, items []Evidence, from, to time.Time) *HostClockConflict {
+	if scope.ProjectSlug == "" || len(items) == 0 {
+		return nil
+	}
+	item, ok := alignedInstanceMetric(memory.item, &scope, items, serviceClockTemplateID, "seconds")
+	if !ok {
+		return nil
+	}
+	byInstance := indexInstanceSeries(item, runtimeMetricStep(memory.item), scope, host, validClockSeries)
+	var first *HostClockConflict
+	for id, binding := range uniqueReadinessBindings(memory.summary) {
+		obs, valid := memory.observations[id]
+		start := starts.observations[id]
+		series, found := byInstance[instanceKey{host, binding.Container}]
+		if !valid || !found || series.Labels["release"] != binding.Release || start.InstanceID != obs.InstanceID ||
+			!continuousContainerIncarnation(memory.item, starts.item, obs.Measurement.Samples, start.Measurement.Samples) {
+			continue
+		}
+		for _, s := range series.Samples {
+			if s.Timestamp.Before(from) || s.Timestamp.After(to) || math.Abs(*s.Value) <= loki.ClockTolerance.Seconds() {
+				continue
+			}
+			if first == nil || s.Timestamp.Before(first.SampledAt) || s.Timestamp.Equal(first.SampledAt) && id < first.ContainerID {
+				first = &HostClockConflict{ContainerID: id, SampledAt: s.Timestamp.UTC(), DifferenceSeconds: *s.Value, EvidenceID: item.ID}
+			}
+			break
+		}
+	}
+	return first
 }

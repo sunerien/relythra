@@ -83,6 +83,25 @@ func TestOrdersCallsInventoryAndRecordsTelemetry(t *testing.T) {
 	}
 }
 
+func TestServiceClockAtScrape(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		store := &readinessStock{}
+		h, err := NewHandler(demoConfig("inventory"), store, nil, slog.Default())
+		if err != nil {
+			t.Fatal(err)
+		}
+		const prefix = `demo_service_time_seconds{project="relythra-demo",service="inventory",env="demo",host="demo-host",container="test-container",release="baseline",runtime_type="docker-compose"} `
+		for range 2 {
+			time.Sleep(125 * time.Millisecond)
+			body := request(h, "/metrics").Body.String()
+			want := prefix + strconv.FormatFloat(float64(time.Now().UnixMilli())/1000, 'f', 3, 64) + "\n"
+			if !strings.Contains(body, want) || store.calls != 0 {
+				t.Fatalf("missing live clock %q or unexpected dependency call", want)
+			}
+		}
+	})
+}
+
 func TestReadinessMetricsExpireAndRecover(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		store := &readinessStock{}

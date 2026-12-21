@@ -280,6 +280,9 @@ func (m *telemetry) serve(w http.ResponseWriter, _ *http.Request) {
 	_, _ = fmt.Fprintln(w, "# HELP demo_service_info Explicit demo instance identity.\n# TYPE demo_service_info gauge")
 	labels := fmt.Sprintf("{project=%q,service=%q,env=%q,host=%q,container=%q,release=%q,runtime_type=\"docker-compose\"}", m.identity.Project, m.identity.Service, m.identity.Environment, m.identity.Host, m.identity.Container, m.identity.Release)
 	_, _ = fmt.Fprintf(w, "demo_service_info%s 1\n", labels)
+	// Generated for this scrape, independently of the cached readiness probe.
+	_, _ = fmt.Fprintln(w, "# HELP demo_service_time_seconds Application Unix time while serving this scrape.\n# TYPE demo_service_time_seconds gauge")
+	_, _ = fmt.Fprintf(w, "demo_service_time_seconds%s %.3f\n", labels, float64(time.Now().UnixMilli())/1000)
 	if m.poolStats != nil {
 		writeDatabasePressure(w, "/run/demo-pressure", labels, time.Now())
 	}

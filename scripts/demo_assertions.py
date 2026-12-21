@@ -7,6 +7,7 @@ import math
 import urllib.parse
 
 PROMETHEUS_LATENCY_TEMPLATE = "prometheus.service.latency.v1"
+CLOCK_DIFFERENCE_TEMPLATE = "prometheus.service.clock_difference.v1"
 PROMETHEUS_READINESS_TEMPLATE = "prometheus.service.readiness.v1"
 CPU_PRESSURE_TEMPLATE = "prometheus.database.cpu_pressure.v1"
 IO_PRESSURE_TEMPLATE = "prometheus.database.io_pressure.v1"
@@ -328,7 +329,7 @@ def prometheus_mapping_payload(project_id, service_id):
         "public_settings": {"endpoint": "http://observability-gateway:9090"},
         "template_ids": [PROMETHEUS_LATENCY_TEMPLATE, DATABASE_LATENCY_TEMPLATE, PROMETHEUS_READINESS_TEMPLATE,
                          POOL_WAITS_TEMPLATE, LOCK_WAITS_TEMPLATE, IO_WAITS_TEMPLATE,
-                         CPU_PRESSURE_TEMPLATE, IO_PRESSURE_TEMPLATE],
+                         CPU_PRESSURE_TEMPLATE, IO_PRESSURE_TEMPLATE, CLOCK_DIFFERENCE_TEMPLATE],
         "secret_ref": "file:/run/relythra-secrets/observability_token",
     }
 
@@ -365,6 +366,11 @@ def assert_prometheus_evidence_timeline(timeline, investigation_id):
         ):
             return item
     raise AssertionError("Prometheus latency Evidence has no samples")
+
+
+def assert_clock_evidence_timeline(timeline, investigation_id):
+    return _instance_metric(timeline, investigation_id, CLOCK_DIFFERENCE_TEMPLATE,
+                            lambda value: type(value) in (int, float) and math.isfinite(value))
 
 
 def assert_readiness_evidence_timeline(timeline, investigation_id):
@@ -415,6 +421,10 @@ def _instance_metric(timeline, investigation_id, template, valid):
             if not labels.get("container") or any(labels.get(k) != v for k, v in expected.items()):
                 continue
             samples = series.get("samples")
+            if template == CLOCK_DIFFERENCE_TEMPLATE and (
+                params.get("unit") != "seconds" or labels.get("runtime_type") != "docker-compose"
+            ):
+                continue
             if template in (CPU_PRESSURE_TEMPLATE, IO_PRESSURE_TEMPLATE) and (
                 params.get("unit") != "percent" or labels.get("runtime_type") != "docker-compose"
             ):
