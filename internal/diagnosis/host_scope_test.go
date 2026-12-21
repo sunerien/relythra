@@ -104,6 +104,8 @@ func TestHostPressureReadinessScope(t *testing.T) {
 		name, status string
 		control      bool
 	}{
+		{"verified scrapes", ProofStatusSatisfied, true}, {"other bound", ProofStatusSatisfied, true},
+		{"verified uniform", ProofStatusContradicted, false},
 		{"isolated", ProofStatusSatisfied, true}, {"first interior point", ProofStatusSatisfied, true},
 		{"isolated across hosts", ProofStatusSatisfied, true}, {"uniform across hosts", ProofStatusContradicted, false},
 		{"sparse remote grid", ProofStatusSatisfied, true}, {"duplicate remote probe", ProofStatusSatisfied, true},
@@ -133,6 +135,19 @@ func TestHostPressureReadinessScope(t *testing.T) {
 				editMemoryRestartSummary(t, &input.Evidence[index], func(s *runtimeSummary) { fn(&s.Measurements[1]) })
 			}
 			switch tc.name {
+			case "verified scrapes", "verified uniform", "other bound":
+				var q map[string]any
+				if err := json.Unmarshal(item.QueryParameters, &q); err != nil {
+					t.Fatal(err)
+				}
+				q["readiness_scrape_max_age_seconds"] = 15
+				if tc.name == "other bound" {
+					q["readiness_scrape_max_age_seconds"] = 30
+				}
+				if tc.name == "verified uniform" {
+					peer[7].Value = 0
+				}
+				item.QueryParameters = marshalMemoryRestart(t, q)
 			case "isolated across hosts", "uniform across hosts", "extra local probe", "sparse remote grid", "duplicate remote probe":
 				// Container names may repeat on different hosts.
 				extra := probes.Series[1]
@@ -266,6 +281,14 @@ func TestHostPressureReadinessScope(t *testing.T) {
 					want.NotReadyContainerIDs = []string{scopePeerID, targetID}
 					want.ReadyContainerIDs = []string{}
 					reason = "all_mapped_probes_failed"
+				}
+				verified := tc.name == "verified scrapes" || tc.name == "verified uniform"
+				if verified {
+					want.ScrapeMaxAgeSeconds = 15
+				}
+				if slices.Contains(c.Proof.Reasons, "readiness_scrape_timing_checked") != verified ||
+					memoryRestartAssessment(t, c, "clock_skew_checked").Status != ProofStatusMissing {
+					t.Fatalf("wrong timing assessment: %+v", c.Proof)
 				}
 				if !reflect.DeepEqual(c.HostReadinessComparison, want) || !slices.Contains(c.Proof.Reasons, reason) {
 					t.Fatalf("comparison %+v, want %+v and reason %s", c.HostReadinessComparison, want, reason)

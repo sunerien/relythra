@@ -1,9 +1,11 @@
 package diagnosis
 
 import (
+	"encoding/json"
 	"slices"
 	"time"
 
+	"github.com/Weiki886/relythra/internal/connector/prometheus"
 	runtimeconnector "github.com/Weiki886/relythra/internal/connector/runtime"
 )
 
@@ -14,6 +16,7 @@ type HostReadinessComparison struct {
 	NotReadyContainerIDs []string  `json:"not_ready_container_ids"`
 	ReadyContainerIDs    []string  `json:"ready_container_ids"`
 	ReadinessEvidenceID  string    `json:"readiness_evidence_id"`
+	ScrapeMaxAgeSeconds  int       `json:"scrape_max_age_seconds,omitempty"`
 }
 
 func (h hostRuntimeProof) peerRequestFailed() bool {
@@ -44,6 +47,10 @@ func (h hostRuntimeProof) assessment(id string) (string, []string) {
 }
 
 func (h hostRuntimeProof) explain(proof *ProofEvaluation) {
+	if h.comparison.ScrapeMaxAgeSeconds > 0 {
+		proof.Reasons = append(proof.Reasons, "readiness_scrape_timing_checked")
+		proof.Explanation += " Readiness, probe time and instance identity shared a fresh scrape at every evaluation. This does not establish clock synchronization."
+	}
 	if len(h.comparison.ReadyContainerIDs) == 0 {
 		proof.Reasons = append(proof.Reasons, "all_mapped_probes_failed")
 		proof.Explanation += " All mapped instances failed their dependency probes at the same sample inside the OOM estimate window. This weighs against an isolated impact."
@@ -94,7 +101,18 @@ func compareHostReadiness(windows []HostOOMWindow, memory, starts, estimates *ho
 		byID[id] = s
 	}
 	comparison := compareProbeFailures(windows, byID, probe.ID)
-	if comparison == nil || len(comparison.ReadyContainerIDs) == 0 {
+	if comparison == nil {
+		return nil, false
+	}
+	// Legacy records only checked the application timestamp at evaluation.
+	// Never infer the scrape check from completeness or the template ID.
+	var params struct {
+		MaxAge int `json:"readiness_scrape_max_age_seconds"`
+	}
+	if json.Unmarshal(probe.QueryParameters, &params) == nil && params.MaxAge == prometheus.ReadinessScrapeMaxAgeSeconds {
+		comparison.ScrapeMaxAgeSeconds = params.MaxAge
+	}
+	if len(comparison.ReadyContainerIDs) == 0 {
 		return comparison, false
 	}
 	for _, id := range comparison.ReadyContainerIDs {

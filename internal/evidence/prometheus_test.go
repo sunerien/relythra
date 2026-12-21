@@ -114,6 +114,55 @@ func TestFromPrometheusResultPreservesQueryScope(t *testing.T) {
 	}
 }
 
+func TestReadinessScrapeProvenance(t *testing.T) {
+	filter, _ := redact.NewFilter()
+	for _, name := range []string{"verified", "legacy", "non-readiness", "different version", "instant", "partial", "warning", "empty", "stale", "wrong unit"} {
+		t.Run(name, func(t *testing.T) {
+			result := validPrometheusResult()
+			result.TemplateID = "prometheus.service.readiness.v1"
+			result.ReadinessScrapesChecked = true
+			result.Service, result.Environment, result.Unit = "checkout", "prod", "boolean"
+			result.Series[0].Samples = nil
+			for at := result.Start; !at.After(result.End); at = at.Add(result.Step) {
+				result.Series[0].Samples = append(result.Series[0].Samples, prometheusconnector.Sample{Timestamp: at, Value: 1})
+			}
+			switch name {
+			case "legacy":
+				result.ReadinessScrapesChecked = false
+			case "non-readiness":
+				result.TemplateID = "prometheus.container.memory.v1"
+			case "different version":
+				result.TemplateVersion++
+			case "instant":
+				result.QueryType = "instant"
+			case "partial":
+				result.Partial = true
+			case "warning":
+				result.Warnings = []string{"incomplete data"}
+			case "empty":
+				result.Empty = true
+				result.Series = nil
+			case "stale":
+				result.Stale = true
+			case "wrong unit":
+				result.Unit = "seconds"
+			}
+			record, err := FromPrometheusResult(context.Background(), result, validPrometheusEvidenceContext(), filter)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var q map[string]any
+			if err := json.Unmarshal(record.QueryParameters, &q); err != nil {
+				t.Fatal(err)
+			}
+			age, present := q["readiness_scrape_max_age_seconds"]
+			if present != (name == "verified") || present && age != float64(15) {
+				t.Fatalf("unexpected scrape provenance %v", age)
+			}
+		})
+	}
+}
+
 func TestFromPrometheusResultPreservesQueryQualityState(t *testing.T) {
 	filter, _ := redact.NewFilter()
 	base := validPrometheusResult()

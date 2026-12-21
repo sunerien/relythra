@@ -102,6 +102,8 @@ type Series struct {
 type Result struct {
 	// HostScrapesChecked is local provenance from the fixed host queries.
 	HostScrapesChecked bool `json:"-"`
+	// ReadinessScrapesChecked is set locally for complete range results only.
+	ReadinessScrapesChecked bool `json:"-"`
 
 	TemplateID      string        `json:"template_id"`
 	TemplateVersion int           `json:"template_version"`
@@ -353,7 +355,9 @@ func (connector *Connector) Query(ctx context.Context, target Target, query data
 	}
 	result.Empty = len(result.Series) == 0
 	result.Stale = !result.Empty && allSeriesStale
-	result.HostScrapesChecked = hostQuery && queryType == datasource.QueryTypeRange && !result.Empty && !result.Partial && !result.Stale
+	completeRange := queryType == datasource.QueryTypeRange && !result.Empty && !result.Partial && !result.Stale
+	result.HostScrapesChecked = hostQuery && completeRange
+	result.ReadinessScrapesChecked = query.TemplateID == readinessTemplateID && completeRange
 	return result, nil
 }
 
@@ -456,10 +460,12 @@ func parseSeries(raw rawSeries, maxPoints int) (Series, error) {
 }
 
 const (
-	readinessTemplateID = "prometheus.service.readiness.v1"
-	poolWaitsTemplateID = "prometheus.database.pool_waits.v1"
-	lockWaitsTemplateID = "prometheus.database.lock_waits.v1"
-	ioWaitsTemplateID   = "prometheus.database.io_waits.v1"
+	// ReadinessScrapeMaxAgeSeconds is exclusive, matching the probe TTL.
+	ReadinessScrapeMaxAgeSeconds = 15
+	readinessTemplateID          = "prometheus.service.readiness.v1"
+	poolWaitsTemplateID          = "prometheus.database.pool_waits.v1"
+	lockWaitsTemplateID          = "prometheus.database.lock_waits.v1"
+	ioWaitsTemplateID            = "prometheus.database.io_waits.v1"
 )
 
 // A scrape measures live counters directly. For cached gauges use the
@@ -560,8 +566,21 @@ func buildExpression(query datasource.NormalizedQuery) (string, string, error) {
 			measuredAt = timestamp + scope
 		}
 		age := "(time() - " + measuredAt + ")"
-		return value + " and (demo_service_info" + scope + " == 1)" +
-			" and (" + age + " >= 0) and (" + age + " < 15)", unit, nil
+		info := "demo_service_info" + scope
+		expression := value + " and (" + info + " == 1)" +
+			" and (" + age + " >= 0) and (" + age + " < 15)"
+		if query.TemplateID == readinessTemplateID {
+			// Lookback selects the last point independently for each gauge.
+			// An old value must not borrow a newer probe time, and a future
+			// probe must not become valid merely because evaluation caught up.
+			scraped := "timestamp(" + value + ")"
+			expression += " and (" + scraped + " > time() - " + strconv.Itoa(ReadinessScrapeMaxAgeSeconds) + ")" +
+				" and (" + scraped + " <= time())" +
+				" and (" + scraped + " == timestamp(" + measuredAt + "))" +
+				" and (" + scraped + " == timestamp(" + info + "))" +
+				" and (" + measuredAt + " <= " + scraped + ")"
+		}
+		return expression, unit, nil
 	}
 	switch query.TemplateID {
 	case "prometheus.service.latency.v1":
