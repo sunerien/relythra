@@ -25,8 +25,15 @@ func (h hostRuntimeProof) peerRequestFailed() bool {
 
 func (h hostRuntimeProof) assessment(id string) (string, []string) {
 	switch {
-	case id == "clock_skew_checked" && h.clockConflictID != "":
-		return ProofStatusContradicted, []string{h.clockConflictID}
+	case id == "clock_skew_checked" && (h.clockConflictID != "" || h.serviceClock != nil):
+		var ids []string
+		if h.clockConflictID != "" {
+			ids = append(ids, h.clockConflictID)
+		}
+		if h.serviceClock != nil {
+			ids = append(ids, h.serviceClock.EvidenceID)
+		}
+		return ProofStatusContradicted, uniqueSorted(ids)
 	case id == "matching_runtime_event" && len(h.eventIDs) > 0:
 		return ProofStatusSatisfied, h.eventIDs
 	case id == "affected_scope_confirmed" && h.comparison != nil && len(h.comparison.ReadyContainerIDs) == 0:

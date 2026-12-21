@@ -28,6 +28,7 @@ from demo_assertions import (
     assert_pool_wait_evidence_timeline,
     assert_prometheus_evidence_timeline,
     assert_readiness_evidence_timeline,
+    assert_clock_evidence_timeline,
     assert_runtime_evidence_timeline,
     assert_slow_sql_diagnosis,
     github_mapping_payload,
@@ -480,7 +481,7 @@ def prometheus_evidence(investigation_id):
         assert status == 200, ("Prometheus timeline read", status, raw[:200])
         envelope = json.loads(raw)
         assert envelope.get("data") is not None, "Prometheus timeline response has no data"
-        checks = [assert_prometheus_evidence_timeline, assert_readiness_evidence_timeline,
+        checks = [assert_prometheus_evidence_timeline, assert_readiness_evidence_timeline, assert_clock_evidence_timeline,
                   assert_pool_wait_evidence_timeline, assert_lock_wait_evidence_timeline, assert_io_wait_evidence_timeline]
         if os.environ.get("DEMO_EXPECT_DATABASE_PSI") == "yes":
             checks.extend([assert_cpu_pressure_evidence_timeline, assert_io_pressure_evidence_timeline])
@@ -494,7 +495,7 @@ def prometheus_evidence(investigation_id):
             check({"investigation_id": investigation_id, "items": [detail]}, investigation_id)
 
     eventually(collected, timeout=180)
-    print(f"Worker Prometheus latency, readiness, pool, lock and I/O wait Evidence verified for Investigation {investigation_id}")
+    print(f"Worker Prometheus latency, readiness, clock difference, pool, lock and I/O wait Evidence verified for Investigation {investigation_id}")
 
 
 def loki_evidence(investigation_id, service_id):

@@ -462,6 +462,7 @@ func parseSeries(raw rawSeries, maxPoints int) (Series, error) {
 const (
 	// ReadinessScrapeMaxAgeSeconds is exclusive, matching the probe TTL.
 	ReadinessScrapeMaxAgeSeconds = 15
+	clockDifferenceTemplateID    = "prometheus.service.clock_difference.v1"
 	readinessTemplateID          = "prometheus.service.readiness.v1"
 	poolWaitsTemplateID          = "prometheus.database.pool_waits.v1"
 	lockWaitsTemplateID          = "prometheus.database.lock_waits.v1"
@@ -472,6 +473,8 @@ const (
 // observation timestamp, since a fresh scrape can contain an old value.
 func instanceMetric(template string) (name, unit, timestampMetric string) {
 	switch template {
+	case clockDifferenceTemplateID:
+		return "demo_service_time_seconds", "seconds", ""
 	case readinessTemplateID:
 		return "demo_service_ready", "boolean", "demo_service_readiness_timestamp_seconds"
 	case poolWaitsTemplateID:
@@ -523,6 +526,11 @@ func validInstanceSamples(samples []Sample, query datasource.NormalizedQuery) bo
 	_, unit, _ := instanceMetric(query.TemplateID)
 	for i, sample := range samples {
 		switch unit {
+		case "seconds":
+			// parseSeries already rejected non-finite values. Either sign is valid.
+			if query.TemplateID != clockDifferenceTemplateID {
+				return false
+			}
 		case "waits":
 			// A reset makes the process history ambiguous for this snapshot.
 			if !ValidWaitCount(sample.Value) || (i > 0 && sample.Value < samples[i-1].Value) {
@@ -567,6 +575,13 @@ func buildExpression(query datasource.NormalizedQuery) (string, string, error) {
 		}
 		age := "(time() - " + measuredAt + ")"
 		info := "demo_service_info" + scope
+		if query.TemplateID == clockDifferenceTemplateID {
+			// Use the raw sample timestamp, not the query evaluation time.
+			// A future application clock must remain visible as a positive delta.
+			return "(" + value + " - " + measuredAt + ") and (" + value + " > 0) and (" + info + " == 1)" +
+				" and (" + measuredAt + " == timestamp(" + info + "))" +
+				" and (" + age + " >= 0) and (" + age + " < 15)", unit, nil
+		}
 		expression := value + " and (" + info + " == 1)" +
 			" and (" + age + " >= 0) and (" + age + " < 15)"
 		if query.TemplateID == readinessTemplateID {

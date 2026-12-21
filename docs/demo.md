@@ -100,6 +100,26 @@ inventory 复用上面的会话检查。`wait_event_type` 为 `IO` 时，`db_cli
 
 缺少任一 PSI 文件、没有私有 cgroup v2 视图、记录异常或超时都会使这对指标缺失。不要把缺失值填成零。Runtime 演练会独立检查内核支持情况，支持时核对两项证据的时间线和详情。回滚前先从映射移除两个模板，再恢复旧版服务和演示配置，保留数据卷。
 
+### 核对应用时间与抓取时间
+
+orders 和 inventory 在处理每次 `/metrics` 请求时生成 `demo_service_time_seconds`，精度为毫秒。该指标使用应用的 Unix 时间，沿用 `demo_service_info` 的实例标签，不触发依赖探测。演示服务不自行设置 Prometheus 样本时间，因此可以用应用读数减去同一原始样本的抓取时间。
+
+```promql
+(demo_service_time_seconds{job="demo"} - timestamp(demo_service_time_seconds{job="demo"}))
+  and (demo_service_time_seconds > 0)
+  and (demo_service_info == 1)
+  and (timestamp(demo_service_time_seconds) == timestamp(demo_service_info))
+  and ((time() - timestamp(demo_service_time_seconds)) >= 0)
+  and ((time() - timestamp(demo_service_time_seconds)) < 15)
+```
+
+例如 10:00:12 抓取，应用报告 10:00:13，10:00:20 求值时仍返回 +1 秒。差值包含请求传输和服务处理延迟，不能精确测量时钟偏移，也无法判定哪个时钟有误。使用自带样本时间戳的其他导出器时，原始样本时间未必代表 Prometheus 的抓取时间。
+
+1. 更新演示服务、API 和 Worker。在目标服务的 Prometheus 映射保留原有模板，按需添加 `prometheus.service.clock_difference.v1`。更新时带当前 `expected_version`。既有映射不会自动启用。
+2. 在调查时间线查看该模板的 `seconds` 序列。固定查询还限定用途对应的服务、环境和 `runtime_type="docker-compose"`，要求完整标签匹配、两项指标同批抓取，且抓取距求值不足 15 秒。缺失不补零。
+3. 要让宿主机诊断使用此证据，还需[显式绑定就绪实例](#为容器内存证据绑定就绪实例)并命中 OOM 估算。`make demo-smoke` 的隔离 inventory 映射会核对时差样本的时间线和证据详情，不注入时钟故障。
+4. 回滚前先从已启用的映射移除此模板，再恢复上一版 Worker、API 和演示服务。无需改动数据库或删除已入库证据。
+
 ### 查看依赖就绪状态
 
 Compose 每 5 秒请求一次 `/health/ready`。inventory 检查数据库和库存数据，orders 检查 inventory 的就绪接口。两个服务都把最近完成的探测结果写入 `demo_service_ready`（成功为 1，失败为 0），并用 `demo_service_readiness_timestamp_seconds` 记录探测完成时的 Unix 秒数。两个指标沿用 `demo_service_info` 的全部实例和发布标签。抓取 `/metrics` 不发起探测，业务请求和存活检查也不刷新时间。

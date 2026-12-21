@@ -28,6 +28,7 @@ from demo_assertions import (
     assert_pool_wait_evidence_timeline,
     assert_prometheus_evidence_timeline,
     assert_readiness_evidence_timeline,
+    assert_clock_evidence_timeline,
     assert_runtime_evidence_timeline,
     github_mapping_payload,
     loki_mapping_payload,
@@ -661,6 +662,7 @@ class DemoPrometheusEvidenceTests(unittest.TestCase):
             "prometheus.service.readiness.v1", "prometheus.database.pool_waits.v1", "prometheus.database.lock_waits.v1",
             "prometheus.database.io_waits.v1",
             "prometheus.database.cpu_pressure.v1", "prometheus.database.io_pressure.v1",
+            "prometheus.service.clock_difference.v1",
         ])
         self.assertEqual(mapping["secret_ref"], "file:/run/relythra-secrets/observability_token")
 
@@ -712,6 +714,28 @@ class DemoPrometheusEvidenceTests(unittest.TestCase):
         series["labels"]["container"] = ""
         with self.assertRaises(AssertionError):
             check(timeline, "demo-investigation")
+
+    def test_inventory_clock_requires_signed_seconds_and_instance_scope(self):
+        item = prometheus_timeline()["items"][0]
+        item["query_parameters"].update(template_id="prometheus.service.clock_difference.v1",
+                                        service="inventory", environment="demo", unit="seconds")
+        series = item["value_summary"]["series"][0]
+        series["labels"] = {"project": "relythra-demo", "service": "inventory", "env": "demo",
+                            "container": "abc", "host_id": "demo-host", "release": "baseline",
+                            "runtime_type": "docker-compose"}
+        timeline = {"investigation_id": "demo-investigation", "items": [item]}
+        for value in (-301.25, 0, 300.5):
+            series["samples"][0]["value"] = value
+            self.assertIs(assert_clock_evidence_timeline(timeline, "demo-investigation"), item)
+        for obj, key, value in ((item["query_parameters"], "unit", "milliseconds"),
+                                (series["labels"], "runtime_type", "other"),
+                                (series["samples"][0], "value", True),
+                                (series["samples"][0], "value", float("inf"))):
+            original = obj[key]
+            obj[key] = value
+            with self.subTest(key=key), self.assertRaises(AssertionError):
+                assert_clock_evidence_timeline(timeline, "demo-investigation")
+            obj[key] = original
 
     def test_inventory_readiness_evidence_requires_instance_scope_and_binary_samples(self):
         item = prometheus_timeline()["items"][0]

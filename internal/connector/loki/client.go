@@ -25,16 +25,16 @@ import (
 )
 
 const (
-	DefaultTimeout      = 8 * time.Second
-	MaxResponseBytes    = 4 << 20
-	MaxQueryEntries     = 1000
-	MaxLogLineBytes     = 16 * 1024
-	MaxLogLabels        = 64
-	MaxLogLabelBytes    = 256
-	MaxWarnings         = 20
-	MaxWarningLength    = 256
-	maxCursorBytes      = 512
-	maxAllowedClockSkew = 5 * time.Minute
+	DefaultTimeout   = 8 * time.Second
+	MaxResponseBytes = 4 << 20
+	MaxQueryEntries  = 1000
+	MaxLogLineBytes  = 16 * 1024
+	MaxLogLabels     = 64
+	MaxLogLabelBytes = 256
+	MaxWarnings      = 20
+	MaxWarningLength = 256
+	maxCursorBytes   = 512
+	ClockTolerance   = 5 * time.Minute
 )
 
 var (
@@ -339,7 +339,7 @@ func parseResponse(body []byte) (rawResponse, error) {
 // OutsideClockTolerance applies the same inclusive tolerance to live Loki
 // entries and persisted Runtime events. It does not measure clock offset.
 func OutsideClockTolerance(timestamp, start, end time.Time) bool {
-	return timestamp.Before(start.Add(-maxAllowedClockSkew)) || timestamp.After(end.Add(maxAllowedClockSkew))
+	return timestamp.Before(start.Add(-ClockTolerance)) || timestamp.After(end.Add(ClockTolerance))
 }
 
 func (connector *Connector) normalizeEntries(ctx context.Context, streams []rawStream, query datasource.NormalizedQuery) ([]Entry, bool, bool, error) {

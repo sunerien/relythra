@@ -725,6 +725,38 @@ func testWaitQuery(t *testing.T, template, metric string) {
 	}
 }
 
+func TestServiceClockQuery(t *testing.T) {
+	q := validQuery("prometheus.service.clock_difference.v1")
+	q.Start = q.End.Add(-q.Step)
+	const raw = `{"status":"success","data":{"resultType":"matrix","result":[{"metric":{"job":"demo","project":"shop","env":"prod","service":"checkout-api","host_id":"node","host":"node","runtime_type":"docker-compose","release":"v1","container":"app","instance":"private"},"values":[[1793772270,"-301.25"],[1793772300,"302.5"]]}]}}`
+	for _, tc := range []struct {
+		from, to string
+		valid    bool
+	}{
+		{"", "", true}, {"302.5", "NaN", false}, {"1793772270", "1793772271", false}, {`"host":"node"`, `"host":"other"`, false},
+	} {
+		server, _ := newCountingServer(t, strings.Replace(raw, tc.from, tc.to, 1))
+		result, err := newTestConnector(t, server, nil).Query(context.Background(), Target{Endpoint: server.URL}, q)
+		if err != nil || result.Partial == tc.valid {
+			t.Fatalf("clock query: %+v %v", result, err)
+		}
+		if !tc.valid {
+			continue
+		}
+		if result.Unit != "seconds" || len(result.Series) != 1 || len(result.Series[0].Labels) != 7 || result.Series[0].Samples[0].Value != -301.25 || result.Series[0].Samples[1].Value != 302.5 {
+			t.Fatalf("wrong signed values %+v", result)
+		}
+		const scope = `{service="checkout-api",env="prod",job="demo",runtime_type="docker-compose"}`
+		rawTime := "demo_service_time_seconds" + scope
+		scraped := "timestamp(" + rawTime + ")"
+		for _, term := range []string{rawTime + " - " + scraped, "demo_service_info" + scope + " == 1", scraped + " == timestamp(demo_service_info" + scope + ")", "time() - " + scraped, ">= 0", "< 15"} {
+			if !strings.Contains(result.Query, term) {
+				t.Fatalf("missing %q in %s", term, result.Query)
+			}
+		}
+	}
+}
+
 func TestDatabasePressureQuery(t *testing.T) {
 	const valid = `{"status":"success","data":{"resultType":"matrix","result":[{"metric":{"job":"demo","project":"shop","env":"prod","service":"checkout-api","host_id":"node","host":"node","runtime_type":"docker-compose","release":"v1","container":"app","instance":"private"},"values":[[1793772270,"100"],[1793772300,"10.5"]]}]}}`
 	for _, resource := range []string{"cpu", "io"} {

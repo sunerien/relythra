@@ -22,6 +22,7 @@ type hostRuntimeProof struct {
 	restarts        []HostRestartSignal
 	requestFailure  *HostRequestFailure
 	clockConflictID string
+	serviceClock    *HostClockConflict
 	timing          *HostDeploymentTiming
 	windows         []HostOOMWindow
 	eventIDs        []string
@@ -29,7 +30,7 @@ type hostRuntimeProof struct {
 	peerControl     bool
 }
 
-func hostRuntimeEvidence(candidate Candidate, items map[string]Evidence, metrics map[queryMetadata][]Evidence, scope *ServiceScope, investigationID string, readiness, deployments []Evidence) hostRuntimeProof {
+func hostRuntimeEvidence(candidate Candidate, items map[string]Evidence, metrics map[queryMetadata][]Evidence, scope *ServiceScope, investigationID string, instances instanceMetrics, deployments []Evidence) hostRuntimeProof {
 	if candidate.HostPressureWindow == nil || len(candidate.SupportEvidenceIDs) != 3 || scope == nil ||
 		scope.InvestigationID != investigationID || !domain.IsID(scope.ProjectID) || !domain.IsID(scope.ServiceID) ||
 		scope.ServiceSlug == "" || scope.Environment == "" {
@@ -91,8 +92,12 @@ func hostRuntimeEvidence(candidate Candidate, items map[string]Evidence, metrics
 	sort.Slice(windows, func(i, j int) bool { return windows[i].ContainerID < windows[j].ContainerID })
 	ids := append(slices.Clone(candidate.SupportEvidenceIDs), memory.ID, starts.item.ID, estimates.item.ID)
 	result.windows, result.eventIDs = windows, uniqueSorted(ids)
-	if len(readiness) > 0 {
-		result.comparison, result.peerControl = compareHostReadiness(windows, growing, starts, estimates, q, *scope, readiness)
+	result.serviceClock = compareServiceClock(growing, starts, q.HostID, *scope, instances.clockDifferences, candidate.HostPressureWindow.Start, windows[0].EndInclusive)
+	if result.serviceClock != nil {
+		return result
+	}
+	if len(instances.readiness) > 0 {
+		result.comparison, result.peerControl = compareHostReadiness(windows, growing, starts, estimates, q, *scope, instances.readiness)
 	}
 	// Only a single OOM target with an isolated probe failure has a
 	// well-defined comparison group for request logs.

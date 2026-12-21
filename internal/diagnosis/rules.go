@@ -22,7 +22,7 @@ import (
 )
 
 const (
-	RuleSetVersion               = "v0.45.0"
+	RuleSetVersion               = "v0.46.0"
 	RuleSlowQueryLatency         = "slow-query-latency-correlation.v1"
 	RuleContainerMemoryGrowth    = "container-memory-growth-trend.v1"
 	RuleConfigurationErrorSignal = "configuration-error-log-signal.v1"
@@ -100,6 +100,7 @@ type Candidate struct {
 	MissingRequirements        []string                 `json:"missing_requirements"`
 	TriggerChange              string                   `json:"trigger_change,omitempty"`
 	PeerComparison             *PeerMemoryComparison    `json:"peer_memory_comparison,omitempty"`
+	HostClockConflict          *HostClockConflict       `json:"host_clock_conflict,omitempty"`
 	HostRequestFailure         *HostRequestFailure      `json:"host_request_failure,omitempty"`
 	HostReadinessComparison    *HostReadinessComparison `json:"host_readiness_comparison,omitempty"`
 	HostRestartSignals         []HostRestartSignal      `json:"host_restart_signals,omitempty"`
@@ -459,6 +460,9 @@ func Analyze(ctx context.Context, input AnalysisInput) (AnalysisResult, error) {
 		// Count corrections before filtering on version or completeness.
 		if item.SourceType == "PROMETHEUS" {
 			switch metadata.TemplateID {
+			case serviceClockTemplateID:
+				instances.clockDifferences = append(instances.clockDifferences, item)
+				continue
 			case readinessTemplateID:
 				instances.readiness = append(instances.readiness, item)
 				continue
@@ -1041,7 +1045,8 @@ func attachCandidateProof(candidate *Candidate, input AnalysisInput, serviceLate
 	}
 	var host hostRuntimeProof
 	if candidate.FaultType == ProofFaultRuntimeResource {
-		host = hostRuntimeEvidence(*candidate, evidenceByID, comparisonMetrics, scope, investigationID, instances.readiness, serviceDeployments)
+		host = hostRuntimeEvidence(*candidate, evidenceByID, comparisonMetrics, scope, investigationID, instances, serviceDeployments)
+		candidate.HostClockConflict = host.serviceClock
 		candidate.HostDeploymentTiming = host.timing
 		candidate.HostRestartSignals = host.restarts
 		candidate.HostOOMWindows = host.windows
@@ -1170,6 +1175,10 @@ func attachCandidateProof(candidate *Candidate, input AnalysisInput, serviceLate
 	}
 	if host.timing != nil {
 		host.timing.explain(&proof)
+	}
+	if host.serviceClock != nil {
+		proof.Reasons = append(proof.Reasons, "service_clock_difference_out_of_bounds")
+		proof.Explanation += " A mapped application timestamp differed from its Prometheus scrape by more than five minutes. Readiness and request comparisons were withheld. This difference includes collection delay and cannot identify which clock is wrong."
 	}
 	if host.clockConflictID != "" {
 		proof.Reasons = append(proof.Reasons, "runtime_log_timestamp_out_of_bounds")

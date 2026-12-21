@@ -32,7 +32,11 @@ func TestDiagnosisPersistedHostOOM(t *testing.T) {
 		failedContainer string
 		restartLog      string
 		wantRestart     bool
+		clockDelta      float64
+		clockConflict   bool
 	}{
+		{name: "slow application clock", positive: 5, matched: true, scopeStatus: diagnosis.ProofStatusSatisfied, clockDelta: -300.25, clockConflict: true},
+		{name: "app clock within tolerance", positive: 5, matched: true, scopeStatus: diagnosis.ProofStatusSatisfied, clockDelta: 300},
 		{name: "mapped restart", restartLog: "container restarted", wantRestart: true},
 		{name: "negated restart", restartLog: "container restart failed"},
 		{name: "after growth", positive: 5, matched: true}, {name: "overlaps growth", positive: 4},
@@ -172,10 +176,19 @@ func TestDiagnosisPersistedHostOOM(t *testing.T) {
 				}
 				counter = []string{logID}
 			}
+			var clockID string
+			if tc.clockDelta != 0 {
+				clockID = persistHostClock(t, repo, filter, id, serviceID, host, start, end, tc.clockDelta)
+				if tc.clockConflict {
+					counter = append(counter, clockID)
+				}
+			}
 			var readinessID string
 			if tc.scopeStatus != "" {
 				readinessID = persistHostReadiness(t, repo, filter, id, serviceID, host, start, end, tc.scopeStatus == diagnosis.ProofStatusContradicted)
-				if tc.scopeStatus == diagnosis.ProofStatusSatisfied {
+				if tc.clockConflict {
+					persistHostRequest(t, repo, filter, id, serviceID, host, "private-target", start, end)
+				} else if tc.scopeStatus == diagnosis.ProofStatusSatisfied {
 					want = append(want, readinessID)
 				} else {
 					counter = append(counter, readinessID)
@@ -263,6 +276,20 @@ func TestDiagnosisPersistedHostOOM(t *testing.T) {
 					status = diagnosis.ProofStatusContradicted
 					clockIDs = []string{logID}
 				}
+				if tc.clockConflict {
+					status = diagnosis.ProofStatusContradicted
+					clockIDs = []string{clockID}
+					conflict := c.HostClockConflict
+					target := slices.IndexFunc(batch.Containers, func(x runtimeconnector.Container) bool {
+						return x.ReadinessBinding != nil && x.ReadinessBinding.Container == "private-target"
+					})
+					if conflict == nil || target < 0 || conflict.ContainerID != batch.Containers[target].ID || conflict.EvidenceID != clockID ||
+						conflict.DifferenceSeconds != tc.clockDelta || !conflict.SampledAt.Equal(end) {
+						t.Fatalf("wrong clock conflict %+v", conflict)
+					}
+				} else if c.HostClockConflict != nil {
+					t.Fatal("unexpected application clock conflict")
+				}
 				index := slices.IndexFunc(c.Proof.Assessments, func(a diagnosis.ProofAssessment) bool { return a.ObligationID == "clock_skew_checked" })
 				if index < 0 || c.Proof.Assessments[index].Status != status || !slices.Equal(c.Proof.Assessments[index].EvidenceIDs, clockIDs) ||
 					!slices.Equal(c.ContradictEvidenceIDs, counter) || !slices.Equal(c.Proof.ContradictEvidenceIDs, counter) ||
@@ -280,7 +307,7 @@ func TestDiagnosisPersistedHostOOM(t *testing.T) {
 				if strings.Contains(response.Body.String(), `"host_oom_windows"`) != tc.matched {
 					t.Fatal("wrong window presence")
 				}
-				if tc.scopeStatus != "" {
+				if tc.scopeStatus != "" && !tc.clockConflict {
 					if !slices.Contains(c.Proof.Reasons, "readiness_scrape_timing_checked") {
 						t.Fatal("missing persisted scrape timing")
 					}
@@ -364,6 +391,26 @@ func persistHostDeployment(t *testing.T, repo *store.Postgres, filter *redact.Fi
 		t.Fatalf("persist deployment: %v", err)
 	}
 	return deployment.ID
+}
+
+func persistHostClock(t *testing.T, repo *store.Postgres, filter *redact.Filter, id, serviceID, host string, start, end time.Time, delta float64) string {
+	t.Helper()
+	metric := prometheus.Result{TemplateID: "prometheus.service.clock_difference.v1", TemplateVersion: 1, Service: "checkout-api", Environment: "prod", QueryType: "range", Unit: "seconds",
+		Query: "fixed clock query", SourceReference: "https://metrics.example.test/private-query", Start: start, End: end, Step: 2 * time.Minute}
+	series := prometheus.Series{Labels: map[string]string{"project": "diagnosis", "service": "checkout-api", "env": "prod", "runtime_type": "docker-compose", "host_id": host, "container": "private-target", "release": "private-release"}}
+	for at := start; !at.After(end); at = at.Add(metric.Step) {
+		value := 0.125
+		if at.Equal(end) {
+			value = delta
+		}
+		series.Samples = append(series.Samples, prometheus.Sample{Timestamp: at, Value: value})
+	}
+	metric.Series = []prometheus.Series{series}
+	record, created, err := repo.PersistPrometheusEvidence(context.Background(), metric, evidence.PrometheusEvidenceContext{InvestigationID: id, EntityType: "SERVICE", EntityID: serviceID, CollectedAt: end}, filter)
+	if err != nil || !created {
+		t.Fatalf("persist application clock: %v", err)
+	}
+	return record.ID
 }
 
 func persistHostReadiness(t *testing.T, repo *store.Postgres, filter *redact.Filter, id, serviceID, host string, start, end time.Time, uniform bool) string {
