@@ -22,7 +22,7 @@ import (
 )
 
 const (
-	RuleSetVersion               = "v0.43.0"
+	RuleSetVersion               = "v0.44.0"
 	RuleSlowQueryLatency         = "slow-query-latency-correlation.v1"
 	RuleContainerMemoryGrowth    = "container-memory-growth-trend.v1"
 	RuleConfigurationErrorSignal = "configuration-error-log-signal.v1"
@@ -102,6 +102,7 @@ type Candidate struct {
 	PeerComparison             *PeerMemoryComparison    `json:"peer_memory_comparison,omitempty"`
 	HostRequestFailure         *HostRequestFailure      `json:"host_request_failure,omitempty"`
 	HostReadinessComparison    *HostReadinessComparison `json:"host_readiness_comparison,omitempty"`
+	HostRestartSignals         []HostRestartSignal      `json:"host_restart_signals,omitempty"`
 	HostOOMWindows             []HostOOMWindow          `json:"host_oom_windows,omitempty"`
 	HostDeploymentTiming       *HostDeploymentTiming    `json:"host_deployment_timing,omitempty"`
 	HostPressureWindow         *HostPressureWindow      `json:"host_pressure_window,omitempty"`
@@ -1042,6 +1043,7 @@ func attachCandidateProof(candidate *Candidate, input AnalysisInput, serviceLate
 	if candidate.FaultType == ProofFaultRuntimeResource {
 		host = hostRuntimeEvidence(*candidate, evidenceByID, comparisonMetrics, scope, investigationID, instances.readiness, serviceDeployments)
 		candidate.HostDeploymentTiming = host.timing
+		candidate.HostRestartSignals = host.restarts
 		candidate.HostOOMWindows = host.windows
 		candidate.HostReadinessComparison = host.comparison
 		candidate.HostRequestFailure = host.requestFailure
@@ -1151,8 +1153,15 @@ func attachCandidateProof(candidate *Candidate, input AnalysisInput, serviceLate
 	if err != nil {
 		return err
 	}
-	if len(candidate.HostOOMWindows) > 0 {
+	if len(host.eventIDs) > 0 {
 		candidate.SupportEvidenceIDs = slices.Clone(proof.SupportEvidenceIDs)
+	}
+	if len(host.restarts) > 0 {
+		candidate.MissingRequirements = appendUnique(candidate.MissingRequirements, "lifecycle_log_unverified")
+		proof.Reasons = append(proof.Reasons, "host_pressure_followed_by_restart_signal")
+		proof.Explanation += " Mapped container memory grew at the three host pressure samples. The next sample reported a new start time with a matching unverified log. This does not confirm a restart, resource exhaustion or causality."
+	}
+	if len(candidate.HostOOMWindows) > 0 {
 		proof.Reasons = append(proof.Reasons, "host_pressure_followed_by_oom_window")
 		proof.Explanation += " Mapped container memory grew at the three host pressure samples before a positive five-minute OOM estimate. The metrics share one source. Exact event times, counts and causality remain unknown."
 		if host.comparison != nil {

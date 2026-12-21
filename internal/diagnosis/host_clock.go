@@ -8,10 +8,12 @@ import (
 	"github.com/Weiki886/relythra/internal/connector/loki"
 )
 
-// A service-wide Loki skew flag can originate on another host or another
-// page. Require a retained, explicitly mapped event in the selected scope.
-// Absence of a conflict cannot demonstrate that clocks are synchronized.
-func hostLogClockConflict(anchor Evidence, q queryMetadata, metrics map[queryMetadata][]Evidence) string {
+type hostLifecycle struct {
+	item    Evidence
+	summary runtimeSummary
+}
+
+func alignedHostLifecycle(anchor Evidence, q queryMetadata, metrics map[queryMetadata][]Evidence) hostLifecycle {
 	q.TemplateID, q.UnderlyingSource = containerRestartTemplateID, "LOKI"
 	var log Evidence
 	for _, item := range metrics[q] {
@@ -20,7 +22,7 @@ func hostLogClockConflict(anchor Evidence, q queryMetadata, metrics map[queryMet
 		}
 		// Count corrections before filtering unavailable records.
 		if log.ID != "" {
-			return ""
+			return hostLifecycle{}
 		}
 		log = item
 	}
@@ -30,11 +32,21 @@ func hostLogClockConflict(anchor Evidence, q queryMetadata, metrics map[queryMet
 	if log.EntityID == nil || *log.EntityID != q.HostID || log.Completeness != "PARTIAL" ||
 		log.IndependenceGroup != "loki:"+containerRestartTemplateID+":v1" ||
 		json.Unmarshal(log.QueryParameters, &params) != nil || params.TimeBasis != "unverified_log_time" {
-		return ""
+		return hostLifecycle{}
 	}
 	var summary runtimeSummary
-	if json.Unmarshal(log.ValueSummary, &summary) != nil || !summary.Partial ||
-		!slices.Contains(summary.Gaps, "container_lifecycle_events_time_skewed") ||
+	if json.Unmarshal(log.ValueSummary, &summary) != nil || !summary.Partial {
+		return hostLifecycle{}
+	}
+	return hostLifecycle{item: log, summary: summary}
+}
+
+// A service-wide Loki skew flag can originate on another host or another
+// page. Require a retained, explicitly mapped event in the selected scope.
+// Absence of a conflict cannot demonstrate that clocks are synchronized.
+func (page hostLifecycle) clockConflict(q queryMetadata) string {
+	log, summary := page.item, page.summary
+	if !slices.Contains(summary.Gaps, "container_lifecycle_events_time_skewed") ||
 		!slices.Contains(summary.Gaps, "container_lifecycle_events_outside_window") {
 		return ""
 	}
