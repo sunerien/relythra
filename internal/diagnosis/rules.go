@@ -22,7 +22,7 @@ import (
 )
 
 const (
-	RuleSetVersion               = "v0.49.0"
+	RuleSetVersion               = "v0.50.0"
 	RuleSlowQueryLatency         = "slow-query-latency-correlation.v1"
 	RuleContainerMemoryGrowth    = "container-memory-growth-trend.v1"
 	RuleConfigurationErrorSignal = "configuration-error-log-signal.v1"
@@ -904,8 +904,6 @@ func Analyze(ctx context.Context, input AnalysisInput) (AnalysisResult, error) {
 		result.Candidates = append(result.Candidates, *candidate)
 	}
 
-	// Evaluate configuration before host pressure, independently of display order.
-	var scopedConfiguration *Candidate
 	configurationByService := make(map[string]*Candidate)
 	completeConfigurationByService := make(map[string]bool)
 	for _, configurationError := range configurationErrorEvidence {
@@ -937,12 +935,6 @@ func Analyze(ctx context.Context, input AnalysisInput) (AnalysisResult, error) {
 		}
 		sort.Strings(candidate.SupportEvidenceIDs)
 		sort.Strings(candidate.MissingRequirements)
-		if err := attachCandidateProof(candidate, input, serviceLatencyEvidence, serviceDeployments, instances, comparisonMetrics, nil); err != nil {
-			return AnalysisResult{}, err
-		}
-		if input.Scope != nil && id == input.Scope.ServiceID && candidate.Confidence == ConfidenceHigh {
-			scopedConfiguration = candidate
-		}
 		result.Candidates = append(result.Candidates, *candidate)
 	}
 	restartCandidates := make(map[containerRestartIdentity]*Candidate)
@@ -984,11 +976,31 @@ func Analyze(ctx context.Context, input AnalysisInput) (AnalysisResult, error) {
 		}
 		return result.Candidates[left].RuleID < result.Candidates[right].RuleID
 	})
+	// Resolve service-level code alternatives before any host proof, regardless
+	// of the candidate presentation order.
+	var alternatives hostCodeAlternatives
+	for i := range result.Candidates {
+		c := &result.Candidates[i]
+		if c.FaultType != ProofFaultConfiguration && c.FaultType != ProofFaultSlowSQL {
+			continue
+		}
+		if err := attachCandidateProof(c, input, serviceLatencyEvidence, serviceDeployments, instances, comparisonMetrics, hostCodeAlternatives{}); err != nil {
+			return AnalysisResult{}, err
+		}
+		if input.Scope == nil || c.EntityID != input.Scope.ServiceID || c.Confidence != ConfidenceHigh {
+			continue
+		}
+		if c.FaultType == ProofFaultConfiguration {
+			alternatives.configuration = c
+		} else {
+			alternatives.query = c
+		}
+	}
 	for index := range result.Candidates {
 		if result.Candidates[index].Proof != nil {
 			continue
 		}
-		if err := attachCandidateProof(&result.Candidates[index], input, serviceLatencyEvidence, serviceDeployments, instances, comparisonMetrics, scopedConfiguration); err != nil {
+		if err := attachCandidateProof(&result.Candidates[index], input, serviceLatencyEvidence, serviceDeployments, instances, comparisonMetrics, alternatives); err != nil {
 			return AnalysisResult{}, err
 		}
 	}
@@ -1000,7 +1012,7 @@ func Analyze(ctx context.Context, input AnalysisInput) (AnalysisResult, error) {
 }
 
 func attachCandidateProof(candidate *Candidate, input AnalysisInput, serviceLatencyEvidence []observedLatency,
-	serviceDeployments []Evidence, instances instanceMetrics, comparisonMetrics map[queryMetadata][]Evidence, scopedConfiguration *Candidate) error {
+	serviceDeployments []Evidence, instances instanceMetrics, comparisonMetrics map[queryMetadata][]Evidence, alternatives hostCodeAlternatives) error {
 	evidence, scope, investigationID := input.Evidence, input.Scope, input.InvestigationID
 	policy, supported := LookupProofPolicy(candidate.FaultType)
 	if !supported {
@@ -1059,7 +1071,7 @@ func attachCandidateProof(candidate *Candidate, input AnalysisInput, serviceLate
 	}
 	var host hostRuntimeProof
 	if candidate.FaultType == ProofFaultRuntimeResource {
-		host = hostRuntimeEvidence(*candidate, evidenceByID, comparisonMetrics, scope, investigationID, instances, serviceDeployments, scopedConfiguration)
+		host = hostRuntimeEvidence(*candidate, evidenceByID, comparisonMetrics, scope, investigationID, instances, serviceDeployments, alternatives)
 		candidate.HostCodeConflict = host.codeConflict
 		proofInput.ConflictingCandidates = host.codeConflict != nil
 		candidate.HostClockConflict = host.serviceClock
@@ -1199,7 +1211,10 @@ func attachCandidateProof(candidate *Candidate, input AnalysisInput, serviceLate
 	if host.timing != nil {
 		host.timing.explain(&proof)
 	}
-	if host.codeConflict != nil {
+	if host.codeConflict != nil && host.codeConflict.RuleID == RuleSlowQueryLatency {
+		proof.Reasons = append(proof.Reasons, "competing_deployed_query_change")
+		proof.Explanation += " On the mapped container, a slow query matched a deployed SQL change. Service and database latency rose while host controls held through the first pressure sample. Later pressure and the OOM estimate cannot explain the earlier rise or establish its cause."
+	} else if host.codeConflict != nil {
 		proof.Reasons = append(proof.Reasons, "competing_deployed_configuration_change")
 		proof.Explanation += " A high-confidence configuration candidate links repeated errors on the same mapped container during pressure to a deployed configuration change. The resource observations remain valid but cannot identify the cause of the failure."
 	}

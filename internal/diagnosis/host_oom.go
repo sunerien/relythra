@@ -34,7 +34,7 @@ type hostRuntimeProof struct {
 }
 
 func hostRuntimeEvidence(candidate Candidate, items map[string]Evidence, metrics map[queryMetadata][]Evidence,
-	scope *ServiceScope, investigationID string, instances instanceMetrics, deployments []Evidence, scopedConfiguration *Candidate) hostRuntimeProof {
+	scope *ServiceScope, investigationID string, instances instanceMetrics, deployments []Evidence, alternatives hostCodeAlternatives) hostRuntimeProof {
 	if candidate.HostPressureWindow == nil || len(candidate.SupportEvidenceIDs) != 3 || scope == nil ||
 		scope.InvestigationID != investigationID || !domain.IsID(scope.ProjectID) || !domain.IsID(scope.ServiceID) ||
 		scope.ServiceSlug == "" || scope.Environment == "" {
@@ -110,9 +110,14 @@ func hostRuntimeEvidence(candidate Candidate, items map[string]Evidence, metrics
 	window := windows[0]
 	id := window.ContainerID
 	containerStart := starts.observations[id].Measurement.Samples[0].Value
-	if scopedConfiguration != nil && bounds != nil && result.timing != nil && result.timing.Relation == "after" &&
+	if bounds != nil && bounds.InstanceCount == 1 && result.timing != nil && result.timing.Relation == "after" &&
 		containerStart >= unixSeconds(result.timing.DeploymentStart) && containerStart <= unixSeconds(result.timing.DeploymentEnd) {
-		result.codeConflict = hostConfigurationConflict(*scopedConfiguration, items, growing, id, candidate, *bounds)
+		if alternatives.configuration != nil {
+			result.codeConflict = hostConfigurationConflict(*alternatives.configuration, items, growing, id, candidate, *bounds)
+		}
+		if result.codeConflict == nil && alternatives.query != nil {
+			result.codeConflict = hostQueryConflict(*alternatives.query, items, growing, starts, window, candidate, *scope, instances)
+		}
 	}
 	result.heap, bounds = hostHeapGrowth(items, *scope, growing, id, q.HostID, *candidate.HostPressureWindow, containerStart, bounds)
 	// A request comparison needs an isolated failure. The stronger clock

@@ -146,7 +146,7 @@ func TestPersistedConfigurationDependencyChecks(t *testing.T) {
 		t.Fatalf("configuration proof: %+v", candidate.Proof)
 	}
 	withRuntime = true
-	clockID := persistCompetingHost(t, repository, filter, investigationID, serviceID, probe)
+	clockID := persistCompetingHost(t, repository, filter, investigationID, serviceID, probe, 0)
 	host := read(diagnosis.RuleHostResourcePressure)
 	if host.Confidence != diagnosis.ConfidenceInconclusive || !slices.Equal(host.ContradictEvidenceIDs, []string{changeID}) || len(host.HostOOMWindows) != 1 ||
 		host.Proof.IndependentSourceGroupCount != 1 || !slices.Contains(host.Proof.Reasons, "competing_deployed_configuration_change") {
@@ -170,7 +170,7 @@ func TestPersistedConfigurationDependencyChecks(t *testing.T) {
 	}
 }
 
-func persistCompetingHost(t *testing.T, repo *store.Postgres, filter *redact.Filter, id, serviceID string, probe prometheus.Result) string {
+func persistCompetingHost(t *testing.T, repo *store.Postgres, filter *redact.Filter, id, serviceID string, probe prometheus.Result, pressureOffset int) string {
 	t.Helper()
 	ctx := context.Background()
 	clock := probe
@@ -194,10 +194,14 @@ func persistCompetingHost(t *testing.T, repo *store.Postgres, filter *redact.Fil
 		}
 		points := slices.Clone(probe.Series[0].Samples)
 		for i := range points {
-			value := float64(min(i, 2) + 1)
+			rise := min(max(i-pressureOffset, 0), 2)
+			value := float64(rise + 1)
+			if q.Service == "host" {
+				value = .2 + float64(rise)
+			}
 			switch q.TemplateID {
 			case "prometheus.runtime.host.memory_available.v1":
-				value = 10 - value
+				value = float64(3-rise) * (1 << 30)
 			case "prometheus.runtime.container.start_time.v1":
 				value = float64(probe.Start.Add(-90 * time.Second).Unix())
 			case "prometheus.runtime.container.oom_events.v1":
