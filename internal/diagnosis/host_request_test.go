@@ -26,7 +26,7 @@ func TestHostPressureRequestFailure(t *testing.T) {
 		{"partial page", ""}, {"continuation", ""}, {"more pages", ""}, {"skew", ""}, {"duplicate snapshot", ""}, {"wrong group", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			input := hostScopeFixture(t)
+			input := verifiedHostScopeFixture(t)
 			base := input.Evidence[0]
 			at := base.ObservedEnd
 			if tc.name == "left edge" {
@@ -209,7 +209,10 @@ func TestHostPressureRequestFailure(t *testing.T) {
 			if peer && (slices.Contains(c.Proof.Reasons, "sampled_host_peer_control") || !slices.Equal(control.EvidenceIDs, []string{log.ID})) {
 				t.Fatalf("peer still counted as healthy: %+v", c.Proof)
 			}
-			if support && (len(scope.EvidenceIDs) != 8 || len(control.EvidenceIDs) != 7 || len(c.SupportEvidenceIDs) != 8) {
+			if support && tc.name == "partial runtime" && (control.Status != ProofStatusMissing || len(control.EvidenceIDs) != 0) {
+				t.Fatal("partial runtime cited as healthy")
+			}
+			if support && (len(scope.EvidenceIDs) != 8 || tc.name != "partial runtime" && len(control.EvidenceIDs) != 7 || len(c.SupportEvidenceIDs) != 8) {
 				t.Fatal("lost or duplicated references")
 			}
 			if !slices.Equal(c.Proof.IndependentSourceGroups, groups) || c.Confidence != confidence || !slices.IsSorted(c.Proof.Reasons) ||
