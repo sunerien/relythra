@@ -496,6 +496,19 @@ RELYTHRA_TEST_DATABASE_URL='postgres://user@127.0.0.1:5432/relythra?sslmode=disa
   go test ./internal/store ./internal/security/audit ./migrations -count=1
 ```
 
+### 诊断置信等级回归
+
+`make test` 已包含以下两项检查。单独运行时无需数据库。
+
+```bash
+go test -count=1 ./internal/diagnosis -run '^Test(EvaluateProofsConfidenceMatrix|AnalyzeConfidenceGolden)$'
+```
+
+- `TestEvaluateProofsConfidenceMatrix` 为四类故障分别列出证明项和证据来源，逐项验证缺失、反证和错误来源。宿主机 `HIGH` 用例直接提供已完成的代码排查结果，只验证证明引擎。当前自动诊断仍无法排除所有更强的代码解释。
+- `TestAnalyzeConfidenceGolden` 在同一次调查中重放四类信号。配置变更与重复报错匹配，配置候选为 `HIGH`。慢 SQL 遇到流量突增反证，保留 `MEDIUM`。内存增长和 OOM 估算同源，只能支持 `LOW`。宿主机压力与配置候选竞争，返回 `INCONCLUSIVE`。颠倒证据顺序后，完整诊断 JSON 应保持一致。
+
+调整规则或证明策略时，请对照产品提案的证据矩阵复核[固定预期](internal/diagnosis/testdata/confidence.golden)中的版本、候选顺序、证明项、原因和证据引用。在 PR 中说明每项预期变化的依据。测试不会自动刷新该文件。
+
 ## 完整冒烟
 
 冒烟使用独立 Compose 项目与端口 `18080`、`18081`、`13000`、`15432`，会构建镜像、从空卷迁移、重复执行迁移，并检查领域表、索引、幂等约束、非法状态回滚、数据源映射版本与软删除、SecretRef、管理认证、固定模板计划、审计脱敏、报告关联、只读 API、Worker 和 Web：
