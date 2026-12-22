@@ -231,7 +231,7 @@ func TestRegisteredTemplatesBuildExpectedPromQLAndUnits(t *testing.T) {
 	}
 	for _, testCase := range tests {
 		t.Run(testCase.templateID, func(t *testing.T) {
-			query, unit, err := buildExpression(validQuery(testCase.templateID))
+			query, unit, err := buildExpression(validQuery(testCase.templateID), false)
 			if err != nil {
 				t.Fatalf("buildExpression: %v", err)
 			}
@@ -593,7 +593,7 @@ func TestReadinessQueryKeepsSeparateInstancesAndFreshProbes(t *testing.T) {
 
 func TestReadinessScrapeTiming(t *testing.T) {
 	query := validQuery(readinessTemplateID)
-	expr, _, err := buildExpression(query)
+	expr, _, err := buildExpression(query, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -822,6 +822,36 @@ func TestHostQueriesCheckSourceTimestamps(t *testing.T) {
 				}
 				if tc.template == "cpu" && (strings.Count(result.Query, "unless") < 3 || !strings.Contains(result.Query, "[15s] offset 285s")) {
 					t.Fatalf("missing CPU membership guards: %s", result.Query)
+				}
+			}
+		})
+	}
+}
+
+func TestMappedContainerQueriesCheckRawScrapes(t *testing.T) {
+	const matrix = `{"status":"success","data":{"resultType":"matrix","result":[{"metric":{"host_id":"host-1","instance":"cadvisor","id":"/demo"},"values":[[1793772270,"1"],[1793772300,"2"]]}]}}`
+	for _, tc := range []struct{ template, metric string }{{"memory", "container_memory_working_set_bytes"}, {"start_time", "container_start_time_seconds"}, {"oom_events", "container_oom_events_total"}} {
+		t.Run(tc.template, func(t *testing.T) {
+			q := validQuery("prometheus.runtime.container." + tc.template + ".v1")
+			q.Service = "runtime"
+			q.Start = q.End.Add(-q.Step)
+			for _, input := range []struct{ from, to string }{
+				{"", ""}, {`"cadvisor"`, `""`}, {`"/demo"`, `""`}, {`[1793772270,"1"],`, ""},
+				{"1793772270", "1793772270.001"}, {`"2"`, `"-2"`}, {`"2"`, `"NaN"`},
+			} {
+				server, _ := newCountingServer(t, strings.Replace(matrix, input.from, input.to, 1))
+				result, err := newTestConnector(t, server, nil).Query(context.Background(), Target{Endpoint: server.URL, CheckContainerScrapes: true}, q)
+				valid := input.from == ""
+				if err != nil || result.ContainerScrapesChecked != valid || result.Partial == valid {
+					t.Fatalf("input=%+v result=%+v err=%v", input, result, err)
+				}
+				for _, term := range []string{"timestamp(" + tc.metric + `{service="runtime",env="prod"}`, "time() - 15", "<= time()", "count by (id, host_id)", "== 1"} {
+					if !strings.Contains(result.Query, term) {
+						t.Fatalf("missing %q in %s", term, result.Query)
+					}
+				}
+				if tc.template == "oom_events" && (!strings.Contains(result.Query, "[15s] offset 285s") || !strings.Contains(result.Query, "increase(") || !strings.Contains(result.Query, "present_over_time("+tc.metric+`{service="runtime",env="prod"}[5m])`)) {
+					t.Fatalf("missing OOM history guard: %s", result.Query)
 				}
 			}
 		})

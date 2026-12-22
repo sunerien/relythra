@@ -8,6 +8,7 @@ import (
 	"math"
 	"os"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -1565,6 +1566,126 @@ func TestRuntimeHostScrapeCoverage(t *testing.T) {
 					}
 				} else if record.Completeness == "COMPLETE" || !summary.Partial || len(summary.Gaps) == 0 || query.MaxAge != 0 {
 					t.Fatalf("overstated %s: %s %s", record.IndependenceGroup, record.Completeness, record.ValueSummary)
+				}
+			}
+		})
+	}
+}
+
+type containerGridFixture string
+
+func (name containerGridFixture) Query(ctx context.Context, target prometheus.Target, q datasource.NormalizedQuery) (prometheus.Result, error) {
+	result, err := hostGridFixture("verified").Query(ctx, target, q)
+	if q.Service == "host" || err != nil {
+		return result, err
+	}
+	result.Empty = false
+	series := prometheus.Series{Labels: map[string]string{"host_id": "host-1", "id": "/private-cgroup"}}
+	value := 1.0
+	if q.TemplateID != "prometheus.runtime.container.cpu.v1" {
+		series.Labels["instance"] = "cadvisor:8080"
+		result.ContainerScrapesChecked = target.CheckContainerScrapes
+	}
+	if q.TemplateID == "prometheus.runtime.container.start_time.v1" {
+		value = float64(q.Start.Add(-time.Hour).Unix())
+		if name == "recent start" {
+			value = float64(q.Start.Add(-time.Minute).Unix())
+		}
+	}
+	for ts := q.Start; !ts.After(q.End); ts = ts.Add(q.Step) {
+		series.Samples = append(series.Samples, prometheus.Sample{Timestamp: ts, Value: value})
+	}
+	if q.TemplateID == "prometheus.runtime.container.oom_events.v1" {
+		switch name {
+		case "unchecked":
+			result.ContainerScrapesChecked = false
+		case "warning":
+			result.Warnings = []string{"partial"}
+		case "wrong scope":
+			result.Environment = "staging"
+		case "different exporter":
+			series.Labels["instance"] = "other"
+		case "missing point":
+			series.Samples = series.Samples[1:]
+		case "duplicate":
+			result.Series = append(result.Series, prometheus.Series{Labels: map[string]string{"host_id": "host-1", "id": "/private-cgroup", "instance": "other"}, Samples: series.Samples})
+		case "oversized windows":
+			result.SourceReference += strings.Repeat("x", 14000)
+		}
+	}
+	result.Series = append(result.Series, series)
+	if name == "verified peers" || name == "mixed mappings" {
+		peer := prometheus.Series{Labels: map[string]string{"host_id": "host-1", "id": "/private-cgroup-2"}, Samples: series.Samples}
+		if instance := series.Labels["instance"]; instance != "" {
+			peer.Labels["instance"] = instance
+		}
+		result.Series = append(result.Series, peer)
+	}
+	return result, nil
+}
+
+func TestRuntimeContainerScrapeCoverage(t *testing.T) {
+	_, meta := runtimeObservation()
+	filter, err := redact.NewFilter()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"verified", "verified peers", "mixed mappings", "unchecked", "warning", "wrong scope", "different exporter", "missing point", "duplicate", "recent start", "oversized windows", "unmapped", "missing peer", "clipped", "off grid", "restart"} {
+		t.Run(name, func(t *testing.T) {
+			collector, err := runtimeconnector.NewCollector(containerGridFixture(name), mappedPeerLogsFixture{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			end := meta.CollectedAt.Add(-time.Minute)
+			request := runtimeconnector.Request{Runtime: datasource.RuntimeDockerCompose, Service: "inventory", Environment: "demo", MappingVersion: 1, HostID: "host-1", Start: end.Add(-4 * time.Minute), End: end, Step: time.Minute}
+			if name != "unmapped" {
+				request.ContainerMappings = []datasource.RuntimeContainerMapping{{HostID: request.HostID, CgroupID: "/private-cgroup"}}
+			}
+			if name == "verified peers" {
+				request.ContainerMappings = append(request.ContainerMappings, datasource.RuntimeContainerMapping{HostID: request.HostID, CgroupID: "/private-cgroup-2"})
+			}
+			if name == "missing peer" {
+				request.ContainerMappings = append(request.ContainerMappings, datasource.RuntimeContainerMapping{HostID: request.HostID, CgroupID: "/missing"})
+			}
+			batch, err := collector.Query(context.Background(), runtimeconnector.Target{}, request)
+			if err != nil || !batch.Partial || len(batch.Containers) == 0 {
+				t.Fatalf("batch=%+v err=%v", batch, err)
+			}
+			switch name {
+			case "different exporter":
+				if !slices.Contains(batch.Gaps, "container_exporter_mismatch") {
+					t.Fatalf("missing exporter conflict: %v", batch.Gaps)
+				}
+			case "clipped":
+				batch.Gaps = append(batch.Gaps, "runtime_window_clipped")
+			case "off grid":
+				batch.Containers[0].Memory.Samples[1].Timestamp = batch.Start.Add(time.Second)
+			case "restart":
+				batch.Containers[0].StartEvidence.Samples[2].Value++
+			case "duplicate":
+				if len(batch.Containers[0].OOMEvents.Samples) != 0 {
+					t.Fatal("ambiguous exporter overwrote samples")
+				}
+			}
+			records, err := FromRuntimeResult(context.Background(), batch, meta, filter)
+			if err != nil || len(records) != 8 {
+				t.Fatalf("records=%d err=%v", len(records), err)
+			}
+			for i, record := range records {
+				var summary runtimeValueSummary
+				var query struct {
+					MaxAge int `json:"container_scrape_max_age_seconds"`
+				}
+				if json.Unmarshal(record.ValueSummary, &summary) != nil || json.Unmarshal(record.QueryParameters, &query) != nil || strings.Contains(string(record.ValueSummary), "/private-cgroup") {
+					t.Fatal("invalid or exposed container metadata")
+				}
+				want := i >= 4 && i <= 6 && (name == "verified" || name == "verified peers")
+				if want {
+					if record.Completeness != "COMPLETE" || summary.Partial || len(summary.Gaps) != 0 || query.MaxAge != 15 {
+						t.Fatalf("incomplete %s gaps=%v query=%s", record.IndependenceGroup, summary.Gaps, record.QueryParameters)
+					}
+				} else if query.MaxAge != 0 || i >= 3 && (record.Completeness == "COMPLETE" || !summary.Partial || len(summary.Gaps) == 0) {
+					t.Fatalf("overstated %s gaps=%v query=%s", record.IndependenceGroup, summary.Gaps, record.QueryParameters)
 				}
 			}
 		})

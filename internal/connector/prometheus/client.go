@@ -84,9 +84,11 @@ type SecretResolver interface {
 }
 
 type Target struct {
-	Endpoint        string
-	SecretReference *secrets.Reference
-	ResolvedSecret  *secrets.Secret
+	// CheckContainerScrapes selects fixed freshness guards for explicit Runtime mappings.
+	CheckContainerScrapes bool `json:"-"`
+	Endpoint              string
+	SecretReference       *secrets.Reference
+	ResolvedSecret        *secrets.Secret
 }
 
 type Sample struct {
@@ -100,6 +102,8 @@ type Series struct {
 }
 
 type Result struct {
+	// ContainerScrapesChecked is local provenance for mapped container grids.
+	ContainerScrapesChecked bool `json:"-"`
 	// HostScrapesChecked is local provenance from the fixed host queries.
 	HostScrapesChecked bool `json:"-"`
 	// ReadinessScrapesChecked is set locally for complete range results only.
@@ -180,7 +184,8 @@ func (connector *Connector) Query(ctx context.Context, target Target, query data
 	if connector == nil || connector.policy == nil || connector.client == nil || connector.resolver == nil {
 		return Result{}, queryError(ErrorInvalidQuery, errors.New("connector is not configured"))
 	}
-	expression, unit, err := buildExpression(query)
+	containerQuery := target.CheckContainerScrapes && isContainerGrid(query.TemplateID)
+	expression, unit, err := buildExpression(query, containerQuery)
 	if err != nil {
 		return Result{}, queryError(ErrorInvalidQuery, err)
 	}
@@ -303,10 +308,14 @@ func (connector *Connector) Query(ctx context.Context, target Target, query data
 			addWarning(&result.Warnings, "one or more series had no valid samples")
 			continue
 		}
-		if hostQuery && (len(series.Samples) != len(rawSeries.Values) || !validHostGrid(series, query, queryType)) {
+		if hostQuery && (len(series.Samples) != len(rawSeries.Values) || !validRuntimeGrid(series, query, queryType, "host_id", "instance")) {
 			// Retain partial observations for inspection, never as complete controls.
 			result.Partial = true
 			addWarning(&result.Warnings, "invalid host identity or incomplete sample grid")
+		}
+		if containerQuery && (len(series.Samples) != len(rawSeries.Values) || !validRuntimeGrid(series, query, queryType, "host_id", "instance", "id")) {
+			result.Partial = true
+			addWarning(&result.Warnings, "invalid container identity or incomplete sample grid")
 		}
 		if metric, _, _ := instanceMetric(query.TemplateID); metric != "" {
 			labels, ok := instanceLabels(series.Labels, query)
@@ -357,6 +366,7 @@ func (connector *Connector) Query(ctx context.Context, target Target, query data
 	result.Stale = !result.Empty && allSeriesStale
 	completeRange := queryType == datasource.QueryTypeRange && !result.Empty && !result.Partial && !result.Stale
 	result.HostScrapesChecked = hostQuery && completeRange
+	result.ContainerScrapesChecked = containerQuery && completeRange
 	result.ReadinessScrapesChecked = query.TemplateID == readinessTemplateID && completeRange
 	return result, nil
 }
@@ -559,7 +569,7 @@ func validInstanceSamples(samples []Sample, query datasource.NormalizedQuery) bo
 	return true
 }
 
-func buildExpression(query datasource.NormalizedQuery) (string, string, error) {
+func buildExpression(query datasource.NormalizedQuery, containerQuery bool) (string, string, error) {
 	if query.TemplateID == "" || query.Version != 1 {
 		return "", "", errors.New("template ID or version is invalid")
 	}
@@ -617,10 +627,19 @@ func buildExpression(query datasource.NormalizedQuery) (string, string, error) {
 	case "prometheus.runtime.container.cpu.v1":
 		return "sum by (id, host_id, mapping_status, container_label_com_docker_compose_service) (rate(container_cpu_usage_seconds_total{" + selector + "}[5m]))", "cores", nil
 	case "prometheus.runtime.container.memory.v1":
+		if containerQuery {
+			return containerExpression("container_memory_working_set_bytes{"+selector+"}", false), "bytes", nil
+		}
 		return "sum by (id, host_id, mapping_status, container_label_com_docker_compose_service) (container_memory_working_set_bytes{" + selector + "})", "bytes", nil
 	case "prometheus.runtime.container.oom_events.v1":
+		if containerQuery {
+			return containerExpression("container_oom_events_total{"+selector+"}", true), "events", nil
+		}
 		return "sum by (id, host_id, mapping_status, container_label_com_docker_compose_service) (increase(container_oom_events_total{" + selector + "}[5m]))", "events", nil
 	case "prometheus.runtime.container.start_time.v1":
+		if containerQuery {
+			return containerExpression("container_start_time_seconds{"+selector+"}", false), "unix_seconds", nil
+		}
 		return "max by (id, host_id, mapping_status, container_label_com_docker_compose_service) (container_start_time_seconds{" + selector + "})", "unix_seconds", nil
 	case "prometheus.runtime.host.cpu.v1":
 		return hostExpression("node_cpu_seconds_total{"+selector+`,mode!="idle"}`, true), "cores", nil

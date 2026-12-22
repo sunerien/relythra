@@ -21,7 +21,7 @@ func (r Result) CompleteHostGrid(collectedAt time.Time) bool {
 	for _, gap := range r.Gaps {
 		switch gap {
 		case "healthy_peer_evidence_unavailable", "exporter_scrape_freshness_unavailable",
-			"container_service_mapping_unavailable", "container_resource_metrics_missing",
+			"container_exporter_mismatch", "container_service_mapping_unavailable", "container_resource_metrics_missing",
 			"container_cpu_metrics_unavailable", "container_memory_metrics_unavailable",
 			"container_oom_events_unavailable", "container_start_time_unavailable",
 			"container_cpu_metrics_missing", "container_memory_metrics_missing",
@@ -42,7 +42,12 @@ func (r Result) CompleteHostGrid(collectedAt time.Time) bool {
 	if !host.LastObservedAt.Equal(last) {
 		return false
 	}
-	for _, m := range []Measurement{host.CPU, host.MemoryAvailable, host.Load} {
+	return r.completeMeasurements(points, host.CPU, host.MemoryAvailable, host.Load)
+}
+
+func (r Result) completeMeasurements(points int, measurements ...Measurement) bool {
+	last := r.Start.Add(time.Duration(points-1) * r.Step)
+	for _, m := range measurements {
 		if measurementIncomplete(m) || strings.TrimSpace(m.SourceReference) == "" || m.Delay != r.End.Sub(last) || len(m.Samples) != points {
 			return false
 		}

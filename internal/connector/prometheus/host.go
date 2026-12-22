@@ -33,11 +33,11 @@ func hostExpression(raw string, cpu bool) string {
 		" and (max by " + group + " " + timestamps + " <= time())"
 }
 
-func validHostGrid(series Series, q datasource.NormalizedQuery, queryType string) bool {
-	if len(series.Labels) != 2 {
+func validRuntimeGrid(series Series, q datasource.NormalizedQuery, queryType string, keys ...string) bool {
+	if len(series.Labels) != len(keys) {
 		return false
 	}
-	for _, key := range []string{"host_id", "instance"} {
+	for _, key := range keys {
 		value := series.Labels[key]
 		if value == "" || strings.TrimSpace(value) != value || strings.ContainsAny(value, "\x00\r\n") {
 			return false
