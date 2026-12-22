@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"slices"
 	"testing"
 )
 
@@ -281,76 +282,148 @@ func TestHostClockSupportStillRequiresCodeAlternativesCheck(t *testing.T) {
 	}
 }
 
-func TestEvaluateProofsCanReachHighOnlyWithCompletePolicyForEachFaultType(t *testing.T) {
-	faultTypes := []string{
-		ProofFaultSlowSQL,
-		ProofFaultMemoryLeak,
-		ProofFaultConfiguration,
-		ProofFaultRuntimeResource,
-	}
-	for _, faultType := range faultTypes {
-		t.Run(faultType, func(t *testing.T) {
-			policy, ok := LookupProofPolicy(faultType)
-			if !ok {
-				t.Fatalf("missing policy for %q", faultType)
+// Pin the obligations independently of LookupProofPolicy. Each row has its
+// own evidence so removing a single check never changes another one's role.
+// The resource HIGH case tests the evaluator with a supplied code check.
+// Analyze cannot yet establish that positive check from collected evidence.
+func TestEvaluateProofsConfidenceMatrix(t *testing.T) {
+	type witness struct{ obligation, source, group string }
+	for _, tc := range []struct {
+		fault   string
+		minimum int // leading obligations required to retain the candidate
+		rows    []witness
+	}{
+		{ProofFaultSlowSQL, 2, []witness{
+			{"service_latency_observed", "PROMETHEUS", "prometheus:latency"},
+			{"slow_query_log_correlated", "LOKI", "loki:query"},
+			{"database_query_latency_increased", "PROMETHEUS", "prometheus:database"},
+			{"service_and_query_latency_rise_correlated", "PROMETHEUS", "prometheus:latency"},
+			{"relevant_deployment_change", "GITHUB", "deployment:release"},
+			{"resource_and_traffic_alternatives_checked", "PROMETHEUS", "prometheus:traffic"},
+			{"dependency_probes_ready", "PROMETHEUS", "prometheus:readiness"},
+		}},
+		{ProofFaultMemoryLeak, 1, []witness{
+			{"same_container_memory_growth", "RUNTIME", "prometheus:memory"},
+			{"growth_started_after_deployment", "DEPLOYMENT", "deployment:release"},
+			{"growth_isolated_to_one_release_label", "PROMETHEUS", "prometheus:readiness"},
+			{"oom_or_restart_after_growth", "RUNTIME", "loki:restart"},
+			{"healthy_peer_or_host_comparison", "RUNTIME", "prometheus:host"},
+			{"traffic_spike_checked", "PROMETHEUS", "prometheus:traffic"},
+		}},
+		{ProofFaultConfiguration, 1, []witness{
+			{"configuration_error_log", "LOKI", "loki:configuration"},
+			{"configuration_key_identified", "LOKI", "loki:configuration"},
+			{"matching_configuration_change", "GITHUB", "deployment:release"},
+			{"dependency_network_alternatives_checked", "PROMETHEUS", "prometheus:readiness"},
+		}},
+		{ProofFaultRuntimeResource, 1, []witness{
+			{"host_or_container_resource_pressure", "RUNTIME", "prometheus:host"},
+			{"matching_runtime_event", "RUNTIME", "loki:heap"},
+			{"affected_scope_confirmed", "PROMETHEUS", "prometheus:readiness"},
+			{"healthy_peer_comparison", "RUNTIME", "prometheus:memory"},
+			{"clock_skew_checked", "PROMETHEUS", "prometheus:clock"},
+			{"stronger_code_alternatives_checked", "GITHUB", "deployment:release"},
+		}},
+	} {
+		t.Run(tc.fault, func(t *testing.T) {
+			base := ProofEvaluationInput{InvestigationID: proofTestInvestigationID, FaultType: tc.fault, TemporalAligned: true, ScopeAligned: true}
+			var ids []string
+			for i, row := range tc.rows {
+				id := fmt.Sprintf("10000000-0000-4000-8000-%012d", i+1)
+				ids = append(ids, id)
+				base.Evidence = append(base.Evidence, ProofEvidence{
+					ID: id, InvestigationID: base.InvestigationID, SourceType: row.source, IndependenceGroup: row.group, Completeness: "COMPLETE",
+				})
+				base.Assessments = append(base.Assessments, proofSatisfied(row.obligation, id))
 			}
-			obligationIDs := append(append([]string(nil), policy.MinimumObligationIDs...), policy.HighConfidenceObligationIDs...)
-			input := ProofEvaluationInput{
-				InvestigationID: proofTestInvestigationID,
-				FaultType:       faultType,
-				TemporalAligned: true,
-				ScopeAligned:    true,
-			}
-			for i, obligationID := range obligationIDs {
-				evidenceID := fmt.Sprintf("10000000-0000-4000-8000-%012d", i+10)
-				input.Assessments = append(input.Assessments, proofSatisfied(obligationID, evidenceID))
-				families := policy.ExpectedSourceFamilies[obligationID]
-				if len(families) == 0 {
-					t.Fatalf("obligation %q has no expected source family", obligationID)
+			check := func(t *testing.T, in ProofEvaluationInput, confidence, reason string) ProofEvaluation {
+				t.Helper()
+				got, err := EvaluateProofs(in)
+				if err != nil {
+					t.Fatal(err)
 				}
-				family := families[i%len(families)]
-				if obligationID == "matching_configuration_change" {
-					// A complete configuration proof includes release evidence as well as logs.
-					family = "github"
+				var reasons []string
+				if reason != "" {
+					reasons = []string{reason}
 				}
-				input.Evidence = append(input.Evidence, proofEvidence(evidenceID, family+":"+obligationID, "COMPLETE"))
+				if got.Confidence != confidence || !slices.Equal(got.Reasons, reasons) || got.FaultType != tc.fault || got.Explanation == "" {
+					t.Fatalf("want %s %v, got %+v", confidence, reasons, got)
+				}
+				return got
 			}
-			result, err := EvaluateProofs(input)
-			if err != nil {
-				t.Fatalf("EvaluateProofs: %v", err)
-			}
-			if result.Confidence != ConfidenceHigh {
-				t.Fatalf("confidence = %q, want %q; result=%+v", result.Confidence, ConfidenceHigh, result)
-			}
-			if faultType == ProofFaultSlowSQL {
-				for i := range input.Assessments {
-					a := &input.Assessments[i]
-					if a.ObligationID != "dependency_probes_ready" {
-						continue
+			t.Run("complete", func(t *testing.T) {
+				in := cloneProofInput(base)
+				slices.Reverse(in.Assessments)
+				slices.Reverse(in.Evidence)
+				got := check(t, in, "HIGH", "")
+				if !reflect.DeepEqual(got.Assessments, base.Assessments) || !slices.Equal(got.SupportEvidenceIDs, ids) || len(got.ContradictEvidenceIDs) != 0 ||
+					got.IndependentSourceGroupCount != 3 || !slices.Equal(got.IndependentSourceGroups, []string{"deployment", "loki", "prometheus"}) {
+					t.Fatalf("unexpected complete proof: %+v", got)
+				}
+			})
+			for i, row := range tc.rows {
+				remaining := slices.Delete(slices.Clone(ids), i, i+1)
+				t.Run(row.obligation+"/wrong source", func(t *testing.T) {
+					in := cloneProofInput(base)
+					// A valid record of an unrelated type must still be rejected.
+					source, group := "GRAFANA", "grafana:alert"
+					if row.obligation == "resource_and_traffic_alternatives_checked" || row.obligation == "traffic_spike_checked" {
+						source, group = "LOKI", "loki:query"
 					}
-					a.Status = ProofStatusContradicted
-					result, err = EvaluateProofs(input)
-					if err != nil || result.Confidence != ConfidenceMedium || !contains(result.Reasons, "significant_contradiction") {
-						t.Fatalf("failed probe must block high: %+v, %v", result, err)
+					in.Evidence[i].SourceType, in.Evidence[i].IndependenceGroup = source, group
+					if _, err := EvaluateProofs(in); !errors.Is(err, ErrInvalidInput) {
+						t.Fatalf("incorrect source %s: got %v, want ErrInvalidInput", source, err)
 					}
-					a.Status, a.EvidenceIDs = ProofStatusMissing, nil
-					result, err = EvaluateProofs(input)
-					if err != nil || result.Confidence != ConfidenceMedium || !contains(result.Reasons, "high_confidence_obligations_missing") {
-						t.Fatalf("missing probe must block high: %+v, %v", result, err)
+				})
+				t.Run(row.obligation+"/missing", func(t *testing.T) {
+					in := cloneProofInput(base)
+					in.Assessments = slices.Delete(in.Assessments, i, i+1)
+					in.Evidence[i].Completeness = "EXPIRED"
+					confidence, reason := "MEDIUM", "high_confidence_obligations_missing"
+					if i < tc.minimum {
+						confidence, reason = "INCONCLUSIVE", "minimum_proof_obligation_missing"
 					}
-				}
+					got := check(t, in, confidence, reason)
+					want := ProofAssessment{ObligationID: row.obligation, Status: "missing", EvidenceIDs: []string{}}
+					if len(got.Assessments) != len(tc.rows) || !reflect.DeepEqual(got.Assessments[i], want) ||
+						!slices.Equal(got.SupportEvidenceIDs, remaining) || len(got.ContradictEvidenceIDs) != 0 {
+						t.Fatalf("missing obligation or expired reference mishandled: %+v", got)
+					}
+				})
+				t.Run(row.obligation+"/contradicted", func(t *testing.T) {
+					in := cloneProofInput(base)
+					in.Assessments[i].Status = "contradicted"
+					confidence, reason := "MEDIUM", "significant_contradiction"
+					if i < tc.minimum {
+						confidence, reason = "INCONCLUSIVE", "minimum_proof_obligation_contradicted"
+					}
+					got := check(t, in, confidence, reason)
+					if !reflect.DeepEqual(got.Assessments, in.Assessments) || !slices.Equal(got.SupportEvidenceIDs, remaining) ||
+						!slices.Equal(got.ContradictEvidenceIDs, []string{ids[i]}) {
+						t.Fatalf("incorrect evidence roles: %+v", got)
+					}
+				})
 			}
-			if faultType == ProofFaultMemoryLeak {
-				for i := range input.Assessments {
-					if input.Assessments[i].ObligationID == "growth_isolated_to_one_release_label" {
-						input.Assessments[i].Status = ProofStatusContradicted
-					}
-				}
-				result, err := EvaluateProofs(input)
-				if err != nil || result.Confidence != ConfidenceMedium || !contains(result.Reasons, "significant_contradiction") {
-					t.Fatalf("release counterevidence must cap confidence: %+v, %v", result, err)
-				}
-			}
+			t.Run("partial", func(t *testing.T) {
+				in := cloneProofInput(base)
+				in.Evidence[0].Completeness = "PARTIAL"
+				check(t, in, "LOW", "partial_evidence")
+			})
+			t.Run("time", func(t *testing.T) {
+				in := base
+				in.TemporalAligned = false
+				check(t, in, "MEDIUM", "temporal_alignment_not_proven")
+			})
+			t.Run("scope", func(t *testing.T) {
+				in := base
+				in.ScopeAligned = false
+				check(t, in, "MEDIUM", "scope_alignment_not_proven")
+			})
+			t.Run("competing candidate", func(t *testing.T) {
+				in := base
+				in.ConflictingCandidates = true
+				check(t, in, "INCONCLUSIVE", "conflicting_candidates")
+			})
 		})
 	}
 }

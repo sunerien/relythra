@@ -1,0 +1,58 @@
+v0.50.0 CANDIDATES_FOUND
+gaps [container_memory_metric]
+
+configuration-error-log-signal.v1 SERVICE 22222222-2222-4222-8222-222222222222
+v1.16.0 CONFIGURATION_ERROR_LOG_SIGNAL HIGH
+sources 3 [deployment loki prometheus]
+reasons [configuration_dependency_probes_ready]
+gaps [configuration_error_causality_unproven]
+support [11111111-aaaa-4aaa-8aaa-aaaaaaaaaaaa 88888888-8888-4888-8888-888888888881 88888888-8888-4888-8888-888888888882 aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaab bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbc]
+counter []
+  configuration_error_log satisfied [11111111-aaaa-4aaa-8aaa-aaaaaaaaaaaa]
+  configuration_key_identified satisfied [11111111-aaaa-4aaa-8aaa-aaaaaaaaaaaa]
+  matching_configuration_change satisfied [11111111-aaaa-4aaa-8aaa-aaaaaaaaaaaa aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaab bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbc]
+  dependency_network_alternatives_checked satisfied [11111111-aaaa-4aaa-8aaa-aaaaaaaaaaaa 88888888-8888-4888-8888-888888888881 88888888-8888-4888-8888-888888888882]
+
+container-memory-growth-trend.v1 CONTAINER 0123456789abcdef
+v1.16.0 CONTAINER_MEMORY_GROWTH_SIGNAL LOW
+sources 1 [prometheus]
+reasons [insufficient_independent_evidence oom_window_after_memory_growth]
+gaps [healthy_peer_evidence_unavailable memory_leak_causality_unproven peer_health_not_established]
+support [55555555-5555-4555-8555-555555555555 77777777-7777-4777-8777-777777777777 a0134567-aaaa-4aaa-8aaa-aaaaaaaaaaaa]
+counter []
+  same_container_memory_growth satisfied [55555555-5555-4555-8555-555555555555]
+  growth_started_after_deployment missing []
+  growth_isolated_to_one_release_label missing []
+  oom_or_restart_after_growth satisfied [55555555-5555-4555-8555-555555555555 77777777-7777-4777-8777-777777777777 a0134567-aaaa-4aaa-8aaa-aaaaaaaaaaaa]
+  healthy_peer_or_host_comparison missing []
+  traffic_spike_checked missing []
+
+host-resource-pressure-signal.v1 HOST aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa
+v1.16.0 HOST_RESOURCE_PRESSURE_SIGNAL INCONCLUSIVE
+sources 1 [prometheus]
+reasons [competing_deployed_configuration_change conflicting_candidates host_pressure_followed_by_oom_window host_pressure_sampled_after_deployment]
+gaps [host_pressure_causality_unproven independent_resource_corroboration]
+support [55555555-5555-4555-8555-555555555555 77777777-7777-4777-8777-777777777777 a0134567-aaaa-4aaa-8aaa-aaaaaaaaaaaa aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb cccccccc-cccc-4ccc-8ccc-cccccccccccc]
+counter [bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbc]
+conflict configuration-error-log-signal.v1 22222222-2222-4222-8222-222222222222 0123456789abcdef bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbc b5555555-5555-4555-8555-555555555555
+  host_or_container_resource_pressure satisfied [aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb cccccccc-cccc-4ccc-8ccc-cccccccccccc]
+  matching_runtime_event satisfied [55555555-5555-4555-8555-555555555555 77777777-7777-4777-8777-777777777777 a0134567-aaaa-4aaa-8aaa-aaaaaaaaaaaa aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb cccccccc-cccc-4ccc-8ccc-cccccccccccc]
+  affected_scope_confirmed missing []
+  healthy_peer_comparison missing []
+  clock_skew_checked missing []
+  stronger_code_alternatives_checked contradicted [bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbc]
+
+slow-query-latency-correlation.v1 SERVICE 22222222-2222-4222-8222-222222222222
+v1.16.0 DATABASE_PERFORMANCE MEDIUM
+sources 2 [loki prometheus]
+reasons [concurrent_route_traffic_surge significant_contradiction]
+gaps []
+support [33333333-3333-4333-8333-333333333333 44444444-4444-4444-8444-444444444444 88888888-8888-4888-8888-888888888888]
+counter [99999999-9999-4999-8999-999999999999]
+  service_latency_observed satisfied [33333333-3333-4333-8333-333333333333]
+  slow_query_log_correlated satisfied [44444444-4444-4444-8444-444444444444]
+  database_query_latency_increased satisfied [33333333-3333-4333-8333-333333333333]
+  service_and_query_latency_rise_correlated satisfied [33333333-3333-4333-8333-333333333333 44444444-4444-4444-8444-444444444444 88888888-8888-4888-8888-888888888888]
+  relevant_deployment_change missing []
+  resource_and_traffic_alternatives_checked contradicted [99999999-9999-4999-8999-999999999999]
+  dependency_probes_ready missing []
