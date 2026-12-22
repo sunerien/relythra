@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"math"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -141,7 +142,8 @@ type CollectionFailure struct {
 }
 
 type Result struct {
-	hostScrapesChecked bool
+	hostScrapesChecked      bool
+	containerScrapesChecked bool
 
 	Runtime        datasource.RuntimeType `json:"runtime"`
 	Service        string                 `json:"service"`
@@ -207,6 +209,9 @@ func (collector *Collector) Query(ctx context.Context, target Target, request Re
 
 	metricResults := make(map[string]prometheus.Result, 7)
 	verifiedHostMetrics := 0
+	target.Prometheus.CheckContainerScrapes = slices.ContainsFunc(request.ContainerMappings, func(m datasource.RuntimeContainerMapping) bool {
+		return m.HostID == request.HostID
+	})
 	for _, specification := range runtimeMetricTemplates {
 		if err := ctx.Err(); err != nil {
 			return Result{}, err
@@ -232,13 +237,15 @@ func (collector *Collector) Query(ctx context.Context, target Target, request Re
 			})
 			continue
 		}
-		if strings.HasPrefix(specification.id, "prometheus.runtime.host.") && metricResult.HostScrapesChecked && metricResult.TemplateID == query.TemplateID &&
+		complete := metricResult.TemplateID == query.TemplateID &&
 			metricResult.TemplateVersion == query.Version && metricResult.Service == service && metricResult.Environment == request.Environment &&
 			metricResult.Start.Equal(request.Start) && metricResult.End.Equal(request.End) && metricResult.Step == request.Step &&
-			metricResult.QueryType == datasource.QueryTypeRange && !metricResult.Partial && !metricResult.Empty && !metricResult.Stale && len(metricResult.Warnings) == 0 {
+			metricResult.QueryType == datasource.QueryTypeRange && !metricResult.Partial && !metricResult.Empty && !metricResult.Stale && len(metricResult.Warnings) == 0
+		if complete && service == "host" && metricResult.HostScrapesChecked {
 			verifiedHostMetrics++
 		}
-		metricResult.Series = rejectDuplicateSeries(metricResult.Series, &result)
+		metricResult.ContainerScrapesChecked = complete && metricResult.ContainerScrapesChecked
+		metricResult.Series = rejectDuplicateSeries(metricResult.Series, service == "host", &result)
 		metricResults[specification.id] = metricResult
 		if metricResult.Partial || metricResult.Stale || metricResult.Empty {
 			result.Partial = true
@@ -252,6 +259,9 @@ func (collector *Collector) Query(ctx context.Context, target Target, request Re
 		return Result{}, err
 	}
 	result.hostScrapesChecked = verifiedHostMetrics == 3
+	if target.Prometheus.CheckContainerScrapes {
+		result.checkContainerExporter(metricResults)
+	}
 	result.Hosts = collectHosts(request, metricResults, &result)
 	result.Containers = collectContainers(request, metricResults, &result)
 	if len(result.Containers) > request.MaxSeries {
@@ -822,10 +832,16 @@ func compactGaps(gaps []string) []string {
 
 // Duplicate label sets cannot be resolved by response order. Preserve identity,
 // discard conflicting samples, and report the missing evidence.
-func rejectDuplicateSeries(series []prometheus.Series, result *Result) []prometheus.Series {
+func rejectDuplicateSeries(series []prometheus.Series, host bool, result *Result) []prometheus.Series {
 	counts := make(map[string]int)
 	keyOf := func(s prometheus.Series) string {
-		return s.Labels["host_id"] + "\x00" + s.Labels["id"] + "\x00" + s.Labels["instance"]
+		// Container measurements are joined by host and cgroup only. Two
+		// exporters reporting the same cgroup must not overwrite one another.
+		key := s.Labels["host_id"] + "\x00" + s.Labels["id"]
+		if host {
+			key += "\x00" + s.Labels["instance"]
+		}
+		return key
 	}
 	for _, item := range series {
 		counts[keyOf(item)]++

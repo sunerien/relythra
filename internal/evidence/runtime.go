@@ -24,7 +24,8 @@ type RuntimeEvidenceContext struct {
 }
 
 type runtimeQueryParameters struct {
-	HostScrapeMaxAgeSeconds int `json:"host_scrape_max_age_seconds,omitempty"`
+	ContainerScrapeMaxAgeSeconds int `json:"container_scrape_max_age_seconds,omitempty"`
+	HostScrapeMaxAgeSeconds      int `json:"host_scrape_max_age_seconds,omitempty"`
 
 	Runtime          datasource.RuntimeType `json:"runtime"`
 	Service          string                 `json:"service"`
@@ -225,7 +226,11 @@ func FromRuntimeResult(ctx context.Context, result runtimeconnector.Result, meta
 	if err := sortRuntimeObservations(oomWindows); err != nil {
 		return nil, err
 	}
-	completeHost := result.CompleteHostGrid(metadata.CollectedAt) && hostSummariesFit(buckets[:3])
+	memoryIndex := templateIndexes["prometheus.runtime.container.memory.v1"]
+	oomIndex := templateIndexes["prometheus.runtime.container.oom_events.v1"]
+	startIndex := templateIndexes["prometheus.runtime.container.start_time.v1"]
+	completeHost := result.CompleteHostGrid(metadata.CollectedAt) && runtimeSummariesFit(buckets[:3], nil)
+	completeContainer := result.CompleteContainerGrid(metadata.CollectedAt) && runtimeSummariesFit(buckets[memoryIndex:startIndex+1], oomWindows)
 	gaps := append([]string{}, result.Gaps...)
 	sort.Strings(gaps)
 	records := make([]Record, 0, len(templates))
@@ -248,11 +253,12 @@ func FromRuntimeResult(ctx context.Context, result runtimeconnector.Result, meta
 			continue
 		}
 		summary := runtimeValueSummary{Measurements: buckets[i], Events: []runtimeconnector.Event{}, Gaps: append([]string{}, gaps...), Partial: result.Partial}
-		if template == "prometheus.runtime.container.oom_events.v1" {
+		if i == oomIndex {
 			summary.OOMWindowObservations = oomWindows
 		}
 		verifiedHost := completeHost && strings.HasPrefix(template, "prometheus.runtime.host.")
-		if verifiedHost {
+		verifiedContainer := completeContainer && i >= memoryIndex && i <= startIndex
+		if verifiedHost || verifiedContainer {
 			summary.Partial = false
 			summary.Gaps = []string{}
 		}
@@ -322,6 +328,9 @@ func FromRuntimeResult(ctx context.Context, result runtimeconnector.Result, meta
 		if verifiedHost && completeness == CompletenessComplete {
 			query.HostScrapeMaxAgeSeconds = prometheus.HostScrapeMaxAgeSeconds
 		}
+		if verifiedContainer && completeness == CompletenessComplete {
+			query.ContainerScrapeMaxAgeSeconds = prometheus.ContainerScrapeMaxAgeSeconds
+		}
 		if origin == SourcePrometheus && result.Step != 0 {
 			query.Step = result.Step.String()
 		}
@@ -350,13 +359,18 @@ func FromRuntimeResult(ctx context.Context, result runtimeconnector.Result, meta
 	return records, nil
 }
 
-// Preflight the three host records together. A later payload reduction
+// Preflight each verified trio together. A later payload reduction
 // in just one template must withhold verification from the whole set.
-func hostSummariesFit(hosts [][]runtimeMeasurementObservation) bool {
-	for _, observations := range hosts {
-		encoded, err := json.Marshal(runtimeValueSummary{
+func runtimeSummariesFit(buckets [][]runtimeMeasurementObservation, windows []runtimeconnector.OOMWindowObservation) bool {
+	for i, observations := range buckets {
+		summary := runtimeValueSummary{
 			Measurements: observations, Events: []runtimeconnector.Event{}, Gaps: []string{}, SourceReferenceAvailable: true,
-		})
+		}
+		// The OOM record is the second container template in this trio.
+		if i == 1 {
+			summary.OOMWindowObservations = windows
+		}
+		encoded, err := json.Marshal(summary)
 		if err != nil || len(encoded) > maxJSONBytes {
 			return false
 		}
