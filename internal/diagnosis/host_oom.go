@@ -23,6 +23,7 @@ type hostRuntimeProof struct {
 	heap            *HostHeapGrowth
 	requestFailure  *HostRequestFailure
 	codeConflict    *HostCodeConflict
+	redeployment    *HostRedeployment
 	clockConflictID string
 	serviceClock    *HostClockConflict
 	alignment       *HostClockAlignment
@@ -130,6 +131,9 @@ func hostRuntimeEvidence(candidate Candidate, items map[string]Evidence, metrics
 		result.peerControl = false
 	} else if result.comparison.ScrapeMaxAgeSeconds > 0 {
 		result.alignment = bounds
+		if result.peerControl && bounds != nil && result.heap != nil && result.requestFailure != nil && !alternatives.serviceSignal {
+			result.redeployment = matchHostRedeployment(deployments, items, scope.ServiceID, growing, starts)
+		}
 	}
 	return result
 }
