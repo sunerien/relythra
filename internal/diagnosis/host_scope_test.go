@@ -63,6 +63,37 @@ func hostScopeFixture(t *testing.T) AnalysisInput {
 	return input
 }
 
+func setHostScrapeAge(t *testing.T, item *Evidence, key string, age int) {
+	t.Helper()
+	var q map[string]any
+	if err := json.Unmarshal(item.QueryParameters, &q); err != nil {
+		t.Fatal(err)
+	}
+	if age == 0 {
+		delete(q, key)
+	} else {
+		q[key] = age
+	}
+	item.QueryParameters = marshalMemoryRestart(t, q)
+}
+
+// Match the metadata written when Runtime can verify all three curves.
+func verifiedHostScopeFixture(t *testing.T) AnalysisInput {
+	t.Helper()
+	input := hostScopeFixture(t)
+	for i := range 3 {
+		setHostScrapeAge(t, &input.Evidence[i], "container_scrape_max_age_seconds", 15)
+	}
+	setHostScrapeAge(t, &input.Evidence[6], "readiness_scrape_max_age_seconds", 15)
+	editMemoryRestartSummary(t, &input.Evidence[1], func(s *runtimeSummary) {
+		for i := range s.Measurements {
+			started := input.Evidence[1].ObservedStart.Add(-time.Hour)
+			s.Measurements[i].StartTime = &started
+		}
+	})
+	return input
+}
+
 func TestHostPressurePartialGroupFailure(t *testing.T) {
 	input := hostScopeFixture(t)
 	item := input.Evidence[6]
@@ -104,9 +135,14 @@ func TestHostPressureReadinessScope(t *testing.T) {
 		name, status string
 		control      bool
 	}{
-		{"verified scrapes", ProofStatusSatisfied, true}, {"other bound", ProofStatusSatisfied, true},
+		{"verified scrapes", ProofStatusSatisfied, true}, {"other bound", ProofStatusSatisfied, false},
+		{"legacy probe", ProofStatusSatisfied, false}, {"legacy memory", ProofStatusSatisfied, false},
+		{"legacy start", ProofStatusSatisfied, false}, {"legacy estimate", ProofStatusSatisfied, false},
+		{"wrong container bound", ProofStatusSatisfied, false}, {"partial with markers", ProofStatusSatisfied, false},
+		{"different bound release", ProofStatusSatisfied, false}, {"peer started too late", ProofStatusSatisfied, false},
+		{"peer at window start", ProofStatusSatisfied, true}, {"missing start metadata", ProofStatusSatisfied, false}, {"start metadata conflict", ProofStatusSatisfied, false},
 		{"verified uniform", ProofStatusContradicted, false},
-		{"isolated", ProofStatusSatisfied, true}, {"first interior point", ProofStatusSatisfied, true},
+		{"isolated", ProofStatusSatisfied, false}, {"first interior point", ProofStatusSatisfied, true},
 		{"isolated across hosts", ProofStatusSatisfied, true}, {"uniform across hosts", ProofStatusContradicted, false},
 		{"sparse remote grid", ProofStatusSatisfied, true}, {"duplicate remote probe", ProofStatusSatisfied, true},
 		{"peer on wrong host", ProofStatusMissing, false}, {"extra local probe", ProofStatusMissing, false},
@@ -124,7 +160,7 @@ func TestHostPressureReadinessScope(t *testing.T) {
 		{"missing probe", ProofStatusMissing, false}, {"multiple OOM targets", ProofStatusMissing, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			input := hostScopeFixture(t)
+			input := verifiedHostScopeFixture(t)
 			item := &input.Evidence[6]
 			var probes prometheusSummary
 			if err := json.Unmarshal(item.ValueSummary, &probes); err != nil {
@@ -134,20 +170,64 @@ func TestHostPressureReadinessScope(t *testing.T) {
 			edit := func(index int, fn func(*runtimeMeasurementObservation)) {
 				editMemoryRestartSummary(t, &input.Evidence[index], func(s *runtimeSummary) { fn(&s.Measurements[1]) })
 			}
+			verifiedProbe, verifiedContainers := true, true
 			switch tc.name {
-			case "verified scrapes", "verified uniform", "other bound":
-				var q map[string]any
-				if err := json.Unmarshal(item.QueryParameters, &q); err != nil {
-					t.Fatal(err)
+			case "isolated", "uniform":
+				// Historical records can still describe impact without certifying a control.
+				verifiedProbe, verifiedContainers = false, false
+				for i := range 3 {
+					setHostScrapeAge(t, &input.Evidence[i], "container_scrape_max_age_seconds", 0)
 				}
-				q["readiness_scrape_max_age_seconds"] = 15
-				if tc.name == "other bound" {
-					q["readiness_scrape_max_age_seconds"] = 30
-				}
-				if tc.name == "verified uniform" {
+				setHostScrapeAge(t, item, "readiness_scrape_max_age_seconds", 0)
+				if tc.name == "uniform" {
 					peer[7].Value = 0
 				}
-				item.QueryParameters = marshalMemoryRestart(t, q)
+			case "legacy probe":
+				verifiedProbe = false
+				setHostScrapeAge(t, item, "readiness_scrape_max_age_seconds", 0)
+			case "other bound":
+				verifiedProbe = false
+				setHostScrapeAge(t, item, "readiness_scrape_max_age_seconds", 30)
+			case "legacy memory", "legacy start", "legacy estimate":
+				verifiedContainers = false
+				idx := map[string]int{"legacy memory": 0, "legacy start": 1, "legacy estimate": 2}[tc.name]
+				setHostScrapeAge(t, &input.Evidence[idx], "container_scrape_max_age_seconds", 0)
+			case "wrong container bound":
+				verifiedContainers = false
+				setHostScrapeAge(t, &input.Evidence[2], "container_scrape_max_age_seconds", 30)
+			case "partial with markers":
+				verifiedContainers = false
+				for i := range 3 {
+					input.Evidence[i].Completeness = "PARTIAL"
+					editMemoryRestartSummary(t, &input.Evidence[i], func(s *runtimeSummary) {
+						s.Partial = true
+						s.Gaps = []string{"exporter_scrape_freshness_unavailable"}
+					})
+				}
+			case "different bound release":
+				probes.Series[1].Labels["release"] = "private-other"
+				edit(0, func(o *runtimeMeasurementObservation) {
+					o.ReadinessBinding = marshalMemoryRestart(t, datasource.ReadinessBinding{Container: "private-peer", Release: "private-other"})
+				})
+			case "missing start metadata":
+				verifiedContainers = false
+				edit(1, func(o *runtimeMeasurementObservation) { o.StartTime = nil })
+			case "peer started too late", "peer at window start", "start metadata conflict":
+				verifiedContainers = tc.name == "peer at window start"
+				edit(1, func(o *runtimeMeasurementObservation) {
+					start := item.ObservedStart.Add(-5 * time.Minute)
+					if tc.name == "peer started too late" {
+						start = start.Add(time.Second)
+					}
+					o.StartTime = &start
+					if tc.name != "start metadata conflict" {
+						for i := range o.Measurement.Samples {
+							o.Measurement.Samples[i].Value = float64(start.Unix())
+						}
+					}
+				})
+			case "verified uniform":
+				peer[7].Value = 0
 			case "isolated across hosts", "uniform across hosts", "extra local probe", "sparse remote grid", "duplicate remote probe":
 				// Container names may repeat on different hosts.
 				extra := probes.Series[1]
@@ -172,8 +252,6 @@ func TestHostPressureReadinessScope(t *testing.T) {
 				probes.Series[1].Labels["host_id"] = "other-host"
 			case "first interior point":
 				target[3].Value = 0
-			case "uniform":
-				peer[7].Value = 0
 			case "later uniform":
 				target[3].Value = 0
 				peer[7].Value = 0
@@ -282,13 +360,21 @@ func TestHostPressureReadinessScope(t *testing.T) {
 					want.ReadyContainerIDs = []string{}
 					reason = "all_mapped_probes_failed"
 				}
-				verified := tc.name == "verified scrapes" || tc.name == "verified uniform"
-				if verified {
+				if verifiedProbe {
 					want.ScrapeMaxAgeSeconds = 15
 				}
-				if slices.Contains(c.Proof.Reasons, "readiness_scrape_timing_checked") != verified ||
+				if slices.Contains(c.Proof.Reasons, "readiness_scrape_timing_checked") != verifiedProbe ||
 					memoryRestartAssessment(t, c, "clock_skew_checked").Status != ProofStatusMissing {
 					t.Fatalf("wrong timing assessment: %+v", c.Proof)
+				}
+				want.SameReleaseLabel = tc.name != "different bound release"
+				if verifiedContainers {
+					want.ContainerScrapeMaxAgeSeconds = 15
+				}
+				if slices.Contains(c.Proof.Reasons, "host_peer_scrape_timing_unverified") != (tc.status == ProofStatusSatisfied && (!verifiedProbe || !verifiedContainers)) ||
+					slices.Contains(c.Proof.Reasons, "container_scrape_timing_checked") != verifiedContainers ||
+					slices.Contains(c.Proof.Reasons, "host_peer_release_mismatch") != (tc.name == "different bound release") {
+					t.Fatalf("wrong control reasons %v", c.Proof.Reasons)
 				}
 				if !reflect.DeepEqual(c.HostReadinessComparison, want) || !slices.Contains(c.Proof.Reasons, reason) {
 					t.Fatalf("comparison %+v, want %+v and reason %s", c.HostReadinessComparison, want, reason)

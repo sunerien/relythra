@@ -37,7 +37,11 @@ func TestDiagnosisPersistedHostOOM(t *testing.T) {
 		clockConflict   bool
 		aligned         bool
 		heap            bool
+		freshContainers bool
 	}{
+		{name: "verified group", freshContainers: true, positive: 5, matched: true, scopeStatus: diagnosis.ProofStatusSatisfied, heap: true, clockDelta: -0.25, aligned: true},
+		{name: "verified group single source", freshContainers: true, positive: 5, matched: true, scopeStatus: diagnosis.ProofStatusSatisfied},
+		{name: "verified peer HTTP conflict", freshContainers: true, positive: 5, matched: true, scopeStatus: diagnosis.ProofStatusSatisfied, failedContainer: "private-peer"},
 		{name: "aligned clocks", positive: 5, matched: true, scopeStatus: diagnosis.ProofStatusSatisfied, heap: true, clockDelta: -0.25, aligned: true},
 		{name: "aligned HTTP witness", positive: 5, matched: true, scopeStatus: diagnosis.ProofStatusSatisfied, heap: true, clockDelta: -1, aligned: true, failedContainer: "private-target"},
 		{name: "HTTP can shift past OOM", positive: 5, matched: true, scopeStatus: diagnosis.ProofStatusSatisfied, heap: true, clockDelta: -1.001, failedContainer: "private-target"},
@@ -142,7 +146,13 @@ func TestDiagnosisPersistedHostOOM(t *testing.T) {
 					}
 					series = append(series, prometheus.Series{Labels: map[string]string{"host_id": host, "id": peerRaw}, Samples: peer})
 				}
-				return prometheus.Result{TemplateID: q.TemplateID, TemplateVersion: q.Version, Service: q.Service, Environment: q.Environment,
+				checked := tc.freshContainers && q.Service == "runtime" && q.TemplateID != "prometheus.runtime.container.cpu.v1"
+				if checked {
+					for _, s := range series {
+						s.Labels["instance"] = "private-cadvisor:8080"
+					}
+				}
+				return prometheus.Result{ContainerScrapesChecked: checked, TemplateID: q.TemplateID, TemplateVersion: q.Version, Service: q.Service, Environment: q.Environment,
 					QueryType: datasource.QueryTypeRange, Start: q.Start, End: q.End, Step: q.Step, HostScrapesChecked: q.Service == "host",
 					SourceReference: "https://metrics.example.test/private-query", Series: series}
 			}), diagnosisRuntimeLogClient{result: logs})
@@ -154,7 +164,7 @@ func TestDiagnosisPersistedHostOOM(t *testing.T) {
 				Start: start, End: end, Step: 2 * time.Minute, MappingVersion: 3,
 				ContainerMappings: mappings,
 			})
-			if err != nil || !batch.Partial || !batch.CompleteHostGrid(end) || len(batch.Containers) != len(mappings) {
+			if err != nil || !batch.Partial || !batch.CompleteHostGrid(end) || batch.CompleteContainerGrid(end) != tc.freshContainers || len(batch.Containers) != len(mappings) {
 				t.Fatalf("runtime gaps %v: %v", batch.Gaps, err)
 			}
 			if tc.logHost != "" && (len(batch.Events) != 1 || batch.Events[0].ContainerID == "" || !batch.Events[0].OutsideTimeWindow ||
@@ -261,7 +271,11 @@ func TestDiagnosisPersistedHostOOM(t *testing.T) {
 				if c.RuleID != diagnosis.RuleHostResourcePressure {
 					continue
 				}
-				if c.Proof == nil || c.Confidence != diagnosis.ConfidenceLow || c.Proof.IndependentSourceGroupCount != groups ||
+				confidence := diagnosis.ConfidenceLow
+				if tc.freshContainers && groups == 2 {
+					confidence = diagnosis.ConfidenceMedium
+				}
+				if c.Proof == nil || c.Confidence != confidence || c.Proof.Confidence != confidence || c.Proof.IndependentSourceGroupCount != groups ||
 					!slices.Equal(c.SupportEvidenceIDs, want) || !slices.Equal(c.Proof.SupportEvidenceIDs, want) ||
 					slices.Contains(c.Proof.Reasons, "host_pressure_followed_by_oom_window") != tc.matched {
 					t.Fatalf("unexpected host proof %+v, want %v", c.Proof, want)
@@ -360,10 +374,42 @@ func TestDiagnosisPersistedHostOOM(t *testing.T) {
 					if tc.scopeStatus == diagnosis.ProofStatusContradicted {
 						failed = 2
 					}
-					if comparison == nil || comparison.ScrapeMaxAgeSeconds != 15 || !comparison.SampledAt.Equal(end) ||
+					wantAge := 0
+					if tc.freshContainers {
+						wantAge = 15
+					}
+					if comparison == nil || !comparison.SameReleaseLabel || comparison.ContainerScrapeMaxAgeSeconds != wantAge ||
+						comparison.ScrapeMaxAgeSeconds != 15 || !comparison.SampledAt.Equal(end) ||
 						comparison.ReadinessEvidenceID != readinessID || len(comparison.NotReadyContainerIDs) != failed ||
 						len(comparison.ReadyContainerIDs) != 2-failed {
 						t.Fatalf("unexpected persisted comparison: %+v, counter %v", comparison, c.ContradictEvidenceIDs)
+					}
+					peerStatus := diagnosis.ProofStatusMissing
+					switch {
+					case tc.failedContainer == "private-peer":
+						peerStatus = diagnosis.ProofStatusContradicted
+					case tc.freshContainers:
+						peerStatus = diagnosis.ProofStatusSatisfied
+					}
+					peer := slices.IndexFunc(c.Proof.Assessments, func(a diagnosis.ProofAssessment) bool { return a.ObligationID == "healthy_peer_comparison" })
+					if peer < 0 || c.Proof.Assessments[peer].Status != peerStatus ||
+						slices.Contains(c.Proof.Reasons, "sampled_host_peer_control") != (peerStatus == diagnosis.ProofStatusSatisfied) ||
+						slices.Contains(c.Proof.Reasons, "container_scrape_timing_checked") != tc.freshContainers {
+						t.Fatalf("wrong peer assessment: %+v", c.Proof)
+					}
+					if tc.freshContainers && tc.aligned {
+						if len(c.Proof.Assessments) != 6 || !slices.Contains(c.Proof.Reasons, "high_confidence_obligations_missing") {
+							t.Fatalf("unexpected proof: %+v", c.Proof)
+						}
+						for _, a := range c.Proof.Assessments {
+							expected := diagnosis.ProofStatusSatisfied
+							if a.ObligationID == "stronger_code_alternatives_checked" {
+								expected = diagnosis.ProofStatusMissing
+							}
+							if a.Status != expected {
+								t.Fatalf("unexpected persisted assessment: %+v", a)
+							}
+						}
 					}
 					var status string
 					for _, a := range c.Proof.Assessments {

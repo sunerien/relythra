@@ -12,11 +12,13 @@ import (
 // HostReadinessComparison describes sampled dependency probes, not actual
 // request failures. Only opaque Runtime container IDs leave the rule.
 type HostReadinessComparison struct {
-	SampledAt            time.Time `json:"sampled_at"`
-	NotReadyContainerIDs []string  `json:"not_ready_container_ids"`
-	ReadyContainerIDs    []string  `json:"ready_container_ids"`
-	ReadinessEvidenceID  string    `json:"readiness_evidence_id"`
-	ScrapeMaxAgeSeconds  int       `json:"scrape_max_age_seconds,omitempty"`
+	SampledAt                    time.Time `json:"sampled_at"`
+	NotReadyContainerIDs         []string  `json:"not_ready_container_ids"`
+	ReadyContainerIDs            []string  `json:"ready_container_ids"`
+	ReadinessEvidenceID          string    `json:"readiness_evidence_id"`
+	ScrapeMaxAgeSeconds          int       `json:"scrape_max_age_seconds,omitempty"`
+	ContainerScrapeMaxAgeSeconds int       `json:"container_scrape_max_age_seconds,omitempty"`
+	SameReleaseLabel             bool      `json:"same_release_label"`
 }
 
 func (h hostRuntimeProof) peerRequestFailed() bool {
@@ -69,6 +71,10 @@ func (h hostRuntimeProof) explain(proof *ProofEvaluation) {
 		proof.Reasons = append(proof.Reasons, "readiness_scrape_timing_checked")
 		proof.Explanation += " Readiness, probe time and instance identity shared a fresh scrape at every evaluation. This does not establish clock synchronization."
 	}
+	if h.comparison.ContainerScrapeMaxAgeSeconds > 0 {
+		proof.Reasons = append(proof.Reasons, "container_scrape_timing_checked")
+		proof.Explanation += " Memory, start time and OOM estimates had verified scrape timing for every mapped container."
+	}
 	if len(h.comparison.ReadyContainerIDs) == 0 {
 		proof.Reasons = append(proof.Reasons, "all_mapped_probes_failed")
 		proof.Explanation += " All mapped instances failed their dependency probes at the same sample inside the OOM estimate window. This weighs against an isolated impact."
@@ -86,9 +92,17 @@ func (h hostRuntimeProof) explain(proof *ProofEvaluation) {
 	default:
 		proof.Explanation += " This does not establish request failures or their cause."
 	}
+	if !h.comparison.SameReleaseLabel {
+		proof.Reasons = append(proof.Reasons, "host_peer_release_mismatch")
+		proof.Explanation += " Mapped instances carried different release labels, so the ready peers cannot serve as same-release controls."
+	}
+	if h.comparison.ScrapeMaxAgeSeconds == 0 || h.comparison.ContainerScrapeMaxAgeSeconds == 0 {
+		proof.Reasons = append(proof.Reasons, "host_peer_scrape_timing_unverified")
+		proof.Explanation += " The probe or container evidence lacks verified timing across the full comparison group."
+	}
 	if h.peerControl {
 		proof.Reasons = append(proof.Reasons, "sampled_host_peer_control")
-		proof.Explanation += " All mapped peers stayed ready with non-increasing memory, stable start times and no positive OOM estimates. This does not establish continuous health."
+		proof.Explanation += " All mapped peers shared the target release label and stayed ready with non-increasing memory, stable start times and no positive OOM estimates. This does not establish identical images or continuous health."
 	}
 }
 
@@ -111,11 +125,14 @@ func compareHostReadiness(windows []HostOOMWindow, memory, starts, estimates *ho
 		return nil, false
 	}
 	byID := make(map[string]instanceSeries, len(series))
+	release := bindings[windows[0].ContainerID].Release
+	sameRelease := true
 	for id, binding := range bindings {
 		s, ok := series[instanceKey{q.HostID, binding.Container}]
 		if !ok || s.Labels["release"] != binding.Release {
 			return nil, false
 		}
+		sameRelease = sameRelease && binding.Release == release
 		byID[id] = s
 	}
 	comparison := compareProbeFailures(windows, byID, probe.ID)
@@ -130,7 +147,14 @@ func compareHostReadiness(windows []HostOOMWindow, memory, starts, estimates *ho
 	if json.Unmarshal(probe.QueryParameters, &params) == nil && params.MaxAge == prometheus.ReadinessScrapeMaxAgeSeconds {
 		comparison.ScrapeMaxAgeSeconds = params.MaxAge
 	}
-	if len(comparison.ReadyContainerIDs) == 0 {
+	if verifiedContainerScrapes(memory, starts, estimates) {
+		comparison.ContainerScrapeMaxAgeSeconds = prometheus.ContainerScrapeMaxAgeSeconds
+	}
+	comparison.SameReleaseLabel = sameRelease
+	// Keep the sampled impact and HTTP counterevidence even when release
+	// differences or unverified timing prevent a positive control.
+	if len(comparison.ReadyContainerIDs) == 0 || !comparison.SameReleaseLabel ||
+		comparison.ScrapeMaxAgeSeconds == 0 || comparison.ContainerScrapeMaxAgeSeconds == 0 {
 		return comparison, false
 	}
 	for _, id := range comparison.ReadyContainerIDs {
@@ -142,6 +166,29 @@ func compareHostReadiness(windows []HostOOMWindow, memory, starts, estimates *ho
 		}
 	}
 	return comparison, true
+}
+
+// completeHostPeers has already checked group membership, grid coverage
+// and stable start samples. The first OOM estimate looks back beyond that
+// grid, so even a stable peer may be too young to cover the full comparison.
+func verifiedContainerScrapes(memory, starts, estimates *hostContainerSnapshot) bool {
+	for _, snapshot := range []*hostContainerSnapshot{memory, starts, estimates} {
+		var params struct {
+			MaxAge int `json:"container_scrape_max_age_seconds"`
+		}
+		if snapshot.item.Completeness != "COMPLETE" || json.Unmarshal(snapshot.item.QueryParameters, &params) != nil ||
+			params.MaxAge != prometheus.ContainerScrapeMaxAgeSeconds {
+			return false
+		}
+	}
+	earliest := estimates.item.ObservedStart.Add(-oomEstimateWindow)
+	for _, obs := range starts.observations {
+		if obs.StartTime == nil || obs.StartTime.After(earliest) ||
+			!obs.StartTime.Equal(time.Unix(0, int64(obs.Measurement.Samples[0].Value*float64(time.Second)))) {
+			return false
+		}
+	}
+	return true
 }
 
 // Never let a missing, filtered or replaced peer shrink the comparison group.
