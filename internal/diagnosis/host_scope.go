@@ -170,16 +170,20 @@ func compareHostReadiness(windows []HostOOMWindow, memory, starts, estimates *ho
 	return comparison, true
 }
 
+func verifiedContainerMetric(item Evidence) bool {
+	var params struct {
+		MaxAge int `json:"container_scrape_max_age_seconds"`
+	}
+	return item.Completeness == "COMPLETE" && json.Unmarshal(item.QueryParameters, &params) == nil &&
+		params.MaxAge == prometheus.ContainerScrapeMaxAgeSeconds
+}
+
 // completeHostPeers has already checked group membership, grid coverage
 // and stable start samples. The first OOM estimate looks back beyond that
 // grid, so even a stable peer may be too young to cover the full comparison.
 func verifiedContainerScrapes(memory, starts, estimates *hostContainerSnapshot) bool {
 	for _, snapshot := range []*hostContainerSnapshot{memory, starts, estimates} {
-		var params struct {
-			MaxAge int `json:"container_scrape_max_age_seconds"`
-		}
-		if snapshot.item.Completeness != "COMPLETE" || json.Unmarshal(snapshot.item.QueryParameters, &params) != nil ||
-			params.MaxAge != prometheus.ContainerScrapeMaxAgeSeconds {
+		if !verifiedContainerMetric(snapshot.item) {
 			return false
 		}
 	}

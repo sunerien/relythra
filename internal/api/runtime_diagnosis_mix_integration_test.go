@@ -40,6 +40,11 @@ func TestDiagnosisFromPersistedHostControl(t *testing.T) {
 	runMixedRuntimeDiagnosis(t, controlledRelease)
 }
 
+func TestDiagnosisFromPersistedMemoryControl(t *testing.T) {
+	t.Run("verified", func(t *testing.T) { runMixedRuntimeDiagnosis(t, verifiedRelease) })
+	t.Run("legacy readiness", func(t *testing.T) { runMixedRuntimeDiagnosis(t, legacyReadiness) })
+}
+
 type runtimeScenario int
 
 const (
@@ -48,6 +53,8 @@ const (
 	isolatedGrowth
 	timedRelease
 	controlledRelease
+	verifiedRelease
+	legacyReadiness
 )
 
 func runMixedRuntimeDiagnosis(t *testing.T, scenario runtimeScenario) {
@@ -60,12 +67,17 @@ func runMixedRuntimeDiagnosis(t *testing.T, scenario runtimeScenario) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	timed := scenario == timedRelease || scenario == controlledRelease
+	completeRuntime := scenario == verifiedRelease || scenario == legacyReadiness
+	controlled := scenario == controlledRelease || completeRuntime
+	timed := scenario == timedRelease || controlled
 	start := time.Date(2026, 11, 24, 5, 0, 0, 0, time.UTC)
 	if timed {
 		start = start.Add(500 * time.Millisecond)
 	}
 	end := start.Add(5 * time.Minute)
+	if completeRuntime {
+		end = start.Add(10 * time.Minute)
+	}
 	restartAt := start.Add(2*time.Minute + 30*time.Second)
 	oldStart, newStart := start.Add(-time.Hour), start.Add(2*time.Minute)
 	peerStart := float64(start.Add(-30 * time.Minute).Unix())
@@ -86,6 +98,10 @@ func runMixedRuntimeDiagnosis(t *testing.T, scenario runtimeScenario) {
 		return samples
 	}
 	fullSamples := func(values []float64) []prometheus.Sample {
+		// Extend steady controls to cover the full OOM lookback after growth.
+		for len(values) < int(end.Sub(start)/time.Minute) {
+			values = append(values, values[len(values)-1])
+		}
 		points := makeSamples(values)
 		return append([]prometheus.Sample{{Timestamp: start, Value: values[0]}}, points...)
 	}
@@ -108,6 +124,10 @@ func runMixedRuntimeDiagnosis(t *testing.T, scenario runtimeScenario) {
 			// Startup, rollout completion and the first sample share a second.
 			first = float64(start.Add(-250*time.Millisecond).UnixMilli()) / 1000
 		}
+		if completeRuntime {
+			first = float64(start.Add(-6 * time.Minute).Unix())
+			targetMemory = []float64{100, 100, 110, 120, 130, 140, 150, 160, 170, 180}
+		}
 		targetStarts = fullSamples([]float64{first, first, first, first, first})
 		if scenario == concurrentGrowth {
 			peerMemory = []float64{200, 220, 240, 240, 240}
@@ -119,10 +139,32 @@ func runMixedRuntimeDiagnosis(t *testing.T, scenario runtimeScenario) {
 	cpu := makeSamples([]float64{0.4, 0.7, 0.95})
 	available := fullSamples([]float64{1024, 900, 700, 700, 700})
 	load := makeSamples([]float64{1, 2, 4})
-	if scenario == controlledRelease {
+	if controlled {
 		cpu = fullSamples([]float64{0.4, 0.4, 0.3, 0.3, 0.2})
 		available = fullSamples([]float64{1024, 1024, 1050, 1050, 1100})
 		load = fullSamples([]float64{0.5, 0.5, 0.5, 0.5, 0.5})
+	}
+	targetCPU := makeSamples([]float64{0.2, 0.3, 0.4})
+	peerCPU := makeSamples([]float64{0.1, 0.1, 0.1})
+	targetOOM := makeSamples([]float64{0, 0, 0})
+	if completeRuntime {
+		targetCPU = fullSamples([]float64{0.2})
+		peerCPU = fullSamples([]float64{0.1})
+		targetOOM = fullSamples([]float64{0, 0, 0, 0, 0, 0, 0, 0, 0, 1})
+	}
+	logs := loki.Result{
+		SourceReference: lokiReference,
+		Entries: []loki.Entry{{
+			Timestamp: restartAt,
+			Labels: map[string]string{
+				"cgroup_id": targetCgroup, "host_id": hostID, "service": "checkout-api", "env": "prod",
+			},
+			Line: redact.UntrustedData{Trust: "untrusted_data", Source: "loki", Content: "container restarted", OriginalBytes: len("container restarted")},
+		}},
+	}
+	if completeRuntime {
+		logs.Entries = nil
+		logs.Empty = true
 	}
 	collector, err := runtimeconnector.NewCollector(
 		diagnosisRuntimeMetrics(func(query datasource.NormalizedQuery) prometheus.Result {
@@ -140,8 +182,8 @@ func runMixedRuntimeDiagnosis(t *testing.T, scenario runtimeScenario) {
 			case "prometheus.runtime.container.cpu.v1":
 				result.Empty = false
 				result.Series = []prometheus.Series{
-					{Labels: map[string]string{"id": targetCgroup, "host_id": hostID}, Samples: makeSamples([]float64{0.2, 0.3, 0.4})},
-					{Labels: map[string]string{"id": peerCgroup, "host_id": hostID}, Samples: makeSamples([]float64{0.1, 0.1, 0.1})},
+					{Labels: map[string]string{"id": targetCgroup, "host_id": hostID}, Samples: targetCPU},
+					{Labels: map[string]string{"id": peerCgroup, "host_id": hostID}, Samples: peerCPU},
 				}
 			case "prometheus.runtime.container.memory.v1":
 				result.Empty = false
@@ -152,7 +194,7 @@ func runMixedRuntimeDiagnosis(t *testing.T, scenario runtimeScenario) {
 			case "prometheus.runtime.container.oom_events.v1":
 				result.Empty = false
 				result.Series = []prometheus.Series{
-					{Labels: map[string]string{"id": targetCgroup, "host_id": hostID}, Samples: makeSamples([]float64{0, 0, 0})},
+					{Labels: map[string]string{"id": targetCgroup, "host_id": hostID}, Samples: targetOOM},
 					{Labels: map[string]string{"id": peerCgroup, "host_id": hostID}, Samples: fullSamples(peerOOM)},
 				}
 			case "prometheus.runtime.container.start_time.v1":
@@ -162,17 +204,20 @@ func runMixedRuntimeDiagnosis(t *testing.T, scenario runtimeScenario) {
 					{Labels: map[string]string{"id": peerCgroup, "host_id": hostID}, Samples: fullSamples([]float64{peerStart, peerStart, peerStart, peerStart, peerStart})},
 				}
 			}
+			if completeRuntime {
+				result.TemplateID, result.TemplateVersion = query.TemplateID, query.Version
+				result.Start, result.End, result.Step = query.Start, query.End, query.Step
+				result.Service, result.Environment, result.QueryType = query.Service, query.Environment, datasource.QueryTypeRange
+				result.HostScrapesChecked = query.Service == "host"
+				result.ContainerScrapesChecked = query.Service == "runtime" && query.TemplateID != "prometheus.runtime.container.cpu.v1"
+				if result.ContainerScrapesChecked {
+					for _, series := range result.Series {
+						series.Labels["instance"] = "private-cadvisor:8080"
+					}
+				}
+			}
 			return result
-		}), diagnosisRuntimeLogClient{result: loki.Result{
-			SourceReference: lokiReference,
-			Entries: []loki.Entry{{
-				Timestamp: restartAt,
-				Labels: map[string]string{
-					"cgroup_id": targetCgroup, "host_id": hostID, "service": "checkout-api", "env": "prod",
-				},
-				Line: redact.UntrustedData{Trust: "untrusted_data", Source: "loki", Content: "container restarted", OriginalBytes: len("container restarted")},
-			}},
-		}},
+		}), diagnosisRuntimeLogClient{result: logs},
 	)
 	if err != nil {
 		t.Fatal(err)
@@ -184,7 +229,10 @@ func runMixedRuntimeDiagnosis(t *testing.T, scenario runtimeScenario) {
 	if err != nil {
 		t.Fatalf("collect mixed Runtime evidence: %v", err)
 	}
-	if len(runtimeResult.Containers) != 2 || len(runtimeResult.Events) != 1 {
+	if completeRuntime && (!runtimeResult.CompleteContainerGrid(end) || !runtimeResult.CompleteHostGrid(end)) {
+		t.Fatalf("incomplete control grids: %v", runtimeResult.Gaps)
+	}
+	if len(runtimeResult.Containers) != 2 || len(runtimeResult.Events) != len(logs.Entries) {
 		t.Fatalf("collector lost the mapped target, peer, or lifecycle event: %+v", runtimeResult)
 	}
 	var targetContainerID, peerContainerID string
@@ -201,7 +249,7 @@ func runMixedRuntimeDiagnosis(t *testing.T, scenario runtimeScenario) {
 			peerContainerID = container.ID
 		}
 	}
-	if targetContainerID == "" || peerContainerID == "" || targetContainerID == peerContainerID || runtimeResult.Events[0].ContainerID != targetContainerID {
+	if targetContainerID == "" || peerContainerID == "" || targetContainerID == peerContainerID || (!completeRuntime && runtimeResult.Events[0].ContainerID != targetContainerID) {
 		t.Fatalf("collector mapped target/peer/restart incorrectly: target=%s peer=%s event=%+v", targetContainerID, peerContainerID, runtimeResult.Events)
 	}
 
@@ -231,7 +279,7 @@ func runMixedRuntimeDiagnosis(t *testing.T, scenario runtimeScenario) {
 	readiness, inserted, err := repository.PersistPrometheusEvidence(ctx, prometheus.Result{
 		TemplateID: "prometheus.service.readiness.v1", TemplateVersion: 1,
 		Service: "checkout-api", Environment: "prod", QueryType: "range", Unit: "boolean",
-		Query: "fixed readiness query", SourceReference: prometheusReference,
+		ReadinessScrapesChecked: scenario == verifiedRelease, Query: "fixed readiness query", SourceReference: prometheusReference,
 		Start: start, End: end, Step: time.Minute,
 		Series: []prometheus.Series{{
 			Labels: map[string]string{"project": "diagnosis", "service": "checkout-api", "env": "prod", "runtime_type": "docker-compose",
@@ -277,6 +325,9 @@ func runMixedRuntimeDiagnosis(t *testing.T, scenario runtimeScenario) {
 			finished := start.Add(-time.Duration(2-j) * time.Hour)
 			if timed && version == "release-43" {
 				finished = start.Add(-time.Millisecond)
+				if completeRuntime {
+					finished = start.Add(-6*time.Minute + time.Second)
+				}
 			}
 			record, err := store.DeploymentEvidence(ctx, store.DeploymentEvent{
 				ID:        fmt.Sprintf("10000000-1111-4111-8111-%012d", j),
@@ -314,7 +365,7 @@ func runMixedRuntimeDiagnosis(t *testing.T, scenario runtimeScenario) {
 		t.Fatal(err)
 	}
 	wantCandidates := 3
-	if scenario == controlledRelease {
+	if controlled {
 		wantCandidates = 1
 	} else if isolated {
 		wantCandidates = 2
@@ -339,7 +390,7 @@ func runMixedRuntimeDiagnosis(t *testing.T, scenario runtimeScenario) {
 		evidenceIDsByTemplate["prometheus.runtime.host.load.v1"],
 	}
 	slices.Sort(expectedHostIDs)
-	if scenario == controlledRelease {
+	if controlled {
 		if hostCandidate != nil {
 			t.Fatal("control was also classified as pressure")
 		}
@@ -353,11 +404,12 @@ func runMixedRuntimeDiagnosis(t *testing.T, scenario runtimeScenario) {
 		}
 
 	}
+	wantControl := controlled && scenario != legacyReadiness
 	wantSupport := []string{evidenceIDsByTemplate["prometheus.runtime.container.memory.v1"]}
 	controlIDs := []string{evidenceIDsByTemplate["prometheus.runtime.container.start_time.v1"], evidenceIDsByTemplate["prometheus.runtime.container.oom_events.v1"]}
 	slices.Sort(controlIDs)
 	if isolated {
-		if scenario == controlledRelease {
+		if wantControl {
 			wantSupport = append(wantSupport, expectedHostIDs...)
 		}
 		wantSupport = append(wantSupport, controlIDs...)
@@ -368,13 +420,19 @@ func runMixedRuntimeDiagnosis(t *testing.T, scenario runtimeScenario) {
 		wantSupport = append(wantSupport, deploymentIDs...)
 		slices.Sort(wantSupport)
 	}
+	wantConfidence := diagnosis.ConfidenceLow
+	if scenario == verifiedRelease {
+		wantConfidence = diagnosis.ConfidenceHigh
+	} else if scenario == legacyReadiness {
+		wantConfidence = diagnosis.ConfidenceMedium
+	}
 	memoryCandidate := findCandidate(diagnosis.RuleContainerMemoryGrowth, targetContainerID)
-	if memoryCandidate == nil || memoryCandidate.EntityType != "CONTAINER" || memoryCandidate.Confidence != diagnosis.ConfidenceLow ||
+	if memoryCandidate == nil || memoryCandidate.EntityType != "CONTAINER" || memoryCandidate.Confidence != wantConfidence ||
 		!slices.Contains(memoryCandidate.MissingRequirements, "memory_leak_causality_unproven") ||
 		!slices.Contains(memoryCandidate.MissingRequirements, "peer_health_not_established") ||
 		!slices.Equal(memoryCandidate.SupportEvidenceIDs, wantSupport) ||
 		memoryCandidate.PeerComparison == nil || len(memoryCandidate.PeerComparison.Snapshots) != 1 {
-		t.Fatalf("container memory candidate overstated or lost evidence: %+v", envelope.Data.Candidates)
+		t.Fatalf("want %s with %v, got %+v", wantConfidence, wantSupport, memoryCandidate)
 	}
 	peerSnapshot := memoryCandidate.PeerComparison.Snapshots[0]
 	cross := peerSnapshot.CrossReleaseGrowth
@@ -383,14 +441,25 @@ func runMixedRuntimeDiagnosis(t *testing.T, scenario runtimeScenario) {
 			!slices.Equal(cross.ControlMetricEvidenceIDs, controlIDs) || len(memoryCandidate.ContradictEvidenceIDs) != 0 || memoryCandidate.Proof == nil ||
 			!slices.Equal(memoryCandidate.Proof.SupportEvidenceIDs, wantSupport) || memoryCandidate.Proof.IndependentSourceGroupCount != 2 ||
 			!slices.Contains(memoryCandidate.Proof.Reasons, "growth_observed_on_one_release_label") ||
-			!slices.Contains(memoryCandidate.Proof.Reasons, "partial_evidence") {
+			slices.Contains(memoryCandidate.Proof.Reasons, "partial_evidence") == completeRuntime {
 			t.Fatalf("lost scoped release support: %+v, %+v", cross, memoryCandidate.Proof)
 		}
 		proof := memoryCandidate.Proof
-		if slices.Contains(proof.Reasons, "sampled_host_and_peer_control") != (scenario == controlledRelease) {
+		if completeRuntime {
+			oomIDs := append(slices.Clone(controlIDs), evidenceIDsByTemplate["prometheus.runtime.container.memory.v1"])
+			slices.Sort(oomIDs)
+			if proof.Confidence != wantConfidence || !slices.Equal(proof.IndependentSourceGroups, []string{"deployment", "prometheus"}) ||
+				slices.Contains(proof.Reasons, "memory_control_scrape_timing_unverified") != (scenario == legacyReadiness) ||
+				!slices.ContainsFunc(proof.Assessments, func(a diagnosis.ProofAssessment) bool {
+					return a.ObligationID == "oom_or_restart_after_growth" && a.Status == diagnosis.ProofStatusSatisfied && slices.Equal(a.EvidenceIDs, oomIDs)
+				}) {
+				t.Fatalf("unexpected persisted memory proof: %+v", proof)
+			}
+		}
+		if slices.Contains(proof.Reasons, "sampled_host_and_peer_control") != wantControl {
 			t.Fatalf("unexpected control reason: %+v", proof)
 		}
-		if scenario == controlledRelease {
+		if wantControl {
 			ids := append(slices.Clone(expectedHostIDs), controlIDs...)
 			ids = append(ids, readiness.ID, evidenceIDsByTemplate["prometheus.runtime.container.memory.v1"])
 			slices.Sort(ids)
@@ -428,7 +497,7 @@ func runMixedRuntimeDiagnosis(t *testing.T, scenario runtimeScenario) {
 		}
 	}
 	if scenario != mixedRestart {
-		for _, private := range []string{"node:9100", "release-42", "release-43", "sha256:", strings.Repeat("1", 40), strings.Repeat("2", 64)} {
+		for _, private := range []string{targetCgroup, peerCgroup, "private-cadvisor", "node:9100", "release-42", "release-43", "sha256:", strings.Repeat("1", 40), strings.Repeat("2", 64)} {
 			if strings.Contains(response.Body.String(), private) {
 				t.Fatalf("diagnosis leaked %q", private)
 			}
