@@ -38,7 +38,10 @@ func TestDiagnosisPersistedHostOOM(t *testing.T) {
 		aligned         bool
 		heap            bool
 		freshContainers bool
+		addConfig       bool
 	}{
+		{name: "verified redeployment with competing config", freshContainers: true, positive: 5, matched: true, scopeStatus: diagnosis.ProofStatusSatisfied, heap: true, clockDelta: -0.25, aligned: true, failedContainer: "private-target", addConfig: true},
+		{name: "verified redeployment", freshContainers: true, positive: 5, matched: true, scopeStatus: diagnosis.ProofStatusSatisfied, heap: true, clockDelta: -0.25, aligned: true, failedContainer: "private-target"},
 		{name: "verified group", freshContainers: true, positive: 5, matched: true, scopeStatus: diagnosis.ProofStatusSatisfied, heap: true, clockDelta: -0.25, aligned: true},
 		{name: "verified group single source", freshContainers: true, positive: 5, matched: true, scopeStatus: diagnosis.ProofStatusSatisfied},
 		{name: "verified peer HTTP conflict", freshContainers: true, positive: 5, matched: true, scopeStatus: diagnosis.ProofStatusSatisfied, failedContainer: "private-peer"},
@@ -429,6 +432,9 @@ func TestDiagnosisPersistedHostOOM(t *testing.T) {
 						!c.HostOOMWindows[0].StartExclusive.Equal(end.Add(-5*time.Minute)) || !c.HostOOMWindows[0].EndInclusive.Equal(end) {
 						t.Fatalf("wrong persisted interval: %+v", c.HostOOMWindows)
 					}
+				}
+				if tc.freshContainers && tc.aligned {
+					checkHostRedeployment(t, repo, filter, id, serviceID, start, end, c, tc.failedContainer == "private-target", tc.addConfig)
 				}
 				return
 			}

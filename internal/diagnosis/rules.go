@@ -22,7 +22,7 @@ import (
 )
 
 const (
-	RuleSetVersion               = "v0.51.0"
+	RuleSetVersion               = "v0.52.0"
 	RuleSlowQueryLatency         = "slow-query-latency-correlation.v1"
 	RuleContainerMemoryGrowth    = "container-memory-growth-trend.v1"
 	RuleConfigurationErrorSignal = "configuration-error-log-signal.v1"
@@ -100,6 +100,7 @@ type Candidate struct {
 	MissingRequirements        []string                 `json:"missing_requirements"`
 	TriggerChange              string                   `json:"trigger_change,omitempty"`
 	PeerComparison             *PeerMemoryComparison    `json:"peer_memory_comparison,omitempty"`
+	HostRedeployment           *HostRedeployment        `json:"host_redeployment,omitempty"`
 	HostCodeConflict           *HostCodeConflict        `json:"host_code_conflict,omitempty"`
 	HostClockAlignment         *HostClockAlignment      `json:"host_clock_alignment,omitempty"`
 	HostClockConflict          *HostClockConflict       `json:"host_clock_conflict,omitempty"`
@@ -987,7 +988,11 @@ func Analyze(ctx context.Context, input AnalysisInput) (AnalysisResult, error) {
 		if err := attachCandidateProof(c, input, serviceLatencyEvidence, serviceDeployments, instances, comparisonMetrics, hostCodeAlternatives{}); err != nil {
 			return AnalysisResult{}, err
 		}
-		if input.Scope == nil || c.EntityID != input.Scope.ServiceID || c.Confidence != ConfidenceHigh {
+		if input.Scope == nil || c.EntityID != input.Scope.ServiceID {
+			continue
+		}
+		alternatives.serviceSignal = true
+		if c.Confidence != ConfidenceHigh {
 			continue
 		}
 		if c.FaultType == ProofFaultConfiguration {
@@ -1073,6 +1078,7 @@ func attachCandidateProof(candidate *Candidate, input AnalysisInput, serviceLate
 	if candidate.FaultType == ProofFaultRuntimeResource {
 		host = hostRuntimeEvidence(*candidate, evidenceByID, comparisonMetrics, scope, investigationID, instances, serviceDeployments, alternatives)
 		candidate.HostCodeConflict = host.codeConflict
+		candidate.HostRedeployment = host.redeployment
 		proofInput.ConflictingCandidates = host.codeConflict != nil
 		candidate.HostClockConflict = host.serviceClock
 		candidate.HostClockAlignment = host.alignment
@@ -1210,6 +1216,10 @@ func attachCandidateProof(candidate *Candidate, input AnalysisInput, serviceLate
 	}
 	if host.timing != nil {
 		host.timing.explain(&proof)
+	}
+	if host.redeployment != nil {
+		proof.Reasons = append(proof.Reasons, "same_release_redeployed")
+		proof.Explanation += " Two successive recorded deployments used the same release, commit and image digest, with matching GitHub snapshots. This weighs against a new code change in the second deployment. It cannot verify running images, exclude existing defects or establish deployment causality."
 	}
 	if host.codeConflict != nil && host.codeConflict.RuleID == RuleSlowQueryLatency {
 		proof.Reasons = append(proof.Reasons, "competing_deployed_query_change")

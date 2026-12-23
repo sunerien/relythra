@@ -29,6 +29,8 @@ func (h hostRuntimeProof) assessment(id string) (string, []string) {
 	switch {
 	case id == "stronger_code_alternatives_checked" && h.codeConflict != nil:
 		return ProofStatusContradicted, []string{h.codeConflict.GitHubEvidenceID}
+	case id == "stronger_code_alternatives_checked" && h.redeployment != nil:
+		return ProofStatusSatisfied, []string{h.redeployment.PreviousGitHubEvidenceID, h.redeployment.CurrentGitHubEvidenceID}
 	case id == "clock_skew_checked" && (h.clockConflictID != "" || h.serviceClock != nil):
 		var ids []string
 		if h.clockConflictID != "" {

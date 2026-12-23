@@ -13,6 +13,7 @@ import (
 
 type hostCodeAlternatives struct {
 	configuration, query *Candidate
+	serviceSignal        bool // A weaker service signal still prevents ruling out a code change.
 }
 
 // HostCodeConflict links the competing service candidate without copying
@@ -52,7 +53,10 @@ func hostConfigurationConflict(config Candidate, items map[string]Evidence, memo
 			}
 		}
 	}
-	if !freshHostProbe(probe, memory.item) || !intactConfigurationChange(change) {
+	var params configurationGitHubQueryParameters
+	var summary configurationGitHubSummary
+	if !freshHostProbe(probe, memory.item) || json.Unmarshal(change.QueryParameters, &params) != nil ||
+		json.Unmarshal(change.ValueSummary, &summary) != nil || !intactDeployedDiff(summary, params.DiffSHA256) {
 		return nil
 	}
 	entries := completeLokiPage(log)
@@ -84,11 +88,8 @@ func hostConfigurationConflict(config Candidate, items map[string]Evidence, memo
 	}
 }
 
-func intactConfigurationChange(change Evidence) bool {
-	var params configurationGitHubQueryParameters
-	var summary configurationGitHubSummary
-	if json.Unmarshal(change.QueryParameters, &params) != nil || json.Unmarshal(change.ValueSummary, &summary) != nil ||
-		!intactGitHubText(summary.Diff) || fmt.Sprintf("%x", sha256.Sum256([]byte(summary.Diff.Content))) != params.DiffSHA256 || len(summary.PullRequests) == 0 {
+func intactDeployedDiff(summary configurationGitHubSummary, digest string) bool {
+	if !intactGitHubText(summary.Diff) || fmt.Sprintf("%x", sha256.Sum256([]byte(summary.Diff.Content))) != digest || len(summary.PullRequests) == 0 {
 		return false
 	}
 	var pr github.PullRequest
