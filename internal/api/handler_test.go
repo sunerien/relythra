@@ -23,6 +23,8 @@ const (
 )
 
 type fakeReader struct {
+	sealed     store.CollectionDiagnosisInputs
+	sealedID   string
 	context    store.InvestigationContext
 	contextID  string
 	report     store.Report
@@ -35,6 +37,12 @@ type fakeReader struct {
 	deployment store.DeploymentEvent
 	err        error
 	calls      int
+}
+
+func (reader *fakeReader) GetCollectionDiagnosis(_ context.Context, id string) (store.CollectionDiagnosisInputs, error) {
+	reader.calls++
+	reader.sealedID = id
+	return reader.sealed, reader.err
 }
 
 func (reader *fakeReader) GetInvestigationContext(_ context.Context, id string) (store.InvestigationContext, error) {

@@ -4,6 +4,8 @@ package diagnosissnapshot
 
 import (
 	"context"
+	"errors"
+	"slices"
 
 	"github.com/Weiki886/relythra/internal/diagnosis"
 	"github.com/Weiki886/relythra/internal/store"
@@ -48,4 +50,36 @@ func Analyze(ctx context.Context, id string, registration store.InvestigationCon
 		})
 	}
 	return diagnosis.Analyze(ctx, diagnosis.AnalysisInput{InvestigationID: id, Evidence: items, Scope: scope})
+}
+
+// ReplayCollection uses the registration sealed by the Worker. Never fall
+// back to the current service, mapping or timeline for an incomplete read.
+func ReplayCollection(ctx context.Context, id string, inputs store.CollectionDiagnosisInputs) (Result, error) {
+	saved := inputs.Snapshot
+	if saved.InvestigationID != id || !saved.ValidEvidenceList() || len(inputs.Items) != len(saved.InputEvidence) {
+		return Result{}, errors.New("collection diagnosis input mismatch")
+	}
+	registration := store.InvestigationContext{
+		InvestigationID: id, MappingStatus: "MATCHED",
+		Project:     store.ContextEntity{ID: saved.ProjectID, Slug: saved.ProjectSlug},
+		Service:     &store.ContextEntity{ID: saved.ServiceID, Slug: saved.ServiceSlug},
+		Environment: &saved.Environment,
+	}
+	timeline := store.InvestigationTimeline{InvestigationID: id, Items: inputs.Items, Total: saved.EvidenceTotal, Limit: EvidenceLimit}
+	analysis, err := Analyze(ctx, id, registration, timeline)
+	if err != nil {
+		return Result{}, errors.New("cannot analyze saved diagnosis inputs")
+	}
+	if analysis.RuleSetVersion != saved.RuleSetVersion || analysis.ThresholdVersion != saved.ThresholdVersion ||
+		analysis.ProofPolicyVersion != saved.ProofPolicyVersion || analysis.Status != saved.Status ||
+		!slices.Equal(analysis.InputEvidence, saved.InputEvidence) {
+		return Result{}, errors.New("recomputed diagnosis does not match the saved inputs or status")
+	}
+	return Result{
+		InvestigationID:   id,
+		EvidenceTotal:     saved.EvidenceTotal,
+		EvidenceLimit:     EvidenceLimit,
+		EvidenceTruncated: saved.EvidenceTruncated,
+		AnalysisResult:    analysis,
+	}, nil
 }

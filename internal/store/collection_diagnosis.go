@@ -1,6 +1,12 @@
 package store
 
 import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+
 	"github.com/Weiki886/relythra/internal/diagnosis"
 	"github.com/Weiki886/relythra/internal/domain"
 )
@@ -26,12 +32,16 @@ type CollectionDiagnosis struct {
 	InputEvidence      []diagnosis.InputEvidence `json:"input_evidence"`
 }
 
+func (d *CollectionDiagnosis) currentVersions() bool {
+	return d.RuleSetVersion == diagnosis.RuleSetVersion && d.ThresholdVersion == diagnosis.RuleSetVersion &&
+		d.ProofPolicyVersion == diagnosis.ProofPolicyVersion
+}
+
 func (d *CollectionDiagnosis) validFor(status domain.InvestigationStatus) bool {
 	if status == domain.InvestigationFailed {
 		return d == nil
 	}
-	if d == nil || d.InputEvidence == nil || d.RuleSetVersion != diagnosis.RuleSetVersion ||
-		d.ThresholdVersion != diagnosis.RuleSetVersion || d.ProofPolicyVersion != diagnosis.ProofPolicyVersion {
+	if d == nil || !d.currentVersions() {
 		return false
 	}
 	switch status {
@@ -44,6 +54,15 @@ func (d *CollectionDiagnosis) validFor(status domain.InvestigationStatus) bool {
 			return false
 		}
 	default:
+		return false
+	}
+	return d.ValidEvidenceList()
+}
+
+// ValidEvidenceList distinguishes a skipped page from a complete (possibly
+// empty) set and bounds the IDs used for both persistence and replay.
+func (d *CollectionDiagnosis) ValidEvidenceList() bool {
+	if d.InputEvidence == nil {
 		return false
 	}
 	if d.EvidenceTruncated {
@@ -60,4 +79,80 @@ func (d *CollectionDiagnosis) validFor(status domain.InvestigationStatus) bool {
 		previous = ref.EvidenceID
 	}
 	return true
+}
+
+var ErrDiagnosisVersionUnavailable = errors.New("saved diagnosis version is unavailable")
+
+// CollectionDiagnosisInputs is internal replay material, never an API response.
+type CollectionDiagnosisInputs struct {
+	Snapshot CollectionDiagnosis
+	Items    []InvestigationTimelineItem
+}
+
+// GetCollectionDiagnosis reads immutable records only. Both the sealed job
+// and its Evidence are append-only, so later inserts cannot change this set.
+func (repository *Postgres) GetCollectionDiagnosis(ctx context.Context, id string) (CollectionDiagnosisInputs, error) {
+	if !domain.IsID(id) {
+		return CollectionDiagnosisInputs{}, ErrInvalidInput
+	}
+	var raw []byte
+	var status domain.InvestigationStatus
+	var hasBounds bool
+	err := repository.db.QueryRowContext(ctx, `
+		SELECT j.diagnosis_snapshot, i.status,
+		       jsonb_strip_nulls(j.diagnosis_snapshot) ?& ARRAY['evidence_total','evidence_truncated']
+		FROM investigation_collection_jobs j
+		JOIN investigations i ON i.id=j.investigation_id
+		WHERE j.investigation_id=$1 AND j.status='COMPLETED' AND j.diagnosis_snapshot IS NOT NULL
+	`, id).Scan(&raw, &status, &hasBounds)
+	if errors.Is(err, sql.ErrNoRows) {
+		return CollectionDiagnosisInputs{}, ErrNotFound
+	}
+	if err != nil {
+		return CollectionDiagnosisInputs{}, fmt.Errorf("read collection diagnosis: %w", err)
+	}
+	var saved CollectionDiagnosis
+	if !hasBounds || json.Unmarshal(raw, &saved) != nil || saved.InvestigationID != id ||
+		!domain.IsID(saved.ProjectID) || saved.ProjectSlug == "" || !domain.IsID(saved.ServiceID) ||
+		saved.ServiceSlug == "" || saved.Environment == "" || saved.RuleSetVersion == "" ||
+		saved.ThresholdVersion == "" || saved.ProofPolicyVersion == "" {
+		return CollectionDiagnosisInputs{}, errors.New("invalid saved diagnosis metadata")
+	}
+	if !saved.currentVersions() {
+		return CollectionDiagnosisInputs{}, ErrDiagnosisVersionUnavailable
+	}
+	if !saved.validFor(status) {
+		return CollectionDiagnosisInputs{}, errors.New("invalid saved diagnosis inputs")
+	}
+	inputs := CollectionDiagnosisInputs{Snapshot: saved, Items: make([]InvestigationTimelineItem, 0, len(saved.InputEvidence))}
+	if len(saved.InputEvidence) == 0 {
+		return inputs, nil
+	}
+
+	ids := make([]string, len(saved.InputEvidence))
+	for i, ref := range saved.InputEvidence {
+		ids[i] = ref.EvidenceID
+	}
+	rows, err := repository.db.QueryContext(ctx, `
+		SELECT `+evidenceColumns+` FROM evidence
+		WHERE investigation_id=$1 AND id=ANY($2::uuid[])
+		ORDER BY `+timelineEvidenceOrder, id, ids)
+	if err != nil {
+		return CollectionDiagnosisInputs{}, fmt.Errorf("read collection diagnosis evidence: %w", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		item, err := scanEvidence(rows)
+		if err != nil {
+			return CollectionDiagnosisInputs{}, fmt.Errorf("scan collection diagnosis evidence: %w", err)
+		}
+		inputs.Items = append(inputs.Items, InvestigationTimelineItem{Evidence: item})
+	}
+	if err := rows.Err(); err != nil {
+		return CollectionDiagnosisInputs{}, fmt.Errorf("iterate collection diagnosis evidence: %w", err)
+	}
+	if len(inputs.Items) != len(ids) {
+		return CollectionDiagnosisInputs{}, errors.New("missing collection diagnosis evidence")
+	}
+	return inputs, nil
 }

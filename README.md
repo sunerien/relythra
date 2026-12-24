@@ -31,7 +31,7 @@ RELYTHRA_DATASOURCE_ALLOWED_PORTS=9090 \
 
 - Web：<http://127.0.0.1:5173>
 - API readiness：<http://127.0.0.1:8080/health/ready>
-- API 只读领域端点：`/api/v1/reports/{id}`、`/api/v1/evidence/{id}`、`/api/v1/investigations/{id}`、`/api/v1/investigations/{id}/timeline`、`/api/v1/investigations/{id}/diagnosis`、`/api/v1/deployments/{id}`
+- API 只读领域端点：`/api/v1/reports/{id}`、`/api/v1/evidence/{id}`、`/api/v1/investigations/{id}`、`/api/v1/investigations/{id}/timeline`、`/api/v1/investigations/{id}/diagnosis`、`/api/v1/investigations/{id}/diagnosis/replay`、`/api/v1/deployments/{id}`
 
 Web 首页提供基础只读调查工作台。输入已有 Investigation UUID，或打开 `/?investigation=<uuid>`，可查看固定规则候选、定性置信等级、证据缺口及 UTC 时间线；时间线支持来源/完整度筛选和每页 50 条分页。点击候选的支持/反证引用或时间线项目，查看 Evidence 的查询、参数、观测摘要、完整度和原始来源。只有不带 userinfo 的绝对 HTTP(S) 引用可点击，其他引用保留为文本。
 
@@ -56,7 +56,17 @@ Web 首页提供基础只读调查工作台。输入已有 Investigation UUID，
 
 `evidence_truncated=true` 时，API 和 Worker 都跳过分析，输入清单为空，不能据此推断调查没有证据。[演示验收报告](docs/demo.md#成功验收报告)会核对时间线和诊断清单。该端点反映本次请求所用的代码和输入，不保存 Worker 当时的诊断结果，也不替换历史 Report。
 
-从迁移 `000013` 起，新版 Worker 在调查进入 `COMPLETED` 或 `INSUFFICIENT_EVIDENCE` 时，将本次诊断的登记范围、规则与策略版本、输入清单和截断状态写入采集任务的 `diagnosis_snapshot`。后来补采的证据不会改变这份清单。旧任务的 `NULL` 表示没有留存记录，不能当作空输入。该字段仅供内部留存，实时接口仍按当前证据计算。升级时先执行迁移，再更新 Worker。已有清单时保留该列并回退程序，详见 [ADR 0013](docs/adr/0013-collection-diagnosis-inputs.md)。
+从迁移 `000013` 起，新版 Worker 在调查进入 `COMPLETED` 或 `INSUFFICIENT_EVIDENCE` 时，将本次诊断的登记范围、规则与策略版本、输入清单和截断状态写入采集任务的 `diagnosis_snapshot`。后来补采的证据不会改变这份清单。旧任务的 `NULL` 表示没有留存记录，不能当作空输入。升级时先执行迁移，再更新 Worker 和 API。已有清单时保留该列并回退程序，详见 [ADR 0013](docs/adr/0013-collection-diagnosis-inputs.md)。
+
+`GET /api/v1/investigations/{id}/diagnosis/replay` 按 Worker 完成调查时的清单复算，不接受查询参数。返回字段与实时诊断相同。复算使用留存的项目、服务和环境，只读取清单中属于该调查的证据，按原时间线顺序执行规则。响应不包含原始清单、登记配置或查询正文。若任务完成后证据从 2 条增加到 101 条，实时接口将报告截断，复算仍只分析原来的 2 条。若完成时已经截断，复算保留当时的总数、空输入与 `INCONCLUSIVE`。
+
+| 复查情形 | 接口行为 |
+| --- | --- |
+| 调查不存在、尚未保存清单或旧任务没有清单 | `404 not_found`，不回退到实时诊断 |
+| 规则集、阈值或证明策略版本与当前程序不符 | `409 diagnosis_version_unavailable`，不自动加载旧代码 |
+| 清单损坏、证据缺失，或复算的输入引用、映射版本或状态与记录不符 | `500 internal_error`，不返回部分结果 |
+
+Worker 没有保存完整候选正文。该接口返回同版本规则的复算结果，无法证明候选正文与历史输出逐字相同，也不会创建或修改 Report。
 
 离线复查时，在仓库根目录执行 `go run ./cmd/relythra-replay "$report_dir" slow-sql`。`report_dir` 指向包含 `report.json` 的单轮验收目录，Runtime 场景使用 `runtime`。命令读取版本 2 的演示产物，用本地规则重算并逐字段核对保存的诊断结果。[离线重算步骤与限制](docs/demo.md#离线重算诊断)
 
@@ -382,7 +392,7 @@ docker compose --file deploy/compose/compose.yaml up --build
 - Web：<http://localhost:3000>
 - API liveness：<http://localhost:8080/health/live>
 - API readiness：<http://localhost:8080/health/ready>
-- API 只读领域端点：`/api/v1/reports/{id}`、`/api/v1/evidence/{id}`、`/api/v1/investigations/{id}`、`/api/v1/investigations/{id}/timeline`、`/api/v1/investigations/{id}/diagnosis`、`/api/v1/deployments/{id}`
+- API 只读领域端点：`/api/v1/reports/{id}`、`/api/v1/evidence/{id}`、`/api/v1/investigations/{id}`、`/api/v1/investigations/{id}/timeline`、`/api/v1/investigations/{id}/diagnosis`、`/api/v1/investigations/{id}/diagnosis/replay`、`/api/v1/deployments/{id}`
 - API 数据源映射：<http://localhost:8080/api/v1/data-source-mappings>
 - Worker metrics：<http://localhost:8081/metrics>
 

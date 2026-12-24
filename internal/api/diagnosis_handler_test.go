@@ -114,6 +114,10 @@ func TestDiagnosisRejectsInvalidRequestsBeforeReadingStore(t *testing.T) {
 		status             int
 	}{
 		{"method", http.MethodPost, diagnosisPath, http.StatusMethodNotAllowed},
+		{"replay method", http.MethodPost, diagnosisPath + "/replay", http.StatusMethodNotAllowed},
+		{"replay id", http.MethodGet, "/api/v1/investigations/invalid/diagnosis/replay", http.StatusBadRequest},
+		{"replay input override", http.MethodGet, diagnosisPath + "/replay?evidence_id=" + evidenceID, http.StatusBadRequest},
+		{"replay empty query", http.MethodGet, diagnosisPath + "/replay?", http.StatusBadRequest},
 		{"id", http.MethodGet, "/api/v1/investigations/invalid/diagnosis", http.StatusBadRequest},
 		{"filter", http.MethodGet, diagnosisPath + "?source_type=PROMETHEUS", http.StatusBadRequest},
 		{"pagination", http.MethodGet, diagnosisPath + "?limit=1&offset=1", http.StatusBadRequest},
@@ -178,4 +182,43 @@ func diagnosisTimeline() store.InvestigationTimeline {
 		items[i].RawReference = "secret-ref"
 	}
 	return store.InvestigationTimeline{InvestigationID: reportID, Items: items, Total: 2, Limit: 100}
+}
+
+func TestDiagnosisReplayUsesOnlyConsistentHistoricalInputs(t *testing.T) {
+	for name, mutate := range map[string]func(*store.CollectionDiagnosisInputs){
+		"original":              nil,
+		"wrong investigation":   func(in *store.CollectionDiagnosisInputs) { in.Snapshot.InvestigationID = evidenceID },
+		"missing row":           func(in *store.CollectionDiagnosisInputs) { in.Items = in.Items[:1] },
+		"foreign row":           func(in *store.CollectionDiagnosisInputs) { in.Items[0].InvestigationID = deploymentID },
+		"wrong reference":       func(in *store.CollectionDiagnosisInputs) { in.Snapshot.InputEvidence[0].EvidenceID = reportID },
+		"wrong mapping version": func(in *store.CollectionDiagnosisInputs) { in.Snapshot.InputEvidence[0].RuntimeMappingVersion = 3 },
+		"wrong status":          func(in *store.CollectionDiagnosisInputs) { in.Snapshot.Status = diagnosis.StatusInconclusive },
+		"wrong count":           func(in *store.CollectionDiagnosisInputs) { in.Snapshot.EvidenceTotal = 1 },
+		"invalid payload": func(in *store.CollectionDiagnosisInputs) {
+			in.Items[0].ValueSummary = json.RawMessage(`{"series":"private-query"}`)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			items := diagnosisTimeline().Items
+			reader := &fakeReader{timeline: diagnosisTimeline(), sealed: store.CollectionDiagnosisInputs{
+				Items: items, Snapshot: store.CollectionDiagnosis{
+					InvestigationID: reportID, ProjectID: deploymentID, ProjectSlug: "checkout", ServiceID: *items[0].EntityID, ServiceSlug: "checkout-api", Environment: "prod",
+					RuleSetVersion: diagnosis.RuleSetVersion, ThresholdVersion: diagnosis.RuleSetVersion, ProofPolicyVersion: diagnosis.ProofPolicyVersion,
+					Status: diagnosis.StatusCandidatesFound, EvidenceTotal: 2, InputEvidence: []diagnosis.InputEvidence{{EvidenceID: evidenceID}, {EvidenceID: deploymentID}},
+				},
+			}}
+			if mutate != nil {
+				mutate(&reader.sealed)
+			}
+			response := serve(NewHandler(reader, discardLogger()), http.MethodGet, diagnosisPath+"/replay")
+			if mutate != nil {
+				assertErrorResponse(t, response, http.StatusInternalServerError, "internal_error")
+			} else if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), diagnosis.StatusCandidatesFound) {
+				t.Fatalf("valid history failed: %s", response.Body)
+			}
+			if reader.calls != 1 || reader.sealedID != reportID || strings.Contains(response.Body.String(), "private-query") {
+				t.Fatal("replay leaked inputs or consulted current context")
+			}
+		})
+	}
 }

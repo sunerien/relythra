@@ -1,6 +1,7 @@
 package api
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
 
@@ -11,16 +12,46 @@ import (
 
 type investigationDiagnosis = diagnosissnapshot.Result
 
-func (handler *handler) getInvestigationDiagnosis(w http.ResponseWriter, r *http.Request) {
+func requireDiagnosisRequest(w http.ResponseWriter, r *http.Request) (string, bool) {
 	if !requireGET(w, r) {
-		return
+		return "", false
 	}
 	id, ok := requireID(w, r)
 	if !ok {
-		return
+		return "", false
 	}
 	if r.URL.RawQuery != "" || r.URL.ForceQuery {
 		writeError(w, r, http.StatusBadRequest, "invalid_request", "diagnosis does not accept query parameters")
+		return "", false
+	}
+	return id, true
+}
+
+func (handler *handler) replayInvestigationDiagnosis(w http.ResponseWriter, r *http.Request) {
+	id, ok := requireDiagnosisRequest(w, r)
+	if !ok {
+		return
+	}
+	inputs, err := handler.reader.GetCollectionDiagnosis(r.Context(), id)
+	if errors.Is(err, store.ErrDiagnosisVersionUnavailable) {
+		writeError(w, r, http.StatusConflict, "diagnosis_version_unavailable", "saved diagnosis requires a different rule, threshold or proof policy version")
+		return
+	}
+	if err != nil {
+		handler.writeStoreError(w, r, err)
+		return
+	}
+	result, err := diagnosissnapshot.ReplayCollection(r.Context(), id, inputs)
+	if err != nil {
+		handler.writeStoreError(w, r, err)
+		return
+	}
+	handler.writeData(w, r, http.StatusOK, result)
+}
+
+func (handler *handler) getInvestigationDiagnosis(w http.ResponseWriter, r *http.Request) {
+	id, ok := requireDiagnosisRequest(w, r)
+	if !ok {
 		return
 	}
 	timeline, err := handler.reader.GetInvestigationTimeline(r.Context(), id, store.InvestigationTimelineFilter{}, diagnosissnapshot.EvidenceLimit, 0)
