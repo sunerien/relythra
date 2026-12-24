@@ -14,6 +14,7 @@ import (
 	prometheusconnector "github.com/Weiki886/relythra/internal/connector/prometheus"
 	runtimeconnector "github.com/Weiki886/relythra/internal/connector/runtime"
 	"github.com/Weiki886/relythra/internal/datasource"
+	"github.com/Weiki886/relythra/internal/diagnosis"
 	"github.com/Weiki886/relythra/internal/domain"
 	"github.com/Weiki886/relythra/internal/evidence"
 	"github.com/Weiki886/relythra/internal/security/redact"
@@ -49,6 +50,8 @@ type collectionRepositoryFake struct {
 	runtimePersistErr      error
 	completedBeforeSave    bool
 	finishedStatus         domain.InvestigationStatus
+	finishedDiagnosis      *store.CollectionDiagnosis
+	timeline               *store.InvestigationTimeline
 }
 
 func (repository *collectionRepositoryFake) ClaimInvestigationCollectionJobs(context.Context, int, time.Duration) ([]store.InvestigationCollectionJob, error) {
@@ -133,6 +136,9 @@ func (repository *collectionRepositoryFake) PersistRuntimeEvidence(ctx context.C
 }
 
 func (repository *collectionRepositoryFake) GetInvestigationTimeline(_ context.Context, investigationID string, _ store.InvestigationTimelineFilter, limit, offset int) (store.InvestigationTimeline, error) {
+	if repository.timeline != nil {
+		return *repository.timeline, nil
+	}
 	return store.InvestigationTimeline{InvestigationID: investigationID, Items: []store.InvestigationTimelineItem{}, Total: 0, Limit: limit, Offset: offset}, nil
 }
 
@@ -145,12 +151,13 @@ func (repository *collectionRepositoryFake) TransitionInvestigation(_ context.Co
 	return store.Investigation{ID: investigationID, Status: to, Version: repository.context.Version}, nil
 }
 
-func (repository *collectionRepositoryFake) FinishInvestigationCollectionJob(_ context.Context, _, _ string, expectedVersion int64, terminalStatus domain.InvestigationStatus) (bool, error) {
+func (repository *collectionRepositoryFake) FinishInvestigationCollectionJob(_ context.Context, _, _ string, expectedVersion int64, terminalStatus domain.InvestigationStatus, snapshot *store.CollectionDiagnosis) (bool, error) {
 	if expectedVersion != repository.context.Version {
 		return false, store.ErrConflict
 	}
 	repository.context.Status = terminalStatus
 	repository.finishedStatus = terminalStatus
+	repository.finishedDiagnosis = snapshot
 	repository.context.Version++
 	repository.completeCalls++
 	repository.completedBeforeSave = len(repository.persistedPrometheus)+len(repository.persistedLoki)+len(repository.persistedGaps)+len(repository.persistedRuntime)+len(repository.persistedGitHub) == 0
@@ -389,6 +396,49 @@ func TestCollectionWorkerDoesNotCompleteWhenEvidencePersistenceFails(t *testing.
 	}
 	if repository.retryCalls != 1 || repository.retryCode != "evidence_persist_failed" {
 		t.Fatalf("retry calls=%d code=%q, want stable evidence persistence failure", repository.retryCalls, repository.retryCode)
+	}
+}
+
+func TestCollectionWorkerSealsOnlyAnalyzedInputs(t *testing.T) {
+	for _, total := range []int{1, 101} {
+		t.Run(fmt.Sprint(total), func(t *testing.T) {
+			ctx, _ := validCollectionContextAndMapping()
+			host := "host-1"
+			now := time.Now().UTC()
+			item := store.Evidence{
+				ID: "543210ab-1234-4567-8123-123456789012", InvestigationID: ctx.InvestigationID,
+				SourceType: "RUNTIME", EntityType: "HOST", EntityID: &host,
+				Completeness: "MISSING", ObservedStart: now, ObservedEnd: now,
+				QueryParameters: json.RawMessage(`{"template_id":"prometheus.runtime.container.memory.v1","template_version":1,"mapping_version":7}`),
+			}
+			repository := &collectionRepositoryFake{context: ctx, timeline: &store.InvestigationTimeline{
+				InvestigationID: ctx.InvestigationID, Items: []store.InvestigationTimelineItem{{Evidence: item}}, Total: total, HasMore: total > 1,
+			}}
+			filter, _ := redact.NewFilter()
+			processor, err := worker.NewCollectionProcessor(repository, &collectionPrometheusFake{}, collectionSecretResolverFake{}, filter, collectionOptions())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := processor.Process(context.Background(), validCollectionJob()); err != nil {
+				t.Fatal(err)
+			}
+			got := repository.finishedDiagnosis
+			if got == nil || got.InvestigationID != ctx.InvestigationID || got.ProjectID != ctx.Project.ID || got.ProjectSlug != ctx.Project.Slug ||
+				got.ServiceID != ctx.Service.ID || got.ServiceSlug != ctx.Service.Slug || got.Environment != *ctx.Environment ||
+				got.RuleSetVersion != diagnosis.RuleSetVersion || got.ThresholdVersion != diagnosis.RuleSetVersion ||
+				got.ProofPolicyVersion != diagnosis.ProofPolicyVersion || got.Status != diagnosis.StatusInconclusive ||
+				got.EvidenceTotal != total || got.EvidenceTruncated != (total > 1) || got.InputEvidence == nil ||
+				repository.finishedStatus != domain.InvestigationInsufficientEvidence {
+				t.Fatalf("terminal diagnosis=%+v", got)
+			}
+			if total > 1 {
+				if len(got.InputEvidence) != 0 {
+					t.Fatal("truncated page was recorded as analyzed")
+				}
+			} else if len(got.InputEvidence) != 1 || got.InputEvidence[0] != (diagnosis.InputEvidence{EvidenceID: item.ID, RuntimeMappingVersion: 7}) {
+				t.Fatalf("missing runtime input=%+v", got.InputEvidence)
+			}
+		})
 	}
 }
 

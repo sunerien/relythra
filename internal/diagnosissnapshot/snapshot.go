@@ -9,7 +9,7 @@ import (
 	"github.com/Weiki886/relythra/internal/store"
 )
 
-const EvidenceLimit = 100
+const EvidenceLimit = store.CollectionDiagnosisEvidenceLimit
 
 type Result struct {
 	InvestigationID   string `json:"investigation_id"`

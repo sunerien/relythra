@@ -58,7 +58,7 @@ type collectionRepository interface {
 	PersistEvidence(context.Context, evidence.Record) (store.Evidence, bool, error)
 	GetInvestigationTimeline(context.Context, string, store.InvestigationTimelineFilter, int, int) (store.InvestigationTimeline, error)
 	TransitionInvestigation(context.Context, string, int64, domain.InvestigationStatus) (store.Investigation, error)
-	FinishInvestigationCollectionJob(context.Context, string, string, int64, domain.InvestigationStatus) (bool, error)
+	FinishInvestigationCollectionJob(context.Context, string, string, int64, domain.InvestigationStatus, *store.CollectionDiagnosis) (bool, error)
 	CompleteInvestigationCollectionJob(context.Context, string, string) (bool, error)
 	RetryInvestigationCollectionJob(context.Context, string, string, string, time.Duration) (bool, error)
 }
@@ -217,12 +217,12 @@ func (processor *CollectionProcessor) Process(ctx context.Context, job store.Inv
 	if retryCode != "" {
 		return processor.retryAfter(ctx, job, retryCode, retryAfter)
 	}
-	terminalStatus, err := processor.analyzeInvestigation(ctx, &investigation)
+	terminalStatus, snapshot, err := processor.analyzeInvestigation(ctx, &investigation)
 	if err != nil {
 		return processor.retry(ctx, job, "diagnosis_failed")
 	}
 	completed, err := processor.repository.FinishInvestigationCollectionJob(
-		ctx, job.ID, job.LeaseToken, investigation.Version, terminalStatus,
+		ctx, job.ID, job.LeaseToken, investigation.Version, terminalStatus, snapshot,
 	)
 	if err != nil {
 		return errors.New("collection task completion failed")
@@ -263,34 +263,49 @@ func (processor *CollectionProcessor) transitionInvestigation(
 
 func (processor *CollectionProcessor) analyzeInvestigation(
 	ctx context.Context, investigation *store.InvestigationContext,
-) (domain.InvestigationStatus, error) {
+) (domain.InvestigationStatus, *store.CollectionDiagnosis, error) {
 	if investigation.Status == domain.InvestigationCollecting {
 		if err := processor.transitionInvestigation(ctx, investigation, domain.InvestigationHypothesizing); err != nil {
-			return domain.InvestigationFailed, err
+			return domain.InvestigationFailed, nil, err
 		}
 	}
 	if investigation.Status != domain.InvestigationHypothesizing && investigation.Status != domain.InvestigationVerifying {
-		return domain.InvestigationFailed, domain.ErrInvalidTransition
+		return domain.InvestigationFailed, nil, domain.ErrInvalidTransition
 	}
 	timeline, err := processor.repository.GetInvestigationTimeline(
 		ctx, investigation.InvestigationID, store.InvestigationTimelineFilter{}, diagnosissnapshot.EvidenceLimit, 0,
 	)
 	if err != nil {
-		return domain.InvestigationFailed, err
+		return domain.InvestigationFailed, nil, err
 	}
 	analysis, err := diagnosissnapshot.Analyze(ctx, investigation.InvestigationID, *investigation, timeline)
 	if err != nil {
-		return domain.InvestigationFailed, err
+		return domain.InvestigationFailed, nil, err
 	}
 	if investigation.Status == domain.InvestigationHypothesizing {
 		if err := processor.transitionInvestigation(ctx, investigation, domain.InvestigationVerifying); err != nil {
-			return domain.InvestigationFailed, err
+			return domain.InvestigationFailed, nil, err
 		}
 	}
-	if analysis.Status == diagnosis.StatusCandidatesFound {
-		return domain.InvestigationCompleted, nil
+	snapshot := &store.CollectionDiagnosis{
+		InvestigationID:    investigation.InvestigationID,
+		ProjectID:          investigation.Project.ID,
+		ProjectSlug:        investigation.Project.Slug,
+		ServiceID:          investigation.Service.ID,
+		ServiceSlug:        investigation.Service.Slug,
+		Environment:        *investigation.Environment,
+		RuleSetVersion:     analysis.RuleSetVersion,
+		ThresholdVersion:   analysis.ThresholdVersion,
+		ProofPolicyVersion: analysis.ProofPolicyVersion,
+		Status:             analysis.Status,
+		EvidenceTotal:      timeline.Total,
+		EvidenceTruncated:  diagnosissnapshot.Truncated(timeline),
+		InputEvidence:      analysis.InputEvidence,
 	}
-	return domain.InvestigationInsufficientEvidence, nil
+	if analysis.Status == diagnosis.StatusCandidatesFound {
+		return domain.InvestigationCompleted, snapshot, nil
+	}
+	return domain.InvestigationInsufficientEvidence, snapshot, nil
 }
 
 var runtimeBundleTemplates = []string{"runtime.containers.v1", "runtime.host.v1", "runtime.events.v1"}

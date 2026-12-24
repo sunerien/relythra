@@ -334,14 +334,8 @@ func TestPersistGrafanaAlertEvidenceSnapshotsAndOwnership(t *testing.T) {
 		t.Fatalf("writes=%d %v", count, err)
 	}
 	// A downgrade may not erase or relabel immutable Grafana history.
-	if err := goose.DownContext(ctx, db, "."); err != nil {
-		t.Fatalf("roll back collection-job lease migration before Grafana evidence guard: %v", err)
-	}
-	if err := goose.DownContext(ctx, db, "."); err != nil {
-		t.Fatalf("roll back empty collection-job migration before Grafana evidence guard: %v", err)
-	}
-	if err := goose.DownContext(ctx, db, "."); err != nil {
-		t.Fatalf("roll back collection-job migration before Grafana evidence guard: %v", err)
+	if err := goose.DownToContext(ctx, db, ".", 9); err != nil {
+		t.Fatalf("roll back to Grafana evidence migration: %v", err)
 	}
 	if err := goose.DownContext(ctx, db, "."); err == nil || !strings.Contains(err.Error(), "immutable GRAFANA") {
 		t.Fatalf("rollback guard=%v", err)
