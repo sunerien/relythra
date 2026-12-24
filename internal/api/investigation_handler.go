@@ -1,6 +1,64 @@
 package api
 
-import "net/http"
+import (
+	"context"
+	"net/http"
+	"net/url"
+	"strconv"
+	"time"
+
+	"github.com/Weiki886/relythra/internal/store"
+)
+
+func (handler *handler) listInvestigations(w http.ResponseWriter, r *http.Request) {
+	if !requireGET(w, r) {
+		return
+	}
+	filter, ok := parseInvestigationListFilter(r.URL.RawQuery)
+	if !ok {
+		writeError(w, r, http.StatusBadRequest, "invalid_request", "investigation list query is invalid")
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
+	defer cancel()
+	result, err := handler.reader.ListInvestigations(ctx, filter)
+	if err != nil {
+		handler.writeStoreError(w, r, err)
+		return
+	}
+	handler.writeData(w, r, http.StatusOK, result)
+}
+
+func parseInvestigationListFilter(raw string) (store.InvestigationListFilter, bool) {
+	filter := store.InvestigationListFilter{Limit: 20}
+	values, err := url.ParseQuery(raw)
+	if err != nil {
+		return filter, false
+	}
+	for key, v := range values {
+		if len(v) != 1 || v[0] == "" {
+			return filter, false
+		}
+		switch key {
+		case "status":
+			filter.Status = v[0]
+		case "severity":
+			filter.Severity = v[0]
+		case "service":
+			filter.Service = v[0]
+		case "before":
+			filter.Before = v[0]
+		case "limit":
+			filter.Limit, err = strconv.Atoi(v[0])
+			if err != nil || strconv.Itoa(filter.Limit) != v[0] {
+				return filter, false
+			}
+		default:
+			return filter, false
+		}
+	}
+	return filter, filter.Valid()
+}
 
 func (handler *handler) getInvestigationContext(w http.ResponseWriter, r *http.Request) {
 	if !requireGET(w, r) {

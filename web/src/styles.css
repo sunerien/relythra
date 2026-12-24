@@ -629,3 +629,106 @@ pre {
     margin-bottom: 0.6rem;
   }
 }
+
+.investigation-list {
+  margin-top: 2rem;
+  border-top: 1px solid #dce4df;
+  padding-top: 1.25rem;
+  font-size: 0.85rem;
+}
+.investigation-list .filters {
+  align-items: end;
+}
+.investigation-list table {
+  width: 100%;
+  border-collapse: collapse;
+  text-align: left;
+  font-variant-numeric: tabular-nums;
+}
+.investigation-list th,
+.investigation-list td {
+  border-bottom: 1px solid #dce4df;
+  padding: 0.85rem 0.65rem;
+  background: #fff;
+}
+.investigation-list thead th {
+  font-size: 0.8rem;
+  color: #475d54;
+  background: #edf2ef;
+  white-space: nowrap;
+}
+.investigation-list tbody th {
+  max-width: 16rem;
+  overflow-wrap: anywhere;
+  font-weight: normal;
+}
+.investigation-list th span {
+  display: block;
+  margin-top: 0.25rem;
+}
+.investigation-list td button {
+  white-space: nowrap;
+  color: #166744;
+}
+.investigation-list [data-level="FAILED"],
+.investigation-list [data-level="ERROR"],
+.investigation-list [data-level="CRITICAL"] {
+  color: #a03131;
+  font-weight: 650;
+}
+.investigation-list [data-level="FAILED"] {
+  border-color: #efd8d8;
+  background: #fff4f4;
+}
+.investigation-list [data-level="WARNING"] {
+  color: #85520c;
+}
+@media (max-width: 62rem) {
+  .investigation-list table,
+  .investigation-list tbody {
+    display: block;
+  }
+  .investigation-list thead {
+    position: absolute;
+    clip-path: inset(50%);
+    width: 1px;
+    overflow: hidden;
+  }
+  .investigation-list tr {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    border: 1px solid #dce4df;
+    margin-bottom: 1rem;
+  }
+  .investigation-list tbody th,
+  .investigation-list td {
+    border: none;
+    padding: 0.6rem 0.8rem;
+    overflow-wrap: anywhere;
+  }
+  .investigation-list tbody th,
+  .investigation-list td:last-child {
+    grid-column: 1 / -1;
+    max-width: none;
+  }
+  .investigation-list td[data-label]::before {
+    content: attr(data-label);
+    display: block;
+    color: #53665e;
+    font-size: 0.75rem;
+    margin-bottom: 0.25rem;
+  }
+  .investigation-list td button {
+    width: 100%;
+  }
+}
+
+@media (max-width: 40rem) {
+  .investigation-list .filters {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .investigation-list .filters label:last-of-type {
+    grid-column: 1 / -1;
+  }
+}

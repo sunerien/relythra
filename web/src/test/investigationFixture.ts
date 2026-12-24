@@ -148,3 +148,16 @@ export const report = {
     source_type: index ? "RUNTIME" : "PROMETHEUS",
   })),
 };
+
+export const investigationRow = {
+  investigation_id: investigationID,
+  project_slug: "synthetic-shop",
+  service_slug: "checkout-api",
+  environment: "prod",
+  status: "RECEIVED",
+  severity: "ERROR",
+  started_at: "2026-11-18T01:01:00Z",
+  duration_ms: 2300,
+  deployment_candidate_count: 2,
+  report_confidence: null,
+};

@@ -1,16 +1,29 @@
 import { useEffect, useState } from "react";
-import { APIError, readAPI } from "./investigation";
+import { APIError, parseInvestigationPage, readAPI } from "./investigation";
 
 type Resource<T> =
   | { state: "loading" }
   | { state: "ready"; data: T }
   | { state: "error"; status: number };
 
-// A key mismatch immediately hides stale results, even before effect cleanup.
 export function useReadResource<T extends { investigation_id: string }>(
   url: string,
   decode: (value: unknown) => T,
   investigationID: string,
+  expectedEvidenceID?: string,
+) {
+  return useRead(url, decode, investigationID, expectedEvidenceID);
+}
+
+export function useInvestigationList(url: string) {
+  return useRead(url, parseInvestigationPage);
+}
+
+// A key mismatch immediately hides stale results, even before effect cleanup.
+function useRead<T extends object>(
+  url: string,
+  decode: (value: unknown) => T,
+  investigationID?: string,
   expectedEvidenceID?: string,
 ) {
   const [attempt, setAttempt] = useState(0);
@@ -29,7 +42,9 @@ export function useReadResource<T extends { investigation_id: string }>(
     void readAPI(url, decode, controller.signal)
       .then((data) => {
         if (
-          data.investigation_id !== investigationID ||
+          (investigationID !== undefined &&
+            (!("investigation_id" in data) ||
+              data.investigation_id !== investigationID)) ||
           (expectedEvidenceID &&
             (!("id" in data) || data.id !== expectedEvidenceID))
         ) {

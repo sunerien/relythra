@@ -1037,6 +1037,12 @@ func TestReportReadsTraceableEvidenceAndDeployments(t *testing.T) {
 		t.Fatalf("report deployments = %#v, want deployment %s", report.DeploymentEvents, deployment.ID)
 	}
 
+	page, err := repository.ListInvestigations(ctx, InvestigationListFilter{Limit: 1})
+	if err != nil || len(page.Items) != 1 || page.Items[0].InvestigationID != fixture.investigationID ||
+		page.Items[0].DeploymentCandidateCount != 1 || page.Items[0].ReportConfidence != nil {
+		t.Fatalf("expected a candidate but no confidence from a report with mismatched status: %+v, %v", page, err)
+	}
+
 	evidence, err := repository.GetEvidence(ctx, evidenceID)
 	if err != nil {
 		t.Fatalf("get evidence: %v", err)

@@ -31,9 +31,13 @@ RELYTHRA_DATASOURCE_ALLOWED_PORTS=9090 \
 
 - Web：<http://127.0.0.1:5173>
 - API readiness：<http://127.0.0.1:8080/health/ready>
-- API 只读领域端点：`/api/v1/reports/{id}`、`/api/v1/evidence/{id}`、`/api/v1/investigations/{id}`、`/api/v1/investigations/{id}/timeline`、`/api/v1/investigations/{id}/diagnosis`、`/api/v1/investigations/{id}/diagnosis/replay`、`/api/v1/investigations/{id}/diagnosis/report`、`/api/v1/deployments/{id}`
+- API 只读领域端点：`/api/v1/reports/{id}`、`/api/v1/evidence/{id}`、`/api/v1/investigations`、`/api/v1/investigations/{id}`、`/api/v1/investigations/{id}/timeline`、`/api/v1/investigations/{id}/diagnosis`、`/api/v1/investigations/{id}/diagnosis/replay`、`/api/v1/investigations/{id}/diagnosis/report`、`/api/v1/deployments/{id}`
 
-Web 首页提供基础只读调查工作台。输入已有 Investigation UUID，或打开 `/?investigation=<uuid>`，可查看固定规则候选、定性置信等级、证据缺口及 UTC 时间线；时间线支持来源/完整度筛选和每页 50 条分页。点击候选的支持/反证引用或时间线项目，查看 Evidence 的查询、参数、观测摘要、完整度和原始来源。只有不带 userinfo 的绝对 HTTP(S) 引用可点击，其他引用保留为文本。
+Web 首页按开始时间从新到旧列出故障调查，每页 20 条。可组合筛选调查状态、Incident 严重度和服务标识（精确匹配，跨项目可能同名）。点击“查看详情”打开调查，返回列表时保留本次会话中的筛选和页码。列表加载失败时，仍可输入已有 Investigation UUID，或打开 `/?investigation=<uuid>`，可查看固定规则候选、定性置信等级、证据缺口及 UTC 时间线；时间线支持来源/完整度筛选和每页 50 条分页。点击候选的支持/反证引用或时间线项目，查看 Evidence 的查询、参数、观测摘要、完整度和原始来源。只有不带 userinfo 的绝对 HTTP(S) 引用可点击，其他引用保留为文本。
+
+`GET /api/v1/investigations` 仅用于本机或受信单用户网络。此只读接口无需登录，即使不知道 UUID 也能逐页列出所有项目的调查，请勿暴露到公网。可选参数为 `status`、`severity`、`service`、`limit`（默认 20，范围 1–50）和 `before`。将响应中的 `next_before` 原样传给下一页的 `before`，按开始时间和 UUID 降序继续读取。最后一页省略游标。每页读取当前状态，翻页期间状态可能变化。未知、重复或无效参数返回 400。
+
+列表只显示登记一致的服务与环境。耗时从调查开始算到结束或本次查询时间，时间倒置时显示未知。部署候选数按关联 Incident 统计，候选关系不证明因果。置信度只取结果状态与调查一致的已保存正式 Report，缺少匹配报告时显示“暂无报告”。它与详情页的实时诊断、按留存输入复算的历史规则报告分别读取。
 
 顶部调查摘要展示项目、服务、环境、调查生命周期和可选关联告警（状态、级别、摘要、UTC 时间及来源）。摘要、诊断和时间线各自读取、独立失败与重试，切换调查隐藏旧数据。`GET /api/v1/investigations/{id}` 不接受查询参数；通过一个数据库语句读取当前登记状态，字段只包含展示所需信息，不返回 labels、annotations、Webhook payload、SecretRef 或数据源配置。`mapping_status` 只描述调查/Incident/告警的实体关联：`MATCHED` 表示服务与环境一致，`NEEDS_MAPPING` 表示缺失，`CONFLICT` 表示记录间不一致或服务不属于项目（隐藏服务与环境，返回 `mapping_conflict`）。无告警时 `alert=null` 并标记 `alert_not_linked`，不伪造告警。实体映射不证明数据源就绪；告警恢复不代表调查已结束或根因已确认。摘要是当前状态，Evidence 仍是独立的历史观测快照。待映射 Grafana 告警按 ADR 0008 不会自动创建 Investigation，本摘要仅能读取已存在的调查，不能代替待映射告警管理入口。
 
@@ -405,7 +409,7 @@ docker compose --file deploy/compose/compose.yaml up --build
 - Web：<http://localhost:3000>
 - API liveness：<http://localhost:8080/health/live>
 - API readiness：<http://localhost:8080/health/ready>
-- API 只读领域端点：`/api/v1/reports/{id}`、`/api/v1/evidence/{id}`、`/api/v1/investigations/{id}`、`/api/v1/investigations/{id}/timeline`、`/api/v1/investigations/{id}/diagnosis`、`/api/v1/investigations/{id}/diagnosis/replay`、`/api/v1/investigations/{id}/diagnosis/report`、`/api/v1/deployments/{id}`
+- API 只读领域端点：`/api/v1/reports/{id}`、`/api/v1/evidence/{id}`、`/api/v1/investigations`、`/api/v1/investigations/{id}`、`/api/v1/investigations/{id}/timeline`、`/api/v1/investigations/{id}/diagnosis`、`/api/v1/investigations/{id}/diagnosis/replay`、`/api/v1/investigations/{id}/diagnosis/report`、`/api/v1/deployments/{id}`
 - API 数据源映射：<http://localhost:8080/api/v1/data-source-mappings>
 - Worker metrics：<http://localhost:8081/metrics>
 

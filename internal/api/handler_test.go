@@ -451,3 +451,8 @@ func TestInvestigationTimelineAllowsGrafanaSource(t *testing.T) {
 		t.Fatalf("status=%d filter=%+v calls=%d body=%s", response.Code, reader.filter, reader.calls, response.Body.String())
 	}
 }
+
+func (reader *fakeReader) ListInvestigations(context.Context, store.InvestigationListFilter) (store.InvestigationPage, error) {
+	reader.calls++
+	return store.InvestigationPage{}, reader.err
+}
