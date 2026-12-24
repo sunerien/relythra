@@ -16,6 +16,9 @@ const (
 	maxInvestigationTimelineContainerID = 256
 )
 
+// Replay must present the rules with the same order as the Worker's page.
+const timelineEvidenceOrder = "observed_start, observed_end, source_type, entity_type, COALESCE(entity_id, ''), content_hash, id"
+
 type InvestigationTimelineFilter struct {
 	SourceType   string
 	EntityID     string
@@ -86,7 +89,7 @@ func (repository *Postgres) GetInvestigationTimeline(
 	rows, err := tx.QueryContext(ctx, `
 		SELECT `+evidenceColumns+`
 		FROM evidence`+where+fmt.Sprintf(
-		" ORDER BY observed_start, observed_end, source_type, entity_type, COALESCE(entity_id, ''), content_hash, id LIMIT $%d OFFSET $%d",
+		" ORDER BY "+timelineEvidenceOrder+" LIMIT $%d OFFSET $%d",
 		len(pageArguments)-1,
 		len(pageArguments),
 	), pageArguments...)

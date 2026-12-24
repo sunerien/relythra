@@ -7,12 +7,14 @@ import (
 	"fmt"
 	"net/url"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	prometheusconnector "github.com/Weiki886/relythra/internal/connector/prometheus"
 	"github.com/Weiki886/relythra/internal/datasource"
+	"github.com/Weiki886/relythra/internal/diagnosissnapshot"
 	"github.com/Weiki886/relythra/internal/evidence"
 	"github.com/Weiki886/relythra/internal/security/redact"
 	"github.com/Weiki886/relythra/internal/store"
@@ -106,6 +108,14 @@ func TestCollectionWorkerPersistsPrometheusEvidenceBeforeCompletingPostgresJob(t
 	}
 	if !foundRuntime || strings.Contains(string(raw), "registered-template-query") || strings.Contains(string(raw), claimed[0].LeaseToken) {
 		t.Fatal("missing Runtime version or unexpected query/lease in diagnosis")
+	}
+	inputs, err := repository.GetCollectionDiagnosis(ctx, alerts[0].InvestigationID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	replayed, err := diagnosissnapshot.ReplayCollection(ctx, alerts[0].InvestigationID, inputs)
+	if err != nil || replayed.Status != snapshot.Status || !slices.Equal(replayed.InputEvidence, snapshot.InputEvidence) {
+		t.Fatalf("Worker inputs did not replay: %v", err)
 	}
 	foundPrometheus := false
 	for _, item := range timeline.Items {

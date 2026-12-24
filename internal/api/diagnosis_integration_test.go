@@ -19,6 +19,7 @@ import (
 	runtimeconnector "github.com/Weiki886/relythra/internal/connector/runtime"
 	"github.com/Weiki886/relythra/internal/datasource"
 	"github.com/Weiki886/relythra/internal/diagnosis"
+	"github.com/Weiki886/relythra/internal/domain"
 	"github.com/Weiki886/relythra/internal/evidence"
 	"github.com/Weiki886/relythra/internal/security/redact"
 	"github.com/Weiki886/relythra/internal/store"
@@ -83,10 +84,10 @@ func TestDiagnosisFromPersistedConnectorEvidence(t *testing.T) {
 				t.Fatalf("persist logs: created=%v err=%v", created, err)
 			}
 
-			readDiagnosis := func() investigationDiagnosis {
+			readDiagnosis := func(suffix string) investigationDiagnosis {
 				t.Helper()
 				response := serve(NewHandler(repository, discardLogger()), http.MethodGet,
-					"/api/v1/investigations/"+investigationID+"/diagnosis")
+					"/api/v1/investigations/"+investigationID+"/diagnosis"+suffix)
 				if response.Code != http.StatusOK {
 					t.Fatalf("status=%d body=%s", response.Code, response.Body.String())
 				}
@@ -103,7 +104,7 @@ func TestDiagnosisFromPersistedConnectorEvidence(t *testing.T) {
 				}
 				return envelope.Data
 			}
-			result := readDiagnosis()
+			result := readDiagnosis("")
 			if result.InvestigationID != investigationID || result.EvidenceTotal != 2 || result.EvidenceLimit != 100 || result.EvidenceTruncated {
 				t.Fatalf("snapshot metadata = %+v", result)
 			}
@@ -125,6 +126,9 @@ func TestDiagnosisFromPersistedConnectorEvidence(t *testing.T) {
 				t.Fatalf("persisted evidence candidate = %+v", candidate)
 			}
 
+			original := result
+			sealDiagnosisFixture(t, db, repository, original)
+
 			// Non-rule Evidence still counts toward the complete-snapshot cap.
 			metric.TemplateID = "prometheus.service.http_latency"
 			for index := 0; index < 99; index++ {
@@ -133,17 +137,137 @@ func TestDiagnosisFromPersistedConnectorEvidence(t *testing.T) {
 					t.Fatalf("persist extra metric %d: created=%v err=%v", index, created, err)
 				}
 				if index == 97 {
-					result = readDiagnosis()
+					result = readDiagnosis("")
 					if result.EvidenceTotal != 100 || result.EvidenceTruncated || result.Status != diagnosis.StatusCandidatesFound ||
 						len(result.Candidates) != 1 || !reflect.DeepEqual(result.Candidates[0].SupportEvidenceIDs, wantIDs) {
 						t.Fatalf("exactly 100 records = %+v", result)
 					}
 				}
 			}
-			result = readDiagnosis()
+			result = readDiagnosis("")
 			if result.EvidenceTotal != 101 || !result.EvidenceTruncated || result.Status != diagnosis.StatusInconclusive ||
 				len(result.Candidates) != 0 || !reflect.DeepEqual(result.MissingRequirements, []string{"complete_evidence_snapshot"}) {
 				t.Fatalf("101 records = %+v", result)
+			}
+			// The live page is now truncated. Replay must use only the two
+			// original references and the registration saved at completion.
+			if _, err := db.ExecContext(ctx, `UPDATE services SET slug='renamed' WHERE id=$1`, serviceID); err != nil {
+				t.Fatal(err)
+			}
+			if replay := readDiagnosis("/replay"); !reflect.DeepEqual(replay, original) {
+				t.Fatalf("replayed diagnosis changed after late evidence: %+v", replay)
+			}
+		})
+	}
+}
+
+func prepareDiagnosisJob(t *testing.T, db *sql.DB, repository *store.Postgres, id string) (store.InvestigationContext, store.InvestigationCollectionJob) {
+	t.Helper()
+	ctx := context.Background()
+	reg, err := repository.GetInvestigationContext(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(ctx, `INSERT INTO investigation_collection_jobs (investigation_id) VALUES ($1)`, id); err != nil {
+		t.Fatal(err)
+	}
+	jobs, err := repository.ClaimInvestigationCollectionJobs(ctx, 1, time.Minute)
+	if err != nil || len(jobs) != 1 {
+		t.Fatalf("claim job: %v", err)
+	}
+	for _, status := range []domain.InvestigationStatus{domain.InvestigationMatched, domain.InvestigationCollecting, domain.InvestigationHypothesizing, domain.InvestigationVerifying} {
+		updated, err := repository.TransitionInvestigation(ctx, id, reg.Version, status)
+		if err != nil {
+			t.Fatal(err)
+		}
+		reg.Status, reg.Version = updated.Status, updated.Version
+	}
+	return reg, jobs[0]
+}
+
+func sealDiagnosisFixture(t *testing.T, db *sql.DB, repository *store.Postgres, result investigationDiagnosis) {
+	t.Helper()
+	reg, job := prepareDiagnosisJob(t, db, repository, result.InvestigationID)
+	snapshot := &store.CollectionDiagnosis{
+		InvestigationID: result.InvestigationID, ProjectID: reg.Project.ID, ProjectSlug: reg.Project.Slug,
+		ServiceID: reg.Service.ID, ServiceSlug: reg.Service.Slug, Environment: *reg.Environment,
+		RuleSetVersion: result.RuleSetVersion, ThresholdVersion: result.ThresholdVersion, ProofPolicyVersion: result.ProofPolicyVersion,
+		Status: result.Status, InputEvidence: result.InputEvidence, EvidenceTotal: result.EvidenceTotal, EvidenceTruncated: result.EvidenceTruncated,
+	}
+	terminal := domain.InvestigationInsufficientEvidence
+	if result.Status == diagnosis.StatusCandidatesFound {
+		terminal = domain.InvestigationCompleted
+	}
+	if ok, err := repository.FinishInvestigationCollectionJob(context.Background(), job.ID, job.LeaseToken, reg.Version, terminal, snapshot); err != nil || !ok {
+		t.Fatalf("finish diagnosis=%v err=%v", ok, err)
+	}
+}
+
+func TestDiagnosisReplayHistoricalAvailability(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		field  string
+		value  any
+		status int
+		code   string
+	}{
+		{"legacy", "", nil, 404, "not_found"},
+		{"old rules", "rule_set_version", "v0.1.0", 409, "diagnosis_version_unavailable"},
+		{"old thresholds", "threshold_version", "v0.1.0", 409, "diagnosis_version_unavailable"},
+		{"old proof policy", "proof_policy_version", "v0.1.0", 409, "diagnosis_version_unavailable"},
+		{"null count", "evidence_total", nil, 500, "internal_error"},
+		{"null truncation", "evidence_truncated", nil, 500, "internal_error"},
+		{"empty", "evidence_total", 0, 200, ""},
+		{"truncated", "evidence_total", 101, 200, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db := openDiagnosisTestDB(t)
+			ctx := context.Background()
+			id, _ := insertDiagnosisFixture(t, db)
+			repo := store.NewPostgres(db)
+			path := "/api/v1/investigations/" + id + "/diagnosis/replay"
+			handler := NewHandler(repo, discardLogger())
+			assertErrorResponse(t, serve(handler, http.MethodGet, path), http.StatusNotFound, "not_found")
+			reg, _ := prepareDiagnosisJob(t, db, repo, id)
+			if _, err := repo.TransitionInvestigation(ctx, id, reg.Version, domain.InvestigationInsufficientEvidence); err != nil {
+				t.Fatal(err)
+			}
+			// Historical writers can have versions the current Worker cannot emit.
+			var err error
+			var raw []byte
+			if tc.field != "" {
+				saved := map[string]any{
+					"investigation_id": id, "project_id": reg.Project.ID, "project_slug": reg.Project.Slug,
+					"service_id": reg.Service.ID, "service_slug": reg.Service.Slug, "environment": *reg.Environment,
+					"rule_set_version": diagnosis.RuleSetVersion, "threshold_version": diagnosis.RuleSetVersion, "proof_policy_version": diagnosis.ProofPolicyVersion,
+					"status": diagnosis.StatusInconclusive, "input_evidence": []any{}, "evidence_total": 0, "evidence_truncated": tc.value == 101,
+				}
+				saved[tc.field] = tc.value
+				raw, err = json.Marshal(saved)
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			if _, err := db.ExecContext(ctx, `UPDATE investigation_collection_jobs SET status='COMPLETED',lease_token=NULL,
+				locked_until=NULL, diagnosis_snapshot=$2::jsonb WHERE investigation_id=$1`, id, raw); err != nil {
+				t.Fatal(err)
+			}
+			response := serve(handler, http.MethodGet, path)
+			if tc.status != http.StatusOK {
+				assertErrorResponse(t, response, tc.status, tc.code)
+				return
+			}
+			var envelope struct {
+				Data investigationDiagnosis `json:"data"`
+			}
+			if err := json.Unmarshal(response.Body.Bytes(), &envelope); err != nil {
+				t.Fatal(err)
+			}
+			got := envelope.Data
+			if response.Code != http.StatusOK || got.Status != diagnosis.StatusInconclusive || got.EvidenceTotal != tc.value ||
+				got.InputEvidence == nil || len(got.InputEvidence) != 0 || got.EvidenceTruncated != (tc.value == 101) ||
+				slices.Contains(got.MissingRequirements, "complete_evidence_snapshot") != got.EvidenceTruncated {
+				t.Fatalf("invalid historical result: %s", response.Body)
 			}
 		})
 	}
