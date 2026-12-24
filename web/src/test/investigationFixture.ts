@@ -76,3 +76,75 @@ export const diagnosis = {
     },
   ],
 };
+
+const counterID = "ffffffff-ffff-4fff-8fff-ffffffffffff";
+export const report = {
+  report_version: "v1",
+  investigation_id: investigationID,
+  rule_set_version: "v0.54.0",
+  threshold_version: "v0.54.0",
+  proof_policy_version: "v1.16.0",
+  evidence_total: 2,
+  evidence_limit: 100,
+  evidence_truncated: false,
+  input_evidence: [
+    { evidence_id: evidence.id },
+    { evidence_id: counterID, runtime_mapping_version: 9 },
+  ],
+  status: "CANDIDATES_FOUND",
+  analysis_status: "CANDIDATES_FOUND",
+  signal_total: 2,
+  eligible_total: 1,
+  excluded_reasons: ["no_proof_policy"],
+  summary:
+    "Review the ranked hypotheses against their supporting evidence, counterevidence and gaps.",
+  missing_requirements: ["configuration_error_log"],
+  candidates: [
+    {
+      rule_id: diagnosis.candidates[0].rule_id,
+      entity_type: "SERVICE",
+      entity_id: evidence.entity_id,
+      fault_type: "DATABASE_PERFORMANCE",
+      confidence: "LOW",
+      missing_requirements: ["release_causality_unproven"],
+      review:
+        "Compare query latency and slow logs with request volume and host pressure in the same window.",
+      proof: {
+        policy_version: "v1.16.0",
+        fault_type: "DATABASE_PERFORMANCE",
+        confidence: "LOW",
+        support_evidence_ids: [evidence.id],
+        contradict_evidence_ids: [counterID],
+        independent_source_groups: ["prometheus"],
+        independent_source_group_count: 1,
+        reasons: ["partial_evidence"],
+        explanation:
+          "A minimum signal is present, but evidence is partial or comes from fewer than two independent source families.",
+        assessments: [
+          {
+            obligation_id: "service_latency_observed",
+            status: "satisfied",
+            evidence_ids: [evidence.id],
+          },
+          {
+            obligation_id: "resource_and_traffic_alternatives_checked",
+            status: "contradicted",
+            evidence_ids: [counterID],
+          },
+          {
+            obligation_id: "relevant_deployment_change",
+            status: "missing",
+            evidence_ids: [],
+          },
+        ],
+      },
+    },
+  ],
+  timeline: [evidence.id, counterID].map((id, index) => ({
+    evidence_id: id,
+    observed_start: evidence.observed_start,
+    observed_end: evidence.observed_end,
+    completeness: index ? "COMPLETE" : "PARTIAL",
+    source_type: index ? "RUNTIME" : "PROMETHEUS",
+  })),
+};

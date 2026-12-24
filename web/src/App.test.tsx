@@ -10,6 +10,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import App from "./App";
 import {
   diagnosis,
+  report,
   evidence,
   investigationID,
   investigationContext,
@@ -573,5 +574,139 @@ describe("investigation workbench", () => {
     expect(
       await screen.findByText("select duration from queries"),
     ).toBeInTheDocument();
+  });
+});
+
+describe("historical rule report", () => {
+  const path = `/api/v1/investigations/${investigationID}/diagnosis/report`;
+  function openReport() {
+    fireEvent.click(screen.getByRole("button", { name: "历史规则报告" }));
+  }
+  it("loads on demand and opens scoped evidence without changing the live filters", async () => {
+    const fetchMock = mockAPI({ [path]: async () => response(report) });
+    render(<App />);
+    openInvestigation();
+    await screen.findByText("MEDIUM · 定性等级");
+    expect(fetchMock.mock.calls.some(([url]) => url === path)).toBe(false);
+    fireEvent.change(screen.getByLabelText("来源"), {
+      target: { value: "LOKI" },
+    });
+    openReport();
+    expect(await screen.findByText("慢 SQL")).toBeInTheDocument();
+    expect(screen.getByText("映射 v9")).toBeInTheDocument();
+    expect(screen.getByText("service_latency_observed")).toBeInTheDocument();
+    expect(screen.getByText(/对照同一时段的查询延迟/)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "导出 JSON" })).toBeEnabled();
+    expect(
+      screen.getByRole("button", {
+        name: `E02 报告反证 ${report.timeline[1].evidence_id}`,
+      }),
+    ).toBeEnabled();
+    fireEvent.click(
+      screen.getByRole("button", { name: `E01 报告支持证据 ${evidence.id}` }),
+    );
+    expect(await screen.findByText(evidence.query_text)).toBeInTheDocument();
+    expect(
+      screen.getByRole("heading", { name: "Evidence 详情" }),
+    ).toHaveFocus();
+    fireEvent.click(screen.getByRole("button", { name: "实时诊断" }));
+    expect(await screen.findByText("MEDIUM · 定性等级")).toBeInTheDocument();
+    expect(screen.getByLabelText("来源")).toHaveValue("LOKI");
+  });
+
+  it.each([
+    [404, "尚无历史报告"],
+    [409, "历史版本不兼容"],
+    [500, "历史报告加载失败"],
+  ] as const)(
+    "isolates report failure %s and retries only the report",
+    async (status, title) => {
+      let attempts = 0;
+      const fetchMock = mockAPI({
+        [path]: async () =>
+          ++attempts === 1
+            ? response({ detail: "PRIVATE_ERROR" }, status)
+            : response(report),
+      });
+      render(<App />);
+      openInvestigation();
+      openReport();
+      expect(await screen.findByText(title)).toBeInTheDocument();
+      expect(screen.queryByText(/PRIVATE_ERROR/)).not.toBeInTheDocument();
+      expect(screen.getByText("Checkout API")).toBeInTheDocument();
+      const before = fetchMock.mock.calls.length;
+      fireEvent.click(screen.getByRole("button", { name: "重试报告" }));
+      expect(await screen.findByText("慢 SQL")).toBeInTheDocument();
+      expect(fetchMock).toHaveBeenCalledTimes(before + 1);
+    },
+  );
+
+  it.each([
+    [0, "调查完成时没有可用证据。"],
+    [101, "证据超过 100 条上限，当时未执行分析。"],
+  ] as const)(
+    "distinguishes skipped and empty reports (%s inputs)",
+    async (total, message) => {
+      mockAPI({
+        [path]: async () =>
+          response({
+            ...report,
+            status: "INCONCLUSIVE",
+            analysis_status: "INCONCLUSIVE",
+            signal_total: 0,
+            eligible_total: 0,
+            evidence_total: total,
+            evidence_truncated: total > 100,
+            candidates: [],
+            input_evidence: [],
+            timeline: [],
+          }),
+      });
+      render(<App />);
+      openInvestigation();
+      openReport();
+      expect(await screen.findByText(message)).toBeInTheDocument();
+      expect(screen.queryByText("慢 SQL")).not.toBeInTheDocument();
+    },
+  );
+
+  it("does not expose a report from another investigation", async () => {
+    mockAPI({
+      [path]: async () =>
+        response({ ...report, investigation_id: evidence.id }),
+    });
+    render(<App />);
+    openInvestigation();
+    openReport();
+    expect(await screen.findByText("历史报告加载失败")).toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: "导出 JSON" }),
+    ).not.toBeInTheDocument();
+  });
+
+  it("ignores a late report after switching investigation", async () => {
+    let resolveOld: (value: Response) => void = () => {};
+    mockAPI({
+      [path]: () =>
+        new Promise<Response>((resolve) => {
+          resolveOld = resolve;
+        }),
+    });
+    render(<App />);
+    openInvestigation();
+    openReport();
+    expect(screen.getByText("正在复算历史规则报告…")).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText("Investigation ID"), {
+      target: { value: evidence.id },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "打开调查" }));
+    await act(async () => {
+      resolveOld(response(report));
+    });
+    expect(screen.getByRole("button", { name: "实时诊断" })).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+    expect(screen.queryByText("慢 SQL")).not.toBeInTheDocument();
   });
 });

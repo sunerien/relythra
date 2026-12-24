@@ -241,6 +241,127 @@ a {
 .alert-title {
   overflow-wrap: anywhere;
 }
+.diagnosis-switch {
+  display: inline-flex;
+  margin: 1.25rem 0 0;
+  border-bottom: 1px solid #cbd5d0;
+}
+.diagnosis-switch button {
+  border: 0;
+  border-bottom: 3px solid transparent;
+  border-radius: 0;
+  background: transparent;
+  padding: 0.7rem 1rem;
+  color: #53635b;
+  font-size: 0.92rem;
+}
+.diagnosis-switch button:hover {
+  background: #edf3ef;
+}
+.diagnosis-switch [aria-pressed="true"] {
+  border-color: #166744;
+  color: #12563a;
+  font-weight: 650;
+}
+.report-error {
+  margin: 1.25rem 0;
+}
+.report {
+  overflow-wrap: anywhere;
+}
+.report-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 3fr) minmax(18rem, 2fr);
+  gap: 1.5rem;
+  align-items: start;
+}
+.report .candidate {
+  border-left-color: #38785e;
+}
+.report-rank {
+  display: inline-grid;
+  place-items: center;
+  width: 1.6rem;
+  height: 1.6rem;
+  margin-right: 0.6rem;
+  color: white;
+  background: #235e47;
+  border-radius: 50%;
+  font-size: 0.84rem;
+}
+.report-citations,
+.report-check,
+.report-history button {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.45rem;
+  font-size: 0.85rem;
+}
+.report-citations > span:not(:first-child) {
+  margin-left: 0.5rem;
+}
+.report-ref {
+  color: #13634a;
+  border: 1px solid #bdd6c9;
+  background: #f0f7f3;
+  border-radius: 4px;
+  padding: 0.4rem 0.5rem;
+}
+.report-review,
+.report details,
+.report-gaps {
+  font-size: 0.88rem;
+}
+.report summary {
+  cursor: pointer;
+  color: #155f46;
+  padding: 0.65rem 0;
+  border-top: 1px solid #e2eae5;
+}
+.report summary:focus-visible {
+  outline: 2px solid #167454;
+  outline-offset: 2px;
+}
+.report-check {
+  margin-top: 0.5rem;
+}
+.report-gaps {
+  color: #77510d;
+}
+.report-history {
+  margin-top: 1rem;
+}
+.report-history h3 {
+  margin: 0;
+}
+.report-history ol {
+  list-style: none;
+  margin: 0.7rem 0 0;
+  padding: 0;
+  max-height: 27rem;
+  overflow-y: auto;
+}
+.report-history li + li {
+  margin-top: 0.4rem;
+}
+.report-history button {
+  width: 100%;
+  padding: 0.65rem;
+  text-align: left;
+  outline-offset: -3px;
+}
+.report-history .muted.mono {
+  flex-basis: 100%;
+  font-size: 0.76rem;
+  color: #53635b;
+}
+.report-versions {
+  border-top: 1px solid #dce4df;
+  margin-top: 1.25rem;
+  padding-top: 1rem;
+  color: #42584d;
+}
 .diagnosis-summary {
   display: flex;
   flex-wrap: wrap;
@@ -460,6 +581,10 @@ pre {
   background: #f4f7f5;
 }
 @media (max-width: 760px) {
+  .report-layout {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 0;
+  }
   .context-layout {
     grid-template-columns: minmax(0, 1fr);
     gap: 0;
