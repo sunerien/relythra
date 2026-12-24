@@ -434,6 +434,24 @@ func runMixedRuntimeDiagnosis(t *testing.T, scenario runtimeScenario) {
 		memoryCandidate.PeerComparison == nil || len(memoryCandidate.PeerComparison.Snapshots) != 1 {
 		t.Fatalf("want %s with %v, got %+v", wantConfidence, wantSupport, memoryCandidate)
 	}
+	if completeRuntime {
+		sealDiagnosisFixture(t, db, repository, envelope.Data)
+		response := serve(NewHandler(repository, discardLogger()), http.MethodGet,
+			"/api/v1/investigations/"+investigationID+"/diagnosis/report")
+		var report struct {
+			Data investigationDiagnosis `json:"data"`
+		}
+		if err := json.Unmarshal(response.Body.Bytes(), &report); err != nil {
+			t.Fatal(err)
+		}
+		data := report.Data
+		if response.Code != http.StatusOK || len(data.Candidates) != 1 || data.Candidates[0].Confidence != wantConfidence ||
+			data.Candidates[0].Proof == nil || !slices.Equal(data.Candidates[0].Proof.SupportEvidenceIDs, wantSupport) ||
+			!slices.Equal(data.InputEvidence, envelope.Data.InputEvidence) ||
+			!slices.Contains(data.InputEvidence, diagnosis.InputEvidence{EvidenceID: evidenceIDsByTemplate["prometheus.runtime.container.memory.v1"], RuntimeMappingVersion: 9}) {
+			t.Fatalf("report lost memory control confidence or mapping version: %s", response.Body)
+		}
+	}
 	peerSnapshot := memoryCandidate.PeerComparison.Snapshots[0]
 	cross := peerSnapshot.CrossReleaseGrowth
 	if isolated {

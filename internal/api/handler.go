@@ -93,6 +93,7 @@ func NewHandlerWithDependencies(
 	mux.HandleFunc("/api/v1/investigations/{id}", apiHandler.getInvestigationContext)
 	mux.HandleFunc("/api/v1/investigations/{id}/timeline", apiHandler.getInvestigationTimeline)
 	mux.HandleFunc("/api/v1/investigations/{id}/diagnosis", apiHandler.getInvestigationDiagnosis)
+	mux.HandleFunc("/api/v1/investigations/{id}/diagnosis/report", apiHandler.getDiagnosisReport)
 	mux.HandleFunc("/api/v1/investigations/{id}/diagnosis/replay", apiHandler.replayInvestigationDiagnosis)
 	mux.HandleFunc("/api/v1/deployments/{id}", apiHandler.getDeployment)
 	mux.HandleFunc("/api/v1/deployment-events/webhook", apiHandler.receiveDeploymentWebhook)

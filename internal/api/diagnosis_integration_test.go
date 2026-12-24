@@ -19,6 +19,7 @@ import (
 	runtimeconnector "github.com/Weiki886/relythra/internal/connector/runtime"
 	"github.com/Weiki886/relythra/internal/datasource"
 	"github.com/Weiki886/relythra/internal/diagnosis"
+	"github.com/Weiki886/relythra/internal/diagnosissnapshot"
 	"github.com/Weiki886/relythra/internal/domain"
 	"github.com/Weiki886/relythra/internal/evidence"
 	"github.com/Weiki886/relythra/internal/security/redact"
@@ -157,6 +158,40 @@ func TestDiagnosisFromPersistedConnectorEvidence(t *testing.T) {
 			if replay := readDiagnosis("/replay"); !reflect.DeepEqual(replay, original) {
 				t.Fatalf("replayed diagnosis changed after late evidence: %+v", replay)
 			}
+			response := serve(NewHandler(repository, discardLogger()), http.MethodGet,
+				"/api/v1/investigations/"+investigationID+"/diagnosis/report")
+			if response.Code != http.StatusOK {
+				t.Fatalf("report status=%d body=%s", response.Code, response.Body)
+			}
+			var report struct {
+				RequestID string                   `json:"request_id"`
+				Data      diagnosissnapshot.Report `json:"data"`
+			}
+			if err := json.Unmarshal(response.Body.Bytes(), &report); err != nil {
+				t.Fatal(err)
+			}
+			data := report.Data
+			if report.RequestID == "" || report.RequestID != response.Header().Get("X-Request-ID") ||
+				data.InvestigationID != investigationID || data.ReportVersion != "v1" || data.Summary == "" ||
+				data.Status != diagnosis.StatusCandidatesFound || data.EligibleTotal != 1 || len(data.Candidates) != 1 ||
+				data.Candidates[0].Confidence != diagnosis.ConfidenceMedium || !reflect.DeepEqual(data.Candidates[0].Proof, candidate.Proof) ||
+				data.RuleSetVersion != original.RuleSetVersion || data.ProofPolicyVersion != original.ProofPolicyVersion ||
+				data.ThresholdVersion != original.ThresholdVersion || !slices.Equal(data.InputEvidence, original.InputEvidence) ||
+				data.EvidenceTotal != 2 || data.EvidenceTruncated || len(data.Timeline) != 2 {
+				t.Fatalf("report did not preserve the sealed proof and inputs: %s", response.Body)
+			}
+			for i, want := range []store.Evidence{logEvidence, metricEvidence} {
+				got := data.Timeline[i]
+				if got.EvidenceID != want.ID || got.SourceType != want.SourceType || got.Completeness != want.Completeness ||
+					!got.ObservedStart.Equal(want.ObservedStart) || !got.ObservedEnd.Equal(want.ObservedEnd) {
+					t.Fatalf("report timeline[%d]=%+v, want %s", i, got, want.ID)
+				}
+			}
+			for _, private := range []string{"private_slow_query_log", metric.Query, metric.SourceReference, "query_parameters", "value_summary", "raw_reference", "project_slug", "service_slug", "lease_token"} {
+				if strings.Contains(response.Body.String(), private) {
+					t.Fatalf("report exposed %s", private)
+				}
+			}
 		})
 	}
 }
@@ -225,9 +260,11 @@ func TestDiagnosisReplayHistoricalAvailability(t *testing.T) {
 			ctx := context.Background()
 			id, _ := insertDiagnosisFixture(t, db)
 			repo := store.NewPostgres(db)
-			path := "/api/v1/investigations/" + id + "/diagnosis/replay"
+			path := "/api/v1/investigations/" + id + "/diagnosis/"
 			handler := NewHandler(repo, discardLogger())
-			assertErrorResponse(t, serve(handler, http.MethodGet, path), http.StatusNotFound, "not_found")
+			for _, view := range []string{"replay", "report"} {
+				assertErrorResponse(t, serve(handler, http.MethodGet, path+view), http.StatusNotFound, "not_found")
+			}
 			reg, _ := prepareDiagnosisJob(t, db, repo, id)
 			if _, err := repo.TransitionInvestigation(ctx, id, reg.Version, domain.InvestigationInsufficientEvidence); err != nil {
 				t.Fatal(err)
@@ -252,22 +289,24 @@ func TestDiagnosisReplayHistoricalAvailability(t *testing.T) {
 				locked_until=NULL, diagnosis_snapshot=$2::jsonb WHERE investigation_id=$1`, id, raw); err != nil {
 				t.Fatal(err)
 			}
-			response := serve(handler, http.MethodGet, path)
-			if tc.status != http.StatusOK {
-				assertErrorResponse(t, response, tc.status, tc.code)
-				return
-			}
-			var envelope struct {
-				Data investigationDiagnosis `json:"data"`
-			}
-			if err := json.Unmarshal(response.Body.Bytes(), &envelope); err != nil {
-				t.Fatal(err)
-			}
-			got := envelope.Data
-			if response.Code != http.StatusOK || got.Status != diagnosis.StatusInconclusive || got.EvidenceTotal != tc.value ||
-				got.InputEvidence == nil || len(got.InputEvidence) != 0 || got.EvidenceTruncated != (tc.value == 101) ||
-				slices.Contains(got.MissingRequirements, "complete_evidence_snapshot") != got.EvidenceTruncated {
-				t.Fatalf("invalid historical result: %s", response.Body)
+			for _, view := range []string{"replay", "report"} {
+				response := serve(handler, http.MethodGet, path+view)
+				if tc.status != http.StatusOK {
+					assertErrorResponse(t, response, tc.status, tc.code)
+					continue
+				}
+				var envelope struct {
+					Data investigationDiagnosis `json:"data"`
+				}
+				if err := json.Unmarshal(response.Body.Bytes(), &envelope); err != nil {
+					t.Fatal(err)
+				}
+				got := envelope.Data
+				if response.Code != http.StatusOK || got.Status != diagnosis.StatusInconclusive || got.EvidenceTotal != tc.value ||
+					got.InputEvidence == nil || len(got.InputEvidence) != 0 || got.EvidenceTruncated != (tc.value == 101) ||
+					slices.Contains(got.MissingRequirements, "complete_evidence_snapshot") != got.EvidenceTruncated {
+					t.Fatalf("invalid historical result: %s", response.Body)
+				}
 			}
 		})
 	}

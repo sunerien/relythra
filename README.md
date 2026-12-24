@@ -31,7 +31,7 @@ RELYTHRA_DATASOURCE_ALLOWED_PORTS=9090 \
 
 - Web：<http://127.0.0.1:5173>
 - API readiness：<http://127.0.0.1:8080/health/ready>
-- API 只读领域端点：`/api/v1/reports/{id}`、`/api/v1/evidence/{id}`、`/api/v1/investigations/{id}`、`/api/v1/investigations/{id}/timeline`、`/api/v1/investigations/{id}/diagnosis`、`/api/v1/investigations/{id}/diagnosis/replay`、`/api/v1/deployments/{id}`
+- API 只读领域端点：`/api/v1/reports/{id}`、`/api/v1/evidence/{id}`、`/api/v1/investigations/{id}`、`/api/v1/investigations/{id}/timeline`、`/api/v1/investigations/{id}/diagnosis`、`/api/v1/investigations/{id}/diagnosis/replay`、`/api/v1/investigations/{id}/diagnosis/report`、`/api/v1/deployments/{id}`
 
 Web 首页提供基础只读调查工作台。输入已有 Investigation UUID，或打开 `/?investigation=<uuid>`，可查看固定规则候选、定性置信等级、证据缺口及 UTC 时间线；时间线支持来源/完整度筛选和每页 50 条分页。点击候选的支持/反证引用或时间线项目，查看 Evidence 的查询、参数、观测摘要、完整度和原始来源。只有不带 userinfo 的绝对 HTTP(S) 引用可点击，其他引用保留为文本。
 
@@ -67,6 +67,15 @@ Web 首页提供基础只读调查工作台。输入已有 Investigation UUID，
 | 清单损坏、证据缺失，或复算的输入引用、映射版本或状态与记录不符 | `500 internal_error`，不返回部分结果 |
 
 Worker 没有保存完整候选正文。该接口返回同版本规则的复算结果，无法证明候选正文与历史输出逐字相同，也不会创建或修改 Report。
+
+**历史规则报告**。`GET /api/v1/investigations/{id}/diagnosis/report` 按上述复算结果生成一份只读报告，沿用复算接口的输入限制和错误码。请求不触发采集、写库或通知。`GET /api/v1/reports/{id}` 仍按报告 ID 读取已持久化的正式 Report。两者使用不同的 ID。
+
+| 复查内容 | 报告字段 |
+| --- | --- |
+| 原始信号和报告结论 | `analysis_status` 和 `signal_total` 来自复算。`eligible_total` 是通过证明评估且评级为 `HIGH`、`MEDIUM` 或 `LOW` 的候选数。没有可列出的候选时，`status` 为 `INCONCLUSIVE`，`candidates` 为空。`summary` 区分空输入、超限跳过和证明不足。 |
+| 候选与依据 | `candidates` 最多列出 3 条假设，按置信等级从高到低排序。同级按故障类型、实体类型、实体 ID、规则 ID 和支持证据 ID 列表升序排列。`proof` 保留证明项、支持与反证引用、独立来源及评级解释。`review` 是固定的人工复查建议。 |
+| 缺口与排除原因 | `missing_requirements` 保留分析缺口。各候选也保留自身缺口。`excluded_reasons` 汇总未评级信号和无法下结论的原因。例如只有重启信号且没有对应证明策略时，复算能发现信号，报告仍会返回 `INCONCLUSIVE`。查看全部原始信号可使用 `/diagnosis/replay`。 |
+| 时间线与版本 | `timeline` 按原时间线顺序列出证据 ID、来源、UTC 观测区间和完整度。通过 `evidence_id` 关联 `input_evidence` 中的 Runtime 映射版本和 `GET /api/v1/evidence/{id}`。`report_version=v1` 标识报告格式和排序，独立于规则集、阈值与证明策略版本。 |
 
 离线复查时，在仓库根目录执行 `go run ./cmd/relythra-replay "$report_dir" slow-sql`。`report_dir` 指向包含 `report.json` 的单轮验收目录，Runtime 场景使用 `runtime`。命令读取版本 2 的演示产物，用本地规则重算并逐字段核对保存的诊断结果。[离线重算步骤与限制](docs/demo.md#离线重算诊断)
 
@@ -392,7 +401,7 @@ docker compose --file deploy/compose/compose.yaml up --build
 - Web：<http://localhost:3000>
 - API liveness：<http://localhost:8080/health/live>
 - API readiness：<http://localhost:8080/health/ready>
-- API 只读领域端点：`/api/v1/reports/{id}`、`/api/v1/evidence/{id}`、`/api/v1/investigations/{id}`、`/api/v1/investigations/{id}/timeline`、`/api/v1/investigations/{id}/diagnosis`、`/api/v1/investigations/{id}/diagnosis/replay`、`/api/v1/deployments/{id}`
+- API 只读领域端点：`/api/v1/reports/{id}`、`/api/v1/evidence/{id}`、`/api/v1/investigations/{id}`、`/api/v1/investigations/{id}/timeline`、`/api/v1/investigations/{id}/diagnosis`、`/api/v1/investigations/{id}/diagnosis/replay`、`/api/v1/investigations/{id}/diagnosis/report`、`/api/v1/deployments/{id}`
 - API 数据源映射：<http://localhost:8080/api/v1/data-source-mappings>
 - Worker metrics：<http://localhost:8081/metrics>
 
