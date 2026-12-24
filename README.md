@@ -43,7 +43,7 @@ Web 首页提供基础只读调查工作台。输入已有 Investigation UUID，
 
 时间线支持 `source_type=GRAFANA`。后端提供 `PersistGrafanaAlertEvidence`，将数据库中与调查所属事件关联的规范告警保存为不可变、脱敏的证据快照；持续触发的告警以触发时间为点事件，恢复后追加结束时间已知的区间快照，同一告警的状态快照共享独立性分组。未映射、缺来源引用或恢复时间未知时标记为 `PARTIAL`。接收告警会保存 Grafana Alert/Incident Evidence 与部署候选快照；Worker 自动调用已映射的 Prometheus、Loki 固定模板；配置完整 Runtime 映射及同作用域底层模板授权后，也自动持久化 8 类 Runtime Evidence。GitHub 映射授权完整模板包并关联部署候选后，Worker 只读采集 Commit、PR、Diff 与依赖文件并写入 GitHub Evidence；无候选和失败情况以结构化 Evidence 缺口呈现。演示 Compose 已配置 Grafana 原生 HMAC Webhook，并在隔离 smoke 中验证真实告警送达；它不代表完整故障诊断链已接通。部署该能力前先执行迁移 `000009`；存在 `GRAFANA` 历史证据时，该迁移拒绝降级以保留数据，回滚应用可以保留扩展后的数据库约束。
 
-`GET /api/v1/investigations/{id}/diagnosis` 对已入库 Evidence 即时执行 v0 固定规则，当前规则集版本为 `v0.52.0`，返回规则集版本、候选实体类型与 ID、支持/反证 Evidence ID、缺口，以及 `evidence_total`、`evidence_limit=100`、`evidence_truncated`。接口不接受查询参数，不触发外部采集或写入假设/报告；一次读取同一数据库快照中的完整时间线，超过 100 条时返回 `INCONCLUSIVE`、空候选与 `complete_evidence_snapshot` 缺口，避免用截断子集下结论。当前规则包括同服务、重叠时间窗内的数据库耗时样本与慢查询模板日志关联，服务级容器内存模板中单个容器同一 Prometheus 序列至少三个严格递增样本形成的增长信号，以及显式 Runtime 映射容器的实例级内存增长与已映射 peer 趋势对照；peer 对照只说明观测窗内是否出现递增趋势，不代表 peer 健康，缺少完整的同一时间窗采样或无法核实双向映射时标记不可比较。该 Runtime 候选按证明义务确定置信等级，并保留内存泄漏因果未证实、peer 健康状态未建立的缺口。固定配置错误 Loki 模板在服务时间窗内命中日志形成的配置错误信号，同一宿主机连续三个采样点上 CPU 与负载同步递增且可用内存递减的资源压力信号，以及明确映射容器的原始启动时间样本显示 incarnation 更新（报告启动时刻晚于前一评估且不晚于当前评估）、同容器 Loki 生命周期日志在两份 Evidence 时间窗交集内且与报告启动时刻相差不超过五分钟时产生的低置信重启信号；该规则不依赖采集器无法唯一判定时留空的 `StartTime`/`InstanceID`。宿主机与容器规则以已持久化的 `RUNTIME` Evidence 为基础，按证明项核对已有的部署、就绪和流量证据，不发起查询。重启候选标记为 `CONTAINER`、置信等级固定 `LOW`，并保留生命周期日志未经核验、独立重启佐证缺失和重启原因未明的缺口；不表示 Docker 已确认重启，也不说明影响、OOM 或发布因果。数据库候选只说明慢查询日志与同类操作的延迟指标相互印证，不能证明具体 SQL 或发布导致故障；内存候选不证明内存泄漏、OOM、重启或根因；配置错误候选不证明日志信号导致告警或服务故障；宿主机候选不证明机器故障、资源耗尽、OOM、应用受影响或发布因果。内存、配置错误和宿主机压力候选由版本化证明引擎给出定性等级，容器重启候选固定为 `LOW`；数据库 `COMPLETE` 配对为 `MEDIUM`，只有 `PARTIAL` 配对时为 `LOW`。`MISSING`、`EXPIRED` 不作为支持证据。没有足够证据时为 `INCONCLUSIVE`；不存在的调查返回 `404`，损坏的规则输入返回通用 `500`。该端点沿用现有只读 API 的本地/受信网络边界。
+`GET /api/v1/investigations/{id}/diagnosis` 对已入库 Evidence 即时执行 v0 固定规则，当前规则集版本为 `v0.53.0`，返回规则集版本、候选实体类型与 ID、支持/反证 Evidence ID、缺口，以及 `evidence_total`、`evidence_limit=100`、`evidence_truncated`。接口不接受查询参数，不触发外部采集或写入假设/报告；一次读取同一数据库快照中的完整时间线，超过 100 条时返回 `INCONCLUSIVE`、空候选与 `complete_evidence_snapshot` 缺口，避免用截断子集下结论。当前规则包括同服务、重叠时间窗内的数据库耗时样本与慢查询模板日志关联，服务级容器内存模板中单个容器同一 Prometheus 序列至少三个严格递增样本形成的增长信号，以及显式 Runtime 映射容器的实例级内存增长与已映射 peer 趋势对照；peer 对照只说明观测窗内是否出现递增趋势，不代表 peer 健康，缺少完整的同一时间窗采样或无法核实双向映射时标记不可比较。该 Runtime 候选按证明义务确定置信等级，并保留内存泄漏因果未证实、peer 健康状态未建立的缺口。固定配置错误 Loki 模板在服务时间窗内命中日志形成的配置错误信号，同一宿主机连续三个采样点上 CPU 与负载同步递增且可用内存递减的资源压力信号，以及明确映射容器的原始启动时间样本显示 incarnation 更新（报告启动时刻晚于前一评估且不晚于当前评估）、同容器 Loki 生命周期日志在两份 Evidence 时间窗交集内且与报告启动时刻相差不超过五分钟时产生的低置信重启信号；该规则不依赖采集器无法唯一判定时留空的 `StartTime`/`InstanceID`。宿主机与容器规则以已持久化的 `RUNTIME` Evidence 为基础，按证明项核对已有的部署、就绪和流量证据，不发起查询。重启候选标记为 `CONTAINER`、置信等级固定 `LOW`，并保留生命周期日志未经核验、独立重启佐证缺失和重启原因未明的缺口；不表示 Docker 已确认重启，也不说明影响、OOM 或发布因果。数据库候选只说明慢查询日志与同类操作的延迟指标相互印证，不能证明具体 SQL 或发布导致故障；内存候选不证明内存泄漏、OOM、重启或根因；配置错误候选不证明日志信号导致告警或服务故障；宿主机候选不证明机器故障、资源耗尽、OOM、应用受影响或发布因果。内存、配置错误和宿主机压力候选由版本化证明引擎给出定性等级，容器重启候选固定为 `LOW`；数据库 `COMPLETE` 配对为 `MEDIUM`，只有 `PARTIAL` 配对时为 `LOW`。`MISSING`、`EXPIRED` 不作为支持证据。没有足够证据时为 `INCONCLUSIVE`；不存在的调查返回 `404`，损坏的规则输入返回通用 `500`。该端点沿用现有只读 API 的本地/受信网络边界。
 
 从规则集 `v0.38.0` 起，宿主机压力候选 `HOST_RESOURCE_PRESSURE_SIGNAL` 会返回 `host_pressure_window`。其中 `start`、`middle`、`end` 是三条曲线共同命中的 UTC 求值时刻，可用 `support_evidence_ids` 逐条回查。
 
@@ -264,7 +264,9 @@ I/O 等待次数无法定位具体 SQL，也无法证明磁盘饱和。
 
 满足时，`proof.reasons` 增加 `sampled_host_and_peer_control`。证明项引用三份宿主机指标及容器内存、就绪、启动时间、OOM 共七份证据。这些指标仍只算一个 Prometheus 来源族，部署记录另计。对照只说明采样中没有同步恶化，不能证明宿主机有充足余量、实例持续健康或发布导致泄漏。
 
-内存增长候选只有在全部证明项满足、支持证据完整、至少两个独立来源族且无显著反证等限制时才可达到 `HIGH`。当前 Runtime 容器证据仍保留抓取时效与实例健康缺口，实际采集路径仍受 `PARTIAL` 的 `LOW` 上限约束。完整证据测试验证的是规则行为。
+从规则集 `v0.53.0` 起，内存证据为 `COMPLETE` 时，诊断还要核对这七份记录各自的原始抓取时效标记。宿主机三项指标须带有 `host_scrape_max_age_seconds=15`，容器内存、启动时间和 OOM 须带有 `container_scrape_max_age_seconds=15`，就绪探测须带有 `readiness_scrape_max_age_seconds=15`。即便采样网格完整，只要有一份标记缺失或不符合上述约束，原本通过的对照就会变为 `missing`。此时 `proof.reasons` 增加 `memory_control_scrape_timing_unverified`，仍可查看采样趋势，置信度最高为 `MEDIUM`。
+
+只有全部证明项满足、支持证据完整、至少两个独立来源族且无显著反证等条件都成立时，内存增长候选才可达到 `HIGH`。例如，两个不同版本的实例中只有一个在部署后持续增长，随后出现正值 OOM 估算，且流量、宿主机和另一实例的对照均通过。若支持证据中仍有 `PARTIAL`，置信度最高为 `LOW`。
 
 内存候选的 `traffic_spike_checked` 使用 `prometheus.service.request_rate.v1` 的五分钟平均请求速率。新采集 Prometheus Evidence 在查询参数中保存服务与环境，取自已校验请求。检查要求可信注册作用域、已通过单次部署或目标标签核对的完整时序采样，以及同服务 UUID、服务 slug、环境的唯一完整流量证据。各路由必须覆盖内存基线和增长窗口的全部固定步长采样点，增长前至少三个采样值精确相等，增长期间均不高于该基线。流量上升、采样缺口、警告、重复快照及缺作用域的旧证据使该项保持 `missing`。同源指标仍只计一个 Prometheus 来源族。该检查只描述已观察的服务流量，采样间短峰、请求成本变化与容器间负载倾斜仍需进一步证据。Prometheus 查询边界、结果窗口和样本时间统一到毫秒精度，Runtime 同步采用该有效窗口。规范化后折叠的窗口会被拒绝。历史 Evidence 保留原值，无法形成有效网格时继续保留证据缺口。
 
@@ -518,10 +520,24 @@ RELYTHRA_TEST_DATABASE_URL='postgres://user@127.0.0.1:5432/relythra?sslmode=disa
 go test -count=1 ./internal/diagnosis -run '^Test(EvaluateProofsConfidenceMatrix|AnalyzeConfidenceGolden)$'
 ```
 
-- `TestEvaluateProofsConfidenceMatrix` 为四类故障分别列出证明项和证据来源，逐项验证缺失、反证和错误来源。宿主机 `HIGH` 用例直接提供已完成的代码排查结果，只验证证明引擎。当前自动诊断仍无法排除所有更强的代码解释。
+- `TestEvaluateProofsConfidenceMatrix` 为四类故障分别列出证明项和证据来源，逐项验证缺失、反证和错误来源。宿主机 `HIGH` 用例直接提供已完成的代码排查结果，只验证证明引擎。自动诊断的同版本再次部署路径由下方入库测试覆盖。
 - `TestAnalyzeConfidenceGolden` 在同一次调查中重放四类信号。配置变更与重复报错匹配，配置候选为 `HIGH`。慢 SQL 遇到流量突增反证，保留 `MEDIUM`。内存增长和 OOM 估算同源，只能支持 `LOW`。宿主机压力与配置候选竞争，返回 `INCONCLUSIVE`。颠倒证据顺序后，完整诊断 JSON 应保持一致。
 
 调整规则或证明策略时，请对照产品提案的证据矩阵复核[固定预期](internal/diagnosis/testdata/confidence.golden)中的版本、候选顺序、证明项、原因和证据引用。在 PR 中说明每项预期变化的依据。测试不会自动刷新该文件。
+
+要复查四类候选从证据入库到诊断 API 的置信等级和引用，请将 `RELYTHRA_TEST_DATABASE_URL` 指向独立的 PostgreSQL 测试库。以下检查使用受控来源数据，不连接真实监控系统。未设置数据库地址时，测试会跳过。
+
+```bash
+: "${RELYTHRA_TEST_DATABASE_URL:?请先指定独立测试库}"
+go test -count=1 -v ./internal/api -run '^Test(PersistedSlowQueryControls|PersistedConfigurationDependencyChecks|DiagnosisFromPersistedMemoryControl|DiagnosisPersistedHostOOM)$'
+```
+
+| 故障方向 | 入库回放 | 重点核对 |
+| --- | --- | --- |
+| 慢 SQL | `TestPersistedSlowQueryControls` | 宿主机对照完整、探测失败与采集缺口 |
+| 内存增长 | `TestDiagnosisFromPersistedMemoryControl` | 完整对照支持 `HIGH`，仅缺就绪抓取时效标记时为 `MEDIUM` |
+| 配置错误 | `TestPersistedConfigurationDependencyChecks` | 配置键变更与依赖探测结果 |
+| 宿主机压力 | `TestDiagnosisPersistedHostOOM` | 同版本再次部署及同时出现配置错误信号的情形 |
 
 ## 完整冒烟
 

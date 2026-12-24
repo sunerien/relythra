@@ -73,6 +73,13 @@ func hostControlFixture(t *testing.T) AnalysisInput {
 		})
 		input.Evidence = append(input.Evidence, host)
 	}
+	for _, index := range []int{0, 4, 5} {
+		setHostScrapeAge(t, &input.Evidence[index], "container_scrape_max_age_seconds", 15)
+	}
+	setHostScrapeAge(t, &input.Evidence[1], "readiness_scrape_max_age_seconds", 15)
+	for index := 7; index < len(input.Evidence); index++ {
+		setHostScrapeAge(t, &input.Evidence[index], "host_scrape_max_age_seconds", 15)
+	}
 	return input
 }
 
@@ -96,18 +103,11 @@ func TestVerifiedHostControlWithPartialMemory(t *testing.T) {
 			metrics := make(map[queryMetadata][]Evidence)
 			for _, host := range input.Evidence[len(input.Evidence)-3:] {
 				key, _, _ := registeredTemplate(host)
-				var params map[string]any
-				if err := json.Unmarshal(host.QueryParameters, &params); err != nil {
-					t.Fatal(err)
-				}
 				age := 15
 				if key.TemplateID == hostCPUtemplateID {
 					age = tc.age
 				}
-				if age != 0 {
-					params["host_scrape_max_age_seconds"] = age
-				}
-				host.QueryParameters = marshalMemoryRestart(t, params)
+				setHostScrapeAge(t, &host, "host_scrape_max_age_seconds", age)
 				metrics[key] = []Evidence{host}
 			}
 			available := alignedHostMetric(memory, metadata, metrics, hostMemoryTemplateID)
@@ -148,6 +148,41 @@ func TestMemoryHostControl(t *testing.T) {
 	again, err := Analyze(context.Background(), input)
 	if err != nil || !reflect.DeepEqual(result, again) {
 		t.Fatalf("unstable comparison: %v", err)
+	}
+}
+
+func TestMemoryHostControlRequiresVerifiedScrapes(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		index int
+		key   string
+		age   int
+	}{
+		{"memory", 0, "container", 0},
+		{"readiness", 1, "readiness", 0},
+		{"loose readiness", 1, "readiness", 30},
+		{"start", 4, "container", 0},
+		{"oom", 5, "container", 30},
+		{"cpu", 7, "host", 0},
+		{"available", 8, "host", 30},
+		{"load", 9, "host", 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			input := hostControlFixture(t)
+			setHostScrapeAge(t, &input.Evidence[tc.index], tc.key+"_scrape_max_age_seconds", tc.age)
+			result, err := Analyze(context.Background(), input)
+			if err != nil || len(result.Candidates) != 1 {
+				t.Fatalf("unexpected result: %+v, %v", result, err)
+			}
+			c := result.Candidates[0]
+			check := memoryRestartAssessment(t, c, "healthy_peer_or_host_comparison")
+			if c.Confidence != ConfidenceMedium || check.Status != ProofStatusMissing || len(check.EvidenceIDs) != 0 ||
+				slices.Contains(c.Proof.Reasons, "sampled_host_and_peer_control") ||
+				!slices.Contains(c.Proof.Reasons, "memory_control_scrape_timing_unverified") ||
+				c.PeerComparison.Snapshots[0].HostMemoryComparison == nil {
+				t.Fatalf("confidence %s, control %s, reasons %v", c.Confidence, check.Status, c.Proof.Reasons)
+			}
+		})
 	}
 }
 

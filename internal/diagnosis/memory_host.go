@@ -103,6 +103,40 @@ func verifiedHostScrapes(host Evidence) bool {
 	return host.Completeness == "COMPLETE" && json.Unmarshal(host.QueryParameters, &q) == nil && q.MaxAge == prometheusconnector.HostScrapeMaxAgeSeconds
 }
 
+func (s PeerMemorySnapshot) hostControlEvidence(hostIDs []string, items map[string]Evidence) (ids []string, unverified bool) {
+	if len(hostIDs) != 3 || len(s.CrossReleaseGrowth.ControlMetricEvidenceIDs) != 2 {
+		return nil, false
+	}
+	// Preserve sampled comparisons for partial memory, already capped at LOW.
+	if items[s.EvidenceID].Completeness != "PARTIAL" && !s.verifiedControlScrapes(hostIDs, items) {
+		return nil, true
+	}
+	ids = append([]string{s.EvidenceID, s.CrossReleaseGrowth.ReadinessEvidenceID}, s.CrossReleaseGrowth.ControlMetricEvidenceIDs...)
+	return uniqueSorted(append(ids, hostIDs...)), false
+}
+
+// Only the three host curves, three container curves and readiness
+// contribute to this control. A complete evaluation grid alone cannot
+// establish the age of the underlying samples.
+func (s PeerMemorySnapshot) verifiedControlScrapes(hostIDs []string, items map[string]Evidence) bool {
+	memory := items[s.EvidenceID]
+	growth := s.CrossReleaseGrowth
+	if !verifiedContainerMetric(memory) || !freshHostProbe(items[growth.ReadinessEvidenceID], memory) {
+		return false
+	}
+	for _, id := range growth.ControlMetricEvidenceIDs {
+		if !verifiedContainerMetric(items[id]) {
+			return false
+		}
+	}
+	for _, id := range hostIDs {
+		if !verifiedHostScrapes(items[id]) {
+			return false
+		}
+	}
+	return true
+}
+
 // A control checks for a competing trend, not absolute spare capacity.
 // Require every adjacent pair, including the baseline before growth.
 func (available *hostMetricCurve) controlEvidenceIDs(memory Evidence, metadata queryMetadata, metrics map[queryMetadata][]Evidence) []string {

@@ -22,7 +22,7 @@ import (
 )
 
 const (
-	RuleSetVersion               = "v0.52.0"
+	RuleSetVersion               = "v0.53.0"
 	RuleSlowQueryLatency         = "slow-query-latency-correlation.v1"
 	RuleContainerMemoryGrowth    = "container-memory-growth-trend.v1"
 	RuleConfigurationErrorSignal = "configuration-error-log-signal.v1"
@@ -115,7 +115,7 @@ type Candidate struct {
 	latencyLogPairs            []latencyLogEvidencePair
 	latencyIncreaseEvidenceIDs []string
 	memoryRestartWitnesses     []memoryRestartWitness
-	memoryHostControlIDs       []string
+	memoryHostMetricIDs        []string
 }
 
 type memoryRestartWitness struct {
@@ -819,8 +819,7 @@ func Analyze(ctx context.Context, input AnalysisInput) (AnalysisResult, error) {
 				runtimeMemoryCandidates[key] = candidate
 			}
 			if len(hostControlIDs) > 0 && len(growth.ControlMetricEvidenceIDs) > 0 {
-				ids := append([]string{comparison.EvidenceID, growth.ReadinessEvidenceID}, growth.ControlMetricEvidenceIDs...)
-				candidate.memoryHostControlIDs = uniqueSorted(append(ids, hostControlIDs...))
+				candidate.memoryHostMetricIDs = hostControlIDs
 			}
 			candidate.memoryRestartWitnesses = append(candidate.memoryRestartWitnesses,
 				findMemoryRestartWitnesses(memory, metadata, observation.Observation, containerStartChanges, containerRestartEvents)...)
@@ -1046,13 +1045,19 @@ func attachCandidateProof(candidate *Candidate, input AnalysisInput, serviceLate
 		}
 		configurationControlIDs = configurationDependencyEvidenceIDs(candidate.EntityID, configurationChangeIDs, evidenceByID, scope, investigationID)
 	}
+	var memoryControlIDs []string
+	var unverifiedControl bool
 	var deployment *memoryDeploymentWitness
 	var oom *memoryOOMWitness
 	var memoryTrafficIDs, memoryEventIDs, releaseCounterIDs, releaseSupportIDs []string
 	if candidate.FaultType == ProofFaultMemoryLeak {
 		memoryEventIDs = memoryRestartProofEvidenceIDs(candidate.memoryRestartWitnesses)
 		if candidate.PeerComparison != nil && len(candidate.PeerComparison.Snapshots) == 1 {
-			releaseSupportIDs, releaseCounterIDs = candidate.PeerComparison.Snapshots[0].releaseIsolationEvidence()
+			snapshot := candidate.PeerComparison.Snapshots[0]
+			releaseSupportIDs, releaseCounterIDs = snapshot.releaseIsolationEvidence()
+			if len(releaseSupportIDs) > 0 {
+				memoryControlIDs, unverifiedControl = snapshot.hostControlEvidence(candidate.memoryHostMetricIDs, evidenceByID)
+			}
 		}
 		if timeline := findMemoryTimeline(*candidate, evidenceByID, scope, investigationID); timeline != nil {
 			if len(releaseSupportIDs) > 0 {
@@ -1154,8 +1159,8 @@ func attachCandidateProof(candidate *Candidate, input AnalysisInput, serviceLate
 				sort.Strings(candidate.SupportEvidenceIDs)
 			}
 		}
-		if id == "healthy_peer_or_host_comparison" && len(releaseSupportIDs) > 0 {
-			proofIDs = candidate.memoryHostControlIDs
+		if id == "healthy_peer_or_host_comparison" && len(memoryControlIDs) > 0 {
+			proofIDs = memoryControlIDs
 			candidate.SupportEvidenceIDs = appendUnique(candidate.SupportEvidenceIDs, proofIDs...)
 			sort.Strings(candidate.SupportEvidenceIDs)
 		}
@@ -1347,7 +1352,11 @@ func attachCandidateProof(candidate *Candidate, input AnalysisInput, serviceLate
 		sort.Strings(proof.Reasons)
 		proof.Explanation += " Only one observed release label showed growth. Every sampled peer on other labels passed the control checks and had non-increasing memory. This does not establish continuous health, running image identity or deployment causality."
 	}
-	if len(releaseSupportIDs) > 0 && len(candidate.memoryHostControlIDs) > 0 {
+	if unverifiedControl {
+		proof.Reasons = append(proof.Reasons, "memory_control_scrape_timing_unverified")
+		sort.Strings(proof.Reasons)
+		proof.Explanation += " The sampled trends remain visible, but scrape freshness was not verified for every host, container and readiness metric. The comparison cannot support high confidence."
+	} else if len(memoryControlIDs) > 0 {
 		proof.Reasons = append(proof.Reasons, "sampled_host_and_peer_control")
 		sort.Strings(proof.Reasons)
 		proof.Explanation += " On the same host, available memory stayed positive and never fell, and neither CPU usage nor load rose between samples. This comparison does not establish spare capacity or prove a memory leak."
