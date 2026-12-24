@@ -15,6 +15,7 @@ import (
 	runtimeconnector "github.com/Weiki886/relythra/internal/connector/runtime"
 	"github.com/Weiki886/relythra/internal/datasource"
 	"github.com/Weiki886/relythra/internal/diagnosis"
+	"github.com/Weiki886/relythra/internal/diagnosissnapshot"
 	"github.com/Weiki886/relythra/internal/domain"
 	"github.com/Weiki886/relythra/internal/evidence"
 	"github.com/Weiki886/relythra/internal/security/redact"
@@ -31,7 +32,6 @@ const (
 	collectionMaxSeries             = 2
 	collectionMaxPoints             = int(datasource.MaxQueryWindow/collectionQueryStep) + 1
 	collectionRuntimeLines          = 20
-	collectionDiagnosisEvidence     = 100
 	collectionRuntimeBytes          = 32 * 1024
 	collectionGitHubCandidates      = 4 // Four candidates × seven 10s-bounded requests stays below the 10m lease.
 	collectionGitHubMaxFiles        = 4
@@ -273,39 +273,14 @@ func (processor *CollectionProcessor) analyzeInvestigation(
 		return domain.InvestigationFailed, domain.ErrInvalidTransition
 	}
 	timeline, err := processor.repository.GetInvestigationTimeline(
-		ctx, investigation.InvestigationID, store.InvestigationTimelineFilter{}, collectionDiagnosisEvidence, 0,
+		ctx, investigation.InvestigationID, store.InvestigationTimelineFilter{}, diagnosissnapshot.EvidenceLimit, 0,
 	)
 	if err != nil {
 		return domain.InvestigationFailed, err
 	}
-	var analysis diagnosis.AnalysisResult
-	if timeline.HasMore || timeline.Total > len(timeline.Items) {
-		analysis = diagnosis.IncompleteSnapshot()
-	} else {
-		evidenceItems := make([]diagnosis.Evidence, 0, len(timeline.Items))
-		for _, item := range timeline.Items {
-			evidenceItems = append(evidenceItems, diagnosis.Evidence{
-				ID: item.ID, InvestigationID: item.InvestigationID, SourceType: item.SourceType,
-				EntityType: item.EntityType, EntityID: item.EntityID, ObservedStart: item.ObservedStart,
-				ObservedEnd: item.ObservedEnd, QueryParameters: item.QueryParameters,
-				ValueSummary: item.ValueSummary, Completeness: item.Completeness,
-				IndependenceGroup: item.IndependenceGroup,
-			})
-		}
-		var scope *diagnosis.ServiceScope
-		if investigation.MappingStatus == "MATCHED" && investigation.Service != nil && investigation.Environment != nil {
-			scope = &diagnosis.ServiceScope{
-				ProjectSlug:     investigation.Project.Slug,
-				InvestigationID: investigation.InvestigationID, ProjectID: investigation.Project.ID, ServiceID: investigation.Service.ID,
-				ServiceSlug: investigation.Service.Slug, Environment: *investigation.Environment,
-			}
-		}
-		analysis, err = diagnosis.Analyze(ctx, diagnosis.AnalysisInput{
-			InvestigationID: investigation.InvestigationID, Evidence: evidenceItems, Scope: scope,
-		})
-		if err != nil {
-			return domain.InvestigationFailed, err
-		}
+	analysis, err := diagnosissnapshot.Analyze(ctx, investigation.InvestigationID, *investigation, timeline)
+	if err != nil {
+		return domain.InvestigationFailed, err
 	}
 	if investigation.Status == domain.InvestigationHypothesizing {
 		if err := processor.transitionInvestigation(ctx, investigation, domain.InvestigationVerifying); err != nil {

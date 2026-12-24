@@ -5,18 +5,11 @@ import (
 	"net/http"
 
 	"github.com/Weiki886/relythra/internal/diagnosis"
+	"github.com/Weiki886/relythra/internal/diagnosissnapshot"
 	"github.com/Weiki886/relythra/internal/store"
 )
 
-const maxDiagnosisEvidence = 100
-
-type investigationDiagnosis struct {
-	InvestigationID   string `json:"investigation_id"`
-	EvidenceTotal     int    `json:"evidence_total"`
-	EvidenceLimit     int    `json:"evidence_limit"`
-	EvidenceTruncated bool   `json:"evidence_truncated"`
-	diagnosis.AnalysisResult
-}
+type investigationDiagnosis = diagnosissnapshot.Result
 
 func (handler *handler) getInvestigationDiagnosis(w http.ResponseWriter, r *http.Request) {
 	if !requireGET(w, r) {
@@ -30,7 +23,7 @@ func (handler *handler) getInvestigationDiagnosis(w http.ResponseWriter, r *http
 		writeError(w, r, http.StatusBadRequest, "invalid_request", "diagnosis does not accept query parameters")
 		return
 	}
-	timeline, err := handler.reader.GetInvestigationTimeline(r.Context(), id, store.InvestigationTimelineFilter{}, maxDiagnosisEvidence, 0)
+	timeline, err := handler.reader.GetInvestigationTimeline(r.Context(), id, store.InvestigationTimelineFilter{}, diagnosissnapshot.EvidenceLimit, 0)
 	if err != nil {
 		handler.writeStoreError(w, r, err)
 		return
@@ -38,8 +31,8 @@ func (handler *handler) getInvestigationDiagnosis(w http.ResponseWriter, r *http
 	response := investigationDiagnosis{
 		InvestigationID:   id,
 		EvidenceTotal:     timeline.Total,
-		EvidenceLimit:     maxDiagnosisEvidence,
-		EvidenceTruncated: timeline.HasMore || timeline.Total > len(timeline.Items),
+		EvidenceLimit:     diagnosissnapshot.EvidenceLimit,
+		EvidenceTruncated: diagnosissnapshot.Truncated(timeline),
 	}
 	// A selected prefix cannot establish the absence of counterevidence.
 	if response.EvidenceTruncated {
@@ -52,25 +45,7 @@ func (handler *handler) getInvestigationDiagnosis(w http.ResponseWriter, r *http
 		handler.writeStoreError(w, r, err)
 		return
 	}
-	var scope *diagnosis.ServiceScope
-	if registration.InvestigationID == id && registration.MappingStatus == "MATCHED" && registration.Service != nil && registration.Environment != nil {
-		scope = &diagnosis.ServiceScope{
-			ProjectSlug:     registration.Project.Slug,
-			InvestigationID: id, ProjectID: registration.Project.ID, ServiceID: registration.Service.ID,
-			ServiceSlug: registration.Service.Slug, Environment: *registration.Environment,
-		}
-	}
-	items := make([]diagnosis.Evidence, 0, len(timeline.Items))
-	for _, item := range timeline.Items {
-		items = append(items, diagnosis.Evidence{
-			ID: item.ID, InvestigationID: item.InvestigationID,
-			SourceType: item.SourceType, EntityType: item.EntityType, EntityID: item.EntityID,
-			ObservedStart: item.ObservedStart, ObservedEnd: item.ObservedEnd,
-			QueryParameters: item.QueryParameters, ValueSummary: item.ValueSummary,
-			Completeness: item.Completeness, IndependenceGroup: item.IndependenceGroup,
-		})
-	}
-	response.AnalysisResult, err = diagnosis.Analyze(r.Context(), diagnosis.AnalysisInput{InvestigationID: id, Evidence: items, Scope: scope})
+	response.AnalysisResult, err = diagnosissnapshot.Analyze(r.Context(), id, registration, timeline)
 	if err != nil {
 		// Invalid stored input is a server failure, not a malformed client request.
 		handler.writeStoreError(w, r, fmt.Errorf("analyze persisted investigation evidence: %w", err))

@@ -56,6 +56,8 @@ Web 首页提供基础只读调查工作台。输入已有 Investigation UUID，
 
 `evidence_truncated=true` 时，API 和 Worker 都跳过分析，输入清单为空，不能据此推断调查没有证据。[演示验收报告](docs/demo.md#成功验收报告)会核对时间线和诊断清单。该端点反映本次请求所用的代码和输入，不保存 Worker 当时的诊断结果，也不替换历史 Report。
 
+离线复查时，在仓库根目录执行 `go run ./cmd/relythra-replay "$report_dir" slow-sql`。`report_dir` 指向包含 `report.json` 的单轮验收目录，Runtime 场景使用 `runtime`。命令读取版本 2 的演示产物，用本地规则重算并逐字段核对保存的诊断结果。[离线重算步骤与限制](docs/demo.md#离线重算诊断)
+
 从规则集 `v0.38.0` 起，宿主机压力候选 `HOST_RESOURCE_PRESSURE_SIGNAL` 会返回 `host_pressure_window`。其中 `start`、`middle`、`end` 是三条曲线共同命中的 UTC 求值时刻，可用 `support_evidence_ids` 逐条回查。
 
 - 三项指标须属于同一宿主机、采集实例和 Runtime 映射范围。每项都须在这三个连续、等间隔的采样点上满足趋势，且与声明的步长和查询起点对齐。重复时间、缺值和时钟偏差不能用于匹配。旧记录未声明步长时按相邻样本判断，未记录采集实例的历史观测只能与同样未记录实例的历史观测匹配。
