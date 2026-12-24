@@ -284,7 +284,7 @@ func checkPersistedHostPressure(t *testing.T, aligned bool) {
 		return runtimeconnector.Measurement{Samples: samples, SourceReference: "https://prometheus.example.test/private-host-resource-query"}
 	}
 	runtimeResult := runtimeconnector.Result{
-		Runtime: datasource.RuntimeDockerCompose, Service: "checkout", Environment: "test", HostID: "host-1",
+		Runtime: datasource.RuntimeDockerCompose, Service: "checkout", Environment: "test", HostID: "host-1", MappingVersion: 7,
 		Start: start, End: start.Add(5 * time.Minute), Duration: time.Second,
 		Hosts: []runtimeconnector.Host{{HostID: "host-1", Instance: "node:9100",
 			CPU:             measurement([]float64{0.4, 0.7, 0.95}),
@@ -321,6 +321,14 @@ func checkPersistedHostPressure(t *testing.T, aligned bool) {
 		t.Fatal(err)
 	}
 	result := envelope.Data
+	var wantInputs []diagnosis.InputEvidence
+	for _, item := range persisted {
+		wantInputs = append(wantInputs, diagnosis.InputEvidence{EvidenceID: item.ID, RuntimeMappingVersion: 7})
+	}
+	slices.SortFunc(wantInputs, func(a, b diagnosis.InputEvidence) int { return strings.Compare(a.EvidenceID, b.EvidenceID) })
+	if result.EvidenceTotal != len(wantInputs) || !slices.Equal(result.InputEvidence, wantInputs) {
+		t.Fatalf("persisted inputs: %+v, want %+v", result.InputEvidence, wantInputs)
+	}
 	if !aligned {
 		if result.Status != diagnosis.StatusInconclusive || len(result.Candidates) != 0 || !slices.Contains(result.MissingRequirements, "aligned_host_resource_samples") {
 			t.Fatalf("misaligned trends generated host pressure: %+v", result)

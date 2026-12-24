@@ -284,6 +284,10 @@ smoke 失败时，脚本会在系统临时目录（`$TMPDIR`，未设置时为 `
 - `slow-sql-context.json`、`slow-sql-timeline.json`、`slow-sql-diagnosis.json` 保存慢 SQL 场景的快照，包括可核验的 Evidence 引用和原始来源链接。
 - `images.txt` 保存本次 `docker compose images` 输出。镜像 ID 与源 Commit 用于复查本次演示构建。
 
+`report.json` 从 `schema_version=2` 起在每个场景下保存 `rule_set_version`、`proof_policy_version`、`threshold_version` 和按证据 ID 排序的 `input_evidence`。`report.md` 汇总前三个版本及去重后的 Runtime 映射版本。要定位一次映射变更，按清单中每条 `evidence_id` 到对应时间线查 `query_parameters.mapping_version`。旧记录没有正整数版本时，清单省略该字段。不同映射可能具有相同版本号，不能仅凭版本号识别映射。
+
+脚本使用同一提交构建的 API。它会逐条核对两个请求返回的证据 ID 和 Runtime 映射版本，并核对证据总数、候选证明策略和随规则集发布的阈值版本。如果两次读取之间新增了证据、清单错配或缺少版本字段，脚本会停止生成成功报告。此检查仅比对清单和版本，无法证明所有字段来自同一数据库事务。复查旧报告时请保留原始快照和源提交，旧版报告不会自动补写版本。
+
 三轮 `make demo-smoke-repeat` 生成三份报告，卷模式依次为 `clean`、`persistent-first`、`existing-volume`。第一轮初始化独立空卷，第二轮初始化持久项目并保留卷，第三轮复用第二轮的项目、卷和凭据，报告附上复跑前已核验的历史 Investigation ID。历史证据和指标保留、容器重建导致的 cgroup 短暂重叠属于已有卷场景的预期差异；每轮继续执行相同的故障、恢复和证据断言。
 
 Backend、Frontend、基础冒烟和四条场景验收链可以同时启动。各 Compose 任务从同一提交独立构建镜像，不依赖前后端测试产物。基础冒烟执行 `make smoke`。干净环境与持久卷 Job 均使用 `runtime`、`slow-sql` 固定矩阵，形成四条独立演示链。干净环境执行 `RELYTHRA_DEMO_SMOKE_SCENARIO=<scenario> make demo-smoke`；持久卷执行同一场景的 `./scripts/demo-repeat-smoke.sh --persistent-only`，在同一 runner 顺序完成初始化与既有卷复跑，并复用项目、卷和凭据。

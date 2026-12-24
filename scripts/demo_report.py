@@ -61,6 +61,58 @@ def required_text(data, key):
     return value
 
 
+def diagnosis_versions(diagnosis, items):
+    versions = {}
+    for key in ("rule_set_version", "proof_policy_version", "threshold_version"):
+        value = required_text(diagnosis, key)
+        if not re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+", value):
+            raise ValueError(f"invalid diagnosis {key}")
+        versions[key] = value
+
+    if versions["threshold_version"] != versions["rule_set_version"]:
+        raise ValueError("thresholds do not match the compiled rule set")
+    candidates = diagnosis.get("candidates")
+    if not isinstance(candidates, list):
+        raise ValueError("missing diagnosis candidates")
+    for candidate in candidates:
+        if not isinstance(candidate, dict):
+            raise ValueError("invalid diagnosis candidate")
+        if "proof" in candidate:
+            proof = candidate["proof"]
+            if not isinstance(proof, dict) or proof.get("policy_version") != versions["proof_policy_version"]:
+                raise ValueError("candidate proof policy mismatch")
+
+    # Timeline and diagnosis are separate requests. Equal totals alone cannot
+    # show that they describe the same inputs. Rebuild only the public fields.
+    total = diagnosis.get("evidence_total")
+    if type(total) is not int or total != len(items) or diagnosis.get("evidence_truncated") is not False:
+        raise ValueError("diagnosis input count is inconsistent")
+    expected = []
+    seen = set()
+    for item in items:
+        evidence_id = required_text(item, "id")
+        if not valid_id(evidence_id) or evidence_id in seen:
+            raise ValueError("invalid or duplicate timeline Evidence ID")
+        seen.add(evidence_id)
+        ref = {"evidence_id": evidence_id}
+        if item.get("source_type") == "RUNTIME" and item.get("entity_type") == "HOST":
+            params = item.get("query_parameters")
+            if not isinstance(params, dict):
+                raise ValueError("invalid Runtime query metadata")
+            version = params.get("mapping_version", 0)
+            if type(version) is not int or version < 0:
+                raise ValueError("invalid Runtime mapping version")
+            if version:
+                ref["runtime_mapping_version"] = version
+        expected.append(ref)
+    expected.sort(key=lambda ref: ref["evidence_id"])
+    inputs = diagnosis.get("input_evidence")
+    # JSON booleans and floats can compare equal to Python integers.
+    if inputs != expected or any(type(ref.get("runtime_mapping_version", 0)) is not int for ref in inputs):
+        raise ValueError("timeline and diagnosis inputs differ")
+    return {**versions, "input_evidence": expected}
+
+
 def save_report_files(output, report_markdown, report_json, secrets):
     contents = {"report.md": report_markdown, "report.json": report_json}
     for content in contents.values():
@@ -112,8 +164,7 @@ def collect_report(project, output_dir, secret_dir, commit, started_at, mode,
         total = timeline.get("total")
         if not isinstance(items, list) or isinstance(total, bool) or not isinstance(total, int) or total < 0 or total != len(items):
             raise ValueError("acceptance timeline is incomplete")
-        for key in ("status", "rule_set_version"):
-            required_text(diagnosis, key)
+        diagnosis_status = required_text(diagnosis, "status")
         context_status = required_text(context, "status")
         if context_status not in {"COMPLETED", "INSUFFICIENT_EVIDENCE"}:
             raise ValueError("acceptance snapshot contains a non-terminal or failed Investigation")
@@ -135,12 +186,12 @@ def collect_report(project, output_dir, secret_dir, commit, started_at, mode,
             "alert_status": alert_status,
             "evidence_total": timeline["total"],
             "source_counts": sources,
-            "diagnosis_status": diagnosis.get("status"),
-            "rule_set_version": diagnosis.get("rule_set_version"),
+            "diagnosis_status": diagnosis_status,
+            **diagnosis_versions(diagnosis, items),
             "workbench_path": f"/investigations/{investigation_id}",
         }
     report = {
-        "schema_version": 1,
+        "schema_version": 2,
         "result": "smoke_assertions_passed",
         "source_commit": commit,
         "compose_project": project,
@@ -164,6 +215,14 @@ def collect_report(project, output_dir, secret_dir, commit, started_at, mode,
     ]
     for name, item in investigations.items():
         lines.append(f"| {name} | `{item['id']}` | {item['status']} | {item['alert_status']} | {item['evidence_total']} | {item['diagnosis_status']} |")
+    lines.extend(["", "| 场景 | 规则集版本 | 证明策略版本 | 阈值版本 | Runtime 映射版本 |",
+                  "| --- | --- | --- | --- | --- |"])
+    for name, item in investigations.items():
+        mappings = sorted({ref["runtime_mapping_version"] for ref in item["input_evidence"]
+                           if "runtime_mapping_version" in ref})
+        mapping_text = ", ".join(map(str, mappings)) or "未记录"
+        lines.append(f"| {name} | {item['rule_set_version']} | {item['proof_policy_version']} | "
+                     f"{item['threshold_version']} | {mapping_text} |")
     if previous_id:
         lines.extend(["", f"复跑前已核验的历史 Investigation 为 `{previous_id}`。"])
     lines.extend([

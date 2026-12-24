@@ -86,6 +86,14 @@ func TestDiagnosisInsufficientEvidenceAndReadBounds(t *testing.T) {
 				t.Fatal(err)
 			}
 			result := envelope.Data
+			wantInputs := len(timeline.Items)
+			if timeline.HasMore {
+				wantInputs = 0
+			}
+			if result.RuleSetVersion != diagnosis.RuleSetVersion || result.ProofPolicyVersion != diagnosis.ProofPolicyVersion ||
+				result.ThresholdVersion != result.RuleSetVersion || result.InputEvidence == nil || len(result.InputEvidence) != wantInputs {
+				t.Fatalf("unexpected versions or input set: %+v", result)
+			}
 			if test.name == "partial" {
 				if result.Status != diagnosis.StatusCandidatesFound || len(result.Candidates) != 1 || result.Candidates[0].Confidence != diagnosis.ConfidenceLow {
 					t.Fatalf("partial result = %+v", result)
