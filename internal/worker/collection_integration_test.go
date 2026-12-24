@@ -61,6 +61,16 @@ func TestCollectionWorkerPersistsPrometheusEvidenceBeforeCompletingPostgresJob(t
 	if err != nil || len(claimed) != 1 {
 		t.Fatalf("claim collection job=%+v err=%v", claimed, err)
 	}
+	// Missing Runtime data is still a versioned input, even without a candidate.
+	var runtimeID string
+	if err := db.QueryRowContext(ctx, `
+		INSERT INTO evidence (investigation_id,source_type,entity_type,entity_id,observed_start,observed_end,
+			completeness,independence_group,content_hash,query_parameters)
+		VALUES ($1,'RUNTIME','HOST','host-1',now(),now(),'MISSING','runtime',repeat('a',64),
+			'{"template_id":"prometheus.runtime.container.memory.v1","template_version":1,"mapping_version":7}')
+		RETURNING id::text`, alerts[0].InvestigationID).Scan(&runtimeID); err != nil {
+		t.Fatal(err)
+	}
 	connector := &integrationPrometheusQueryer{now: time.Now}
 	processor, err := worker.NewCollectionProcessor(repository, connector, collectionSecretResolverFake{}, filter, worker.CollectionOptions{})
 	if err != nil {
@@ -73,7 +83,8 @@ func TestCollectionWorkerPersistsPrometheusEvidenceBeforeCompletingPostgresJob(t
 		t.Fatalf("Prometheus query count=%d, want 1", connector.calls)
 	}
 	var status string
-	if err := db.QueryRowContext(ctx, `SELECT status FROM investigation_collection_jobs WHERE id=$1`, claimed[0].ID).Scan(&status); err != nil {
+	var raw []byte
+	if err := db.QueryRowContext(ctx, `SELECT status, diagnosis_snapshot FROM investigation_collection_jobs WHERE id=$1`, claimed[0].ID).Scan(&status, &raw); err != nil {
 		t.Fatalf("read collection status: %v", err)
 	}
 	if status != "COMPLETED" {
@@ -82,6 +93,19 @@ func TestCollectionWorkerPersistsPrometheusEvidenceBeforeCompletingPostgresJob(t
 	timeline, err := repository.GetInvestigationTimeline(ctx, alerts[0].InvestigationID, store.InvestigationTimelineFilter{}, 20, 0)
 	if err != nil {
 		t.Fatalf("read persisted Evidence: %v", err)
+	}
+	var snapshot store.CollectionDiagnosis
+	if err := json.Unmarshal(raw, &snapshot); err != nil || len(snapshot.InputEvidence) != timeline.Total || snapshot.EvidenceTotal != timeline.Total {
+		t.Fatalf("stored diagnosis count=%d want=%d err=%v", len(snapshot.InputEvidence), timeline.Total, err)
+	}
+	foundRuntime := false
+	for _, ref := range snapshot.InputEvidence {
+		if ref.EvidenceID == runtimeID && ref.RuntimeMappingVersion == 7 {
+			foundRuntime = true
+		}
+	}
+	if !foundRuntime || strings.Contains(string(raw), "registered-template-query") || strings.Contains(string(raw), claimed[0].LeaseToken) {
+		t.Fatal("missing Runtime version or unexpected query/lease in diagnosis")
 	}
 	foundPrometheus := false
 	for _, item := range timeline.Items {

@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"fmt"
 	"regexp"
 	"time"
@@ -170,7 +171,7 @@ func (repository *Postgres) CompleteInvestigationCollectionJob(
 	return changed == 1, nil
 }
 
-// FinishInvestigationCollectionJob commits the final Investigation state and
+// FinishInvestigationCollectionJob commits the final Investigation state, diagnosis inputs and
 // collection lease together, so a crash cannot leave one complete without the other.
 func (repository *Postgres) FinishInvestigationCollectionJob(
 	ctx context.Context,
@@ -178,10 +179,18 @@ func (repository *Postgres) FinishInvestigationCollectionJob(
 	leaseToken string,
 	expectedVersion int64,
 	terminalStatus domain.InvestigationStatus,
+	snapshot *CollectionDiagnosis,
 ) (bool, error) {
-	if !domain.IsID(jobID) || !domain.IsID(leaseToken) || expectedVersion < 1 ||
-		(terminalStatus != domain.InvestigationCompleted && terminalStatus != domain.InvestigationInsufficientEvidence && terminalStatus != domain.InvestigationFailed) {
+	if !domain.IsID(jobID) || !domain.IsID(leaseToken) || expectedVersion < 1 || !snapshot.validFor(terminalStatus) {
 		return false, ErrInvalidInput
+	}
+	var encoded []byte
+	if snapshot != nil {
+		var err error
+		encoded, err = json.Marshal(snapshot)
+		if err != nil {
+			return false, fmt.Errorf("encode collection diagnosis: %w", err)
+		}
 	}
 	tx, err := repository.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -202,6 +211,9 @@ func (repository *Postgres) FinishInvestigationCollectionJob(
 	if err != nil {
 		return false, fmt.Errorf("lock active investigation collection job: %w", err)
 	}
+	if snapshot != nil && snapshot.InvestigationID != investigationID {
+		return false, ErrInvalidInput
+	}
 	var currentStatus string
 	var currentVersion int64
 	if err := tx.QueryRowContext(ctx, `
@@ -221,12 +233,20 @@ func (repository *Postgres) FinishInvestigationCollectionJob(
 	`, investigationID, terminalStatus); err != nil {
 		return false, fmt.Errorf("persist terminal investigation status: %w", err)
 	}
-	if _, err := tx.ExecContext(ctx, `
+	result, err := tx.ExecContext(ctx, `
 		UPDATE investigation_collection_jobs
-		SET status='COMPLETED', locked_until=NULL, lease_token=NULL, last_error_code=NULL
-		WHERE id=$1 AND status='RUNNING' AND lease_token=$2
-	`, jobID, leaseToken); err != nil {
+		SET status='COMPLETED', locked_until=NULL, lease_token=NULL, last_error_code=NULL, diagnosis_snapshot=$3::jsonb
+		WHERE id=$1 AND status='RUNNING' AND lease_token=$2 AND locked_until > clock_timestamp()
+	`, jobID, leaseToken, encoded)
+	if err != nil {
 		return false, fmt.Errorf("complete investigation collection job: %w", err)
+	}
+	changed, err := result.RowsAffected()
+	if err != nil {
+		return false, fmt.Errorf("count completed investigation collection jobs: %w", err)
+	}
+	if changed != 1 {
+		return false, nil
 	}
 	if err := tx.Commit(); err != nil {
 		return false, fmt.Errorf("commit investigation completion: %w", err)

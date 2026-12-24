@@ -86,6 +86,29 @@ func TestDomainSchemaMigratesAndRollsBack(t *testing.T) {
 		t.Fatalf("insert investigation for failure-transition rollback check: %v", err)
 	}
 	if err := goose.DownContext(ctx, db, "."); err != nil {
+		t.Fatalf("roll back collection diagnosis migration: %v", err)
+	}
+	// Upgrade an actual v12 completion. No historical inputs can be inferred.
+	if _, err := db.ExecContext(ctx, `
+		INSERT INTO investigation_collection_jobs (investigation_id, status)
+		VALUES ($1, 'COMPLETED')
+	`, rollbackInvestigationID); err != nil {
+		t.Fatalf("insert legacy completion: %v", err)
+	}
+	if err := goose.UpContext(ctx, db, "."); err != nil {
+		t.Fatalf("upgrade legacy completion: %v", err)
+	}
+	var unknown bool
+	if err := db.QueryRowContext(ctx, `
+		SELECT diagnosis_snapshot IS NULL FROM investigation_collection_jobs
+		WHERE investigation_id=$1 AND status='COMPLETED'
+	`, rollbackInvestigationID).Scan(&unknown); err != nil || !unknown {
+		t.Fatalf("legacy completion lost or backfilled: unknown=%v err=%v", unknown, err)
+	}
+	if err := goose.DownContext(ctx, db, "."); err != nil {
+		t.Fatalf("roll back with legacy completion: %v", err)
+	}
+	if err := goose.DownContext(ctx, db, "."); err != nil {
 		t.Fatalf("roll back investigation failure transitions migration: %v", err)
 	}
 	if _, err := db.ExecContext(ctx, `
@@ -177,6 +200,7 @@ func TestDomainSchemaMigratesAndRollsBack(t *testing.T) {
 	}
 
 	for _, trigger := range []string{
+		"collection_diagnosis_guard",
 		"deployment_events_touch_updated_at",
 		"investigations_transition_guard",
 		"investigations_touch_updated_at",
@@ -211,6 +235,9 @@ func TestDomainSchemaMigratesAndRollsBack(t *testing.T) {
 	var count int
 
 	assertGrafanaEvidenceSource(t, ctx, db, true)
+	if err := goose.DownContext(ctx, db, "."); err != nil {
+		t.Fatalf("roll back collection diagnosis migration: %v", err)
+	}
 	if err := goose.DownContext(ctx, db, "."); err != nil {
 		t.Fatalf("roll back investigation failure transitions migration: %v", err)
 	}

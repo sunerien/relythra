@@ -56,6 +56,8 @@ Web 首页提供基础只读调查工作台。输入已有 Investigation UUID，
 
 `evidence_truncated=true` 时，API 和 Worker 都跳过分析，输入清单为空，不能据此推断调查没有证据。[演示验收报告](docs/demo.md#成功验收报告)会核对时间线和诊断清单。该端点反映本次请求所用的代码和输入，不保存 Worker 当时的诊断结果，也不替换历史 Report。
 
+从迁移 `000013` 起，新版 Worker 在调查进入 `COMPLETED` 或 `INSUFFICIENT_EVIDENCE` 时，将本次诊断的登记范围、规则与策略版本、输入清单和截断状态写入采集任务的 `diagnosis_snapshot`。后来补采的证据不会改变这份清单。旧任务的 `NULL` 表示没有留存记录，不能当作空输入。该字段仅供内部留存，实时接口仍按当前证据计算。升级时先执行迁移，再更新 Worker。已有清单时保留该列并回退程序，详见 [ADR 0013](docs/adr/0013-collection-diagnosis-inputs.md)。
+
 离线复查时，在仓库根目录执行 `go run ./cmd/relythra-replay "$report_dir" slow-sql`。`report_dir` 指向包含 `report.json` 的单轮验收目录，Runtime 场景使用 `runtime`。命令读取版本 2 的演示产物，用本地规则重算并逐字段核对保存的诊断结果。[离线重算步骤与限制](docs/demo.md#离线重算诊断)
 
 从规则集 `v0.38.0` 起，宿主机压力候选 `HOST_RESOURCE_PRESSURE_SIGNAL` 会返回 `host_pressure_window`。其中 `start`、`middle`、`end` 是三条曲线共同命中的 UTC 求值时刻，可用 `support_evidence_ids` 逐条回查。

@@ -2,10 +2,18 @@ package store
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
+	"reflect"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/pressly/goose/v3"
+
+	"github.com/Weiki886/relythra/internal/diagnosis"
 	"github.com/Weiki886/relythra/internal/domain"
 )
 
@@ -237,7 +245,57 @@ func TestFinishInvestigationCollectionJobAtomicallySetsTerminalStatus(t *testing
 	if err != nil || len(jobs) != 1 || jobs[0].InvestigationID != investigation.InvestigationID {
 		t.Fatalf("claim collection job=%+v err=%v", jobs, err)
 	}
-	completed, err := repository.FinishInvestigationCollectionJob(ctx, jobs[0].ID, jobs[0].LeaseToken, investigation.Version, domain.InvestigationCompleted)
+	job := jobs[0]
+	snapshot := testCollectionDiagnosis(t, repository, investigation)
+	finish := func(token string, version int64, input *CollectionDiagnosis) (bool, error) {
+		return repository.FinishInvestigationCollectionJob(ctx, job.ID, token, version, domain.InvestigationCompleted, input)
+	}
+	if ok, err := finish(job.ID, investigation.Version, snapshot); err != nil || ok {
+		t.Fatalf("stale lease=%v err=%v", ok, err)
+	}
+	if ok, err := finish(job.LeaseToken, investigation.Version-1, snapshot); !errors.Is(err, ErrConflict) || ok {
+		t.Fatalf("stale version=%v err=%v", ok, err)
+	}
+	if ok, err := finish(job.LeaseToken, investigation.Version, nil); !errors.Is(err, ErrInvalidInput) || ok {
+		t.Fatalf("nil snapshot=%v err=%v", ok, err)
+	}
+	if len(snapshot.InputEvidence) == 0 {
+		t.Fatal("expected immutable Grafana evidence")
+	}
+	foreign := fixtureAlertInput(fixture, "other-terminal-alert")
+	foreign.ProjectSlug = input.ProjectSlug
+	other, err := repository.IngestGrafanaAlerts(ctx, []GrafanaAlertInput{foreign}, "other-terminal-request", filter)
+	if err != nil || len(other) != 1 || other[0].InvestigationID == investigation.InvestigationID {
+		t.Fatalf("second investigation: %v", err)
+	}
+	var foreignID string
+	if err := db.QueryRowContext(ctx, `SELECT id::text FROM evidence WHERE investigation_id=$1 LIMIT 1`, other[0].InvestigationID).Scan(&foreignID); err != nil {
+		t.Fatal(err)
+	}
+	for name, mutate := range map[string]func(*CollectionDiagnosis){
+		"wrong service":    func(d *CollectionDiagnosis) { d.ServiceSlug = "other-service" },
+		"wrong mapping":    func(d *CollectionDiagnosis) { d.InputEvidence[0].RuntimeMappingVersion = 7 },
+		"foreign evidence": func(d *CollectionDiagnosis) { d.InputEvidence[0].EvidenceID = foreignID },
+	} {
+		bad := *snapshot
+		bad.InputEvidence = slices.Clone(snapshot.InputEvidence)
+		mutate(&bad)
+		if ok, err := finish(job.LeaseToken, investigation.Version, &bad); err == nil || ok {
+			t.Fatalf("%s accepted", name)
+		}
+		current, err := repository.GetInvestigationContext(ctx, investigation.InvestigationID)
+		if err != nil || current.Status != domain.InvestigationVerifying || current.Version != investigation.Version || current.CompletedAt != nil {
+			t.Fatalf("%s left partial terminal state: %+v err=%v", name, current, err)
+		}
+	}
+	// A later append must not silently enter the already analyzed manifest.
+	if _, err := db.ExecContext(ctx, `
+		INSERT INTO evidence (investigation_id,source_type,entity_type,observed_start,observed_end,
+			completeness,independence_group,content_hash)
+		VALUES ($1,'SYSTEM','SERVICE',now(),now(),'MISSING','late',repeat('b',64))`, investigation.InvestigationID); err != nil {
+		t.Fatal(err)
+	}
+	completed, err := finish(job.LeaseToken, investigation.Version, snapshot)
 	if err != nil || !completed {
 		t.Fatalf("finish collection completed=%v err=%v", completed, err)
 	}
@@ -245,8 +303,77 @@ func TestFinishInvestigationCollectionJobAtomicallySetsTerminalStatus(t *testing
 	if err != nil || result.Status != domain.InvestigationCompleted || result.CompletedAt == nil {
 		t.Fatalf("terminal Investigation=%+v err=%v", result, err)
 	}
-	var jobStatus string
-	if err := db.QueryRowContext(ctx, `SELECT status FROM investigation_collection_jobs WHERE id=$1`, jobs[0].ID).Scan(&jobStatus); err != nil || jobStatus != "COMPLETED" {
-		t.Fatalf("collection job status=%q err=%v, want COMPLETED", jobStatus, err)
+	var status string
+	var raw []byte
+	if err := db.QueryRowContext(ctx, `SELECT status,diagnosis_snapshot FROM investigation_collection_jobs WHERE id=$1`, job.ID).Scan(&status, &raw); err != nil || status != "COMPLETED" {
+		t.Fatalf("job status=%s err=%v", status, err)
+	}
+	var got CollectionDiagnosis
+	if err := json.Unmarshal(raw, &got); err != nil || !reflect.DeepEqual(&got, snapshot) {
+		t.Fatalf("snapshot=%s err=%v", raw, err)
+	}
+	if ok, err := finish(job.LeaseToken, investigation.Version, snapshot); err != nil || ok {
+		t.Fatalf("duplicate finish=%v err=%v", ok, err)
+	}
+	for _, query := range []string{
+		`UPDATE investigation_collection_jobs SET diagnosis_snapshot=NULL WHERE id=$1`,
+		`DELETE FROM investigation_collection_jobs WHERE id=$1`,
+	} {
+		if _, err := db.ExecContext(ctx, query, job.ID); err == nil || !strings.Contains(err.Error(), "immutable") {
+			t.Fatalf("history guard=%v", err)
+		}
+	}
+	if err := goose.DownContext(ctx, db, "."); err == nil || !strings.Contains(err.Error(), "immutable collection diagnosis") {
+		t.Fatalf("downgrade guard=%v", err)
+	}
+}
+
+func TestCollectionDiagnosisRejectsPartialInputLists(t *testing.T) {
+	d := &CollectionDiagnosis{
+		Status: diagnosis.StatusInconclusive, RuleSetVersion: diagnosis.RuleSetVersion,
+		ThresholdVersion: diagnosis.RuleSetVersion, ProofPolicyVersion: diagnosis.ProofPolicyVersion,
+		InputEvidence: []diagnosis.InputEvidence{},
+	}
+	valid := func() bool { return d.validFor(domain.InvestigationInsufficientEvidence) }
+	if !valid() || d.validFor(domain.InvestigationCompleted) {
+		t.Fatal("empty input requires inconclusive status")
+	}
+	d.EvidenceTotal = 101
+	if valid() {
+		t.Fatal("accepted incomplete list")
+	}
+	d.EvidenceTruncated = true
+	if !valid() {
+		t.Fatal("rejected skipped analysis")
+	}
+	ref := diagnosis.InputEvidence{EvidenceID: "543210ab-1234-4567-8123-123456789012"}
+	d.InputEvidence = []diagnosis.InputEvidence{ref}
+	if valid() {
+		t.Fatal("accepted truncated page as input")
+	}
+	d.EvidenceTruncated = false
+	d.EvidenceTotal = 2
+	d.InputEvidence = append(d.InputEvidence, ref)
+	if valid() {
+		t.Fatal("accepted duplicate input")
+	}
+}
+
+func testCollectionDiagnosis(t *testing.T, repository *Postgres, inv InvestigationContext) *CollectionDiagnosis {
+	t.Helper()
+	timeline, err := repository.GetInvestigationTimeline(context.Background(), inv.InvestigationID, InvestigationTimelineFilter{}, 100, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	refs := make([]diagnosis.InputEvidence, len(timeline.Items))
+	for i, item := range timeline.Items {
+		refs[i].EvidenceID = item.ID
+	}
+	slices.SortFunc(refs, func(a, b diagnosis.InputEvidence) int { return strings.Compare(a.EvidenceID, b.EvidenceID) })
+	return &CollectionDiagnosis{
+		InvestigationID: inv.InvestigationID, ProjectID: inv.Project.ID, ProjectSlug: inv.Project.Slug,
+		ServiceID: inv.Service.ID, ServiceSlug: inv.Service.Slug, Environment: *inv.Environment,
+		RuleSetVersion: diagnosis.RuleSetVersion, ThresholdVersion: diagnosis.RuleSetVersion, ProofPolicyVersion: diagnosis.ProofPolicyVersion,
+		Status: diagnosis.StatusCandidatesFound, EvidenceTotal: timeline.Total, InputEvidence: refs,
 	}
 }

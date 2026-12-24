@@ -631,7 +631,7 @@ func TestRemapGrafanaAlertCreatesNewAttemptAfterCompletedInvestigation(t *testin
 	if err != nil || len(jobs) != 1 || jobs[0].InvestigationID != current.InvestigationID {
 		t.Fatalf("claim collection job=%+v err=%v", jobs, err)
 	}
-	completed, err := repository.FinishInvestigationCollectionJob(ctx, jobs[0].ID, jobs[0].LeaseToken, version, domain.InvestigationCompleted)
+	completed, err := repository.FinishInvestigationCollectionJob(ctx, jobs[0].ID, jobs[0].LeaseToken, version, domain.InvestigationCompleted, testCollectionDiagnosis(t, repository, current))
 	if err != nil || !completed {
 		t.Fatalf("complete initial investigation completed=%v err=%v", completed, err)
 	}
@@ -707,7 +707,7 @@ func TestRemapResolvedAlertDoesNotReuseTerminalInvestigationWithOldMapping(t *te
 	if err != nil || len(jobs) != 1 || jobs[0].InvestigationID != current.InvestigationID {
 		t.Fatalf("claim collection job=%+v err=%v", jobs, err)
 	}
-	completed, err := repository.FinishInvestigationCollectionJob(ctx, jobs[0].ID, jobs[0].LeaseToken, version, domain.InvestigationCompleted)
+	completed, err := repository.FinishInvestigationCollectionJob(ctx, jobs[0].ID, jobs[0].LeaseToken, version, domain.InvestigationCompleted, testCollectionDiagnosis(t, repository, current))
 	if err != nil || !completed {
 		t.Fatalf("complete initial investigation completed=%v err=%v", completed, err)
 	}
