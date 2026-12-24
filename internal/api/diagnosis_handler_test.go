@@ -114,6 +114,10 @@ func TestDiagnosisRejectsInvalidRequestsBeforeReadingStore(t *testing.T) {
 		status             int
 	}{
 		{"method", http.MethodPost, diagnosisPath, http.StatusMethodNotAllowed},
+		{"report method", http.MethodPost, diagnosisPath + "/report", http.StatusMethodNotAllowed},
+		{"report id", http.MethodGet, "/api/v1/investigations/invalid/diagnosis/report", http.StatusBadRequest},
+		{"report override", http.MethodGet, diagnosisPath + "/report?limit=1", http.StatusBadRequest},
+		{"report empty query", http.MethodGet, diagnosisPath + "/report?", http.StatusBadRequest},
 		{"replay method", http.MethodPost, diagnosisPath + "/replay", http.StatusMethodNotAllowed},
 		{"replay id", http.MethodGet, "/api/v1/investigations/invalid/diagnosis/replay", http.StatusBadRequest},
 		{"replay input override", http.MethodGet, diagnosisPath + "/replay?evidence_id=" + evidenceID, http.StatusBadRequest},
@@ -198,27 +202,29 @@ func TestDiagnosisReplayUsesOnlyConsistentHistoricalInputs(t *testing.T) {
 			in.Items[0].ValueSummary = json.RawMessage(`{"series":"private-query"}`)
 		},
 	} {
-		t.Run(name, func(t *testing.T) {
-			items := diagnosisTimeline().Items
-			reader := &fakeReader{timeline: diagnosisTimeline(), sealed: store.CollectionDiagnosisInputs{
-				Items: items, Snapshot: store.CollectionDiagnosis{
-					InvestigationID: reportID, ProjectID: deploymentID, ProjectSlug: "checkout", ServiceID: *items[0].EntityID, ServiceSlug: "checkout-api", Environment: "prod",
-					RuleSetVersion: diagnosis.RuleSetVersion, ThresholdVersion: diagnosis.RuleSetVersion, ProofPolicyVersion: diagnosis.ProofPolicyVersion,
-					Status: diagnosis.StatusCandidatesFound, EvidenceTotal: 2, InputEvidence: []diagnosis.InputEvidence{{EvidenceID: evidenceID}, {EvidenceID: deploymentID}},
-				},
-			}}
-			if mutate != nil {
-				mutate(&reader.sealed)
-			}
-			response := serve(NewHandler(reader, discardLogger()), http.MethodGet, diagnosisPath+"/replay")
-			if mutate != nil {
-				assertErrorResponse(t, response, http.StatusInternalServerError, "internal_error")
-			} else if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), diagnosis.StatusCandidatesFound) {
-				t.Fatalf("valid history failed: %s", response.Body)
-			}
-			if reader.calls != 1 || reader.sealedID != reportID || strings.Contains(response.Body.String(), "private-query") {
-				t.Fatal("replay leaked inputs or consulted current context")
-			}
-		})
+		for _, view := range []string{"replay", "report"} {
+			t.Run(view+"/"+name, func(t *testing.T) {
+				items := diagnosisTimeline().Items
+				reader := &fakeReader{timeline: diagnosisTimeline(), sealed: store.CollectionDiagnosisInputs{
+					Items: items, Snapshot: store.CollectionDiagnosis{
+						InvestigationID: reportID, ProjectID: deploymentID, ProjectSlug: "checkout", ServiceID: *items[0].EntityID, ServiceSlug: "checkout-api", Environment: "prod",
+						RuleSetVersion: diagnosis.RuleSetVersion, ThresholdVersion: diagnosis.RuleSetVersion, ProofPolicyVersion: diagnosis.ProofPolicyVersion,
+						Status: diagnosis.StatusCandidatesFound, EvidenceTotal: 2, InputEvidence: []diagnosis.InputEvidence{{EvidenceID: evidenceID}, {EvidenceID: deploymentID}},
+					},
+				}}
+				if mutate != nil {
+					mutate(&reader.sealed)
+				}
+				response := serve(NewHandler(reader, discardLogger()), http.MethodGet, diagnosisPath+"/"+view)
+				if mutate != nil {
+					assertErrorResponse(t, response, http.StatusInternalServerError, "internal_error")
+				} else if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), diagnosis.StatusCandidatesFound) {
+					t.Fatalf("valid history failed: %s", response.Body)
+				}
+				if reader.calls != 1 || reader.sealedID != reportID || strings.Contains(response.Body.String(), "private-query") {
+					t.Fatal("replay leaked inputs or consulted current context")
+				}
+			})
+		}
 	}
 }

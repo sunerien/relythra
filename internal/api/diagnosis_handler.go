@@ -27,18 +27,39 @@ func requireDiagnosisRequest(w http.ResponseWriter, r *http.Request) (string, bo
 	return id, true
 }
 
-func (handler *handler) replayInvestigationDiagnosis(w http.ResponseWriter, r *http.Request) {
+func (handler *handler) historicalInputs(w http.ResponseWriter, r *http.Request) (string, store.CollectionDiagnosisInputs, bool) {
 	id, ok := requireDiagnosisRequest(w, r)
 	if !ok {
-		return
+		return "", store.CollectionDiagnosisInputs{}, false
 	}
 	inputs, err := handler.reader.GetCollectionDiagnosis(r.Context(), id)
 	if errors.Is(err, store.ErrDiagnosisVersionUnavailable) {
 		writeError(w, r, http.StatusConflict, "diagnosis_version_unavailable", "saved diagnosis requires a different rule, threshold or proof policy version")
-		return
+		return "", store.CollectionDiagnosisInputs{}, false
 	}
 	if err != nil {
 		handler.writeStoreError(w, r, err)
+		return "", store.CollectionDiagnosisInputs{}, false
+	}
+	return id, inputs, true
+}
+
+func (handler *handler) getDiagnosisReport(w http.ResponseWriter, r *http.Request) {
+	id, inputs, ok := handler.historicalInputs(w, r)
+	if !ok {
+		return
+	}
+	report, err := diagnosissnapshot.ReplayReport(r.Context(), id, inputs)
+	if err != nil {
+		handler.writeStoreError(w, r, err)
+		return
+	}
+	handler.writeData(w, r, http.StatusOK, report)
+}
+
+func (handler *handler) replayInvestigationDiagnosis(w http.ResponseWriter, r *http.Request) {
+	id, inputs, ok := handler.historicalInputs(w, r)
+	if !ok {
 		return
 	}
 	result, err := diagnosissnapshot.ReplayCollection(r.Context(), id, inputs)
