@@ -303,3 +303,20 @@ Backend、Frontend、基础冒烟和四条场景验收链可以同时启动。�
 快照通过固定 API 路径限时读取，每个文件最多 1 MiB，复用现有脱敏器，目录权限为 `0700`，文件为 `0600`。API 不可用、非成功响应、JSON 不完整、调查归属不符或时间线被截断时，报告阶段返回失败并触发现有故障诊断采集。上下文、时间线和诊断分别读取，时间线分页快照与诊断证据上限继续生效。报告记录各请求读取时的真实状态，`smoke_assertions_passed` 表示报告生成前的脚本断言通过。当前 Worker 仅完成采集任务，Investigation 终态、Agent、截图和 Issue #16 整体验收继续追踪。
 
 慢 SQL 场景的 GitHub 使用隔离的 API 兼容 fixture。CI 在各场景演示步骤成功或失败后分别上传 `demo-smoke-artifacts-clean-<scenario>-<run_id>-<attempt>` 和 `demo-smoke-artifacts-persistent-<scenario>-<run_id>-<attempt>`，保留三天。每个干净环境产物包含一轮报告，每个持久卷产物包含两轮报告，全部成功时共六份单场景报告。报告只包含所选场景的 ID 与快照，默认 all 报告继续包含两个场景。报告生成失败时目录内可能仅有用于排查的部分快照，只有存在 `report.json` 才表示该轮成功报告已写出。日志及报告按公开数据处理，下载与分享前核对内容。
+
+### 离线重算诊断
+
+从可信的 CI 产物或本地演示中选择一轮成功报告。持久卷产物里有两个运行目录，请分别核对。将 `report_dir` 设为直接包含 `report.json` 的目录，在仓库根目录运行对应场景的命令。`all` 报告可分别执行两次。
+
+```bash
+go run ./cmd/relythra-replay "$report_dir" runtime
+go run ./cmd/relythra-replay "$report_dir" slow-sql
+```
+
+已有编译好的 `relythra-replay` 时可直接传入相同的两个参数。编译需要 Go 和项目依赖。重算本身只读本地文件，无需数据库、监控服务或管理凭据。
+
+1. 命令检查 `report.json` 的 `schema_version=2`、场景和规则集、阈值、证明策略版本。旧格式或版本不匹配时停止。请查阅 `source_commit` 确认应使用的规则代码。命令只校验提交号格式，不下载或执行报告指定的代码。
+2. 从 `*-context.json` 读取已匹配的项目和服务登记，从 `*-timeline.json` 读取同一调查的完整第一页，最多 100 条证据。每个文件必须为不超过 1 MiB 的普通文件。缺少文件、符号链接、分页截断、来源统计或映射版本错配都会导致失败。
+3. 使用与 API 和 Worker 相同的输入转换和规则执行诊断。按照 API 的脱敏方式处理输出后，比对 `*-diagnosis.json` 的整个 `data` 对象。字段顺序和请求 ID 不影响结果，数组顺序、诊断缺口、置信等级、证明与引用必须一致。
+
+退出码 0 表示重算一致，`INCONCLUSIVE` 也可以复现。非零退出时请核对报告目录、版本和文件完整性，保留原始产物。此检查无法验证产物来源，也不能恢复脱敏前的原文、重建 Worker 终态事务或证明候选就是故障根因。
