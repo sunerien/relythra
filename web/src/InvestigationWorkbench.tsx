@@ -10,6 +10,7 @@ import {
   parseMetricTrend,
 } from "./investigation";
 import type { Evidence } from "./investigation";
+import DiagnosisReport from "./DiagnosisReport";
 import { useReadResource } from "./useReadResource";
 
 const MetricTrend = lazy(() => import("./MetricTrend"));
@@ -540,6 +541,7 @@ function EvidenceDetail({
 
 export default function InvestigationWorkbench({ id }: { id: string }) {
   const [selected, setSelected] = useState("");
+  const [historical, setHistorical] = useState(false);
   const detailHeading = useRef<HTMLHeadingElement>(null);
   function selectEvidence(evidenceID: string) {
     setSelected(evidenceID);
@@ -549,7 +551,14 @@ export default function InvestigationWorkbench({ id }: { id: string }) {
     <>
       <p className="investigation-reference mono">INVESTIGATION · {id}</p>
       <ContextSummary id={id} />
-      <Diagnosis id={id} onSelect={selectEvidence} />
+      <div className="diagnosis-switch" role="group" aria-label="诊断视图">
+        <button aria-pressed={!historical} onClick={() => setHistorical(false)}>实时诊断</button>
+        <button aria-pressed={historical} onClick={() => setHistorical(true)}>历史规则报告</button>
+      </div>
+      <div hidden={historical}>
+        <Diagnosis id={id} onSelect={selectEvidence} />
+      </div>
+      {historical && <DiagnosisReport id={id} onSelect={selectEvidence} />}
       <div className="evidence-layout">
         <Timeline id={id} selected={selected} onSelect={selectEvidence} />
         <section className="evidence-detail" aria-labelledby="evidence-heading">

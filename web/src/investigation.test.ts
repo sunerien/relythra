@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   parseDiagnosis,
+  parseDiagnosisReport,
   parseEvidence,
   parseTimeline,
   parseInvestigationContext,
@@ -9,6 +10,7 @@ import {
 } from "./investigation";
 import {
   diagnosis,
+  report,
   evidence,
   investigationContext,
   timeline,
@@ -277,5 +279,72 @@ describe("Prometheus Evidence metric trends", () => {
         "2026-11-18T01:05:00Z",
       ),
     ).toThrow("Invalid API response");
+  });
+});
+
+describe("rule report contract", () => {
+  it("exports selected fields only, including mapping versions", () => {
+    const parsed = parseDiagnosisReport({
+      ...report,
+      secret: "ignored",
+      timeline: report.timeline.map((row) => ({
+        ...row,
+        query_text: "ignored",
+      })),
+      candidates: report.candidates.map((item) => ({
+        ...item,
+        proof: { ...item.proof, raw: "ignored" },
+      })),
+    });
+    expect(JSON.parse(JSON.stringify(parsed))).toEqual(report);
+  });
+  it("rejects inconsistent counts, ownership, proof and timeline references", () => {
+    const candidate = report.candidates[0];
+    for (const patch of [
+      { report_version: "v2" },
+      { eligible_total: 2 },
+      { evidence_total: 3 },
+      { evidence_truncated: true },
+      { input_evidence: null },
+      { timeline: [report.timeline[1], report.timeline[1]] },
+      { candidates: [{ ...candidate, confidence: "HIGH" }] },
+      {
+        candidates: [
+          {
+            ...candidate,
+            proof: { ...candidate.proof, policy_version: "old" },
+          },
+        ],
+      },
+      {
+        candidates: [
+          {
+            ...candidate,
+            proof: {
+              ...candidate.proof,
+              support_evidence_ids: [evidence.entity_id],
+            },
+          },
+        ],
+      },
+      {
+        candidates: [
+          {
+            ...candidate,
+            proof: {
+              ...candidate.proof,
+              assessments: [
+                {
+                  obligation_id: "unknown",
+                  status: "satisfied",
+                  evidence_ids: [evidence.entity_id],
+                },
+              ],
+            },
+          },
+        ],
+      },
+    ])
+      expect(() => parseDiagnosisReport({ ...report, ...patch })).toThrow();
   });
 });

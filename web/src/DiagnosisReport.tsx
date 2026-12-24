@@ -1,0 +1,276 @@
+import { parseDiagnosisReport } from "./investigation";
+import { useReadResource } from "./useReadResource";
+
+type Report = ReturnType<typeof parseDiagnosisReport>;
+type Props = { id: string; onSelect: (id: string) => void };
+
+const faults = new Map([
+  ["DATABASE_PERFORMANCE", "慢 SQL"],
+  ["CONFIGURATION_ERROR_LOG_SIGNAL", "配置错误"],
+  ["CONTAINER_MEMORY_GROWTH_SIGNAL", "容器内存增长"],
+  ["HOST_RESOURCE_PRESSURE_SIGNAL", "宿主机资源压力"],
+]);
+
+// Only translate known, fixed recommendations. Preserve new API text verbatim.
+const reviews = new Map([
+  [
+    "Compare query latency and slow logs with request volume and host pressure in the same window.",
+    "对照同一时段的查询延迟、慢查询日志、请求量和宿主机负载。",
+  ],
+  [
+    "Compare container memory with healthy peers and check whether growth preceded the restart or OOM window.",
+    "与健康实例对比容器内存，核对增长是否早于重启或 OOM 窗口。",
+  ],
+  [
+    "Check whether the deployed configuration changed the key named in repeated startup errors.",
+    "检查本次发布是否更改了启动报错中反复出现的配置项。",
+  ],
+  [
+    "Compare host pressure and affected instances with healthy peers and competing code changes.",
+    "对比受影响实例与健康实例的宿主机负载，并核对同期代码变更。",
+  ],
+]);
+
+const exclusions = new Map([
+  ["no_proof_policy", "信号缺少对应的证明策略"],
+  ["conflicting_candidates", "候选之间存在冲突"],
+  ["no_supporting_evidence", "没有支持证据"],
+  ["minimum_proof_obligation_missing", "缺少必要证明项"],
+  ["minimum_proof_obligation_contradicted", "必要证明项存在反证"],
+]);
+
+const checks = { satisfied: "满足", missing: "缺失", contradicted: "存在反证" };
+
+function download(report: Report) {
+  const file = new Blob([JSON.stringify(report, null, 2)], {
+    type: "application/json",
+  });
+  const link = document.createElement("a");
+  link.href = URL.createObjectURL(file);
+  link.download = `relythra-${report.investigation_id}-report.json`;
+  link.click();
+  window.setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+}
+
+function conclusion(report: Report) {
+  if (report.evidence_truncated)
+    return `证据超过 ${report.evidence_limit} 条上限，当时未执行分析。`;
+  if (!report.evidence_total) return "调查完成时没有可用证据。";
+  if (!report.eligible_total) return "没有信号满足最低证明要求，原因仍待核实。";
+  return "候选按置信等级排列，仍需结合支持证据和反证核实。";
+}
+
+function ReportBody({
+  report,
+  onSelect,
+}: {
+  report: Report;
+  onSelect: Props["onSelect"];
+}) {
+  const versions = new Map(
+    report.input_evidence.map((item) => [
+      item.evidence_id,
+      item.runtime_mapping_version,
+    ]),
+  );
+  const refs = new Map(
+    report.timeline.map((item, index) => [
+      item.evidence_id,
+      `E${String(index + 1).padStart(2, "0")}`,
+    ]),
+  );
+  function links(ids: string[], label: string) {
+    return ids.map((id) => (
+      <button
+        key={id}
+        className="report-ref mono"
+        title={id}
+        aria-label={`${refs.get(id)} 报告${label} ${id}`}
+        onClick={() => onSelect(id)}
+      >
+        {refs.get(id)}
+      </button>
+    ));
+  }
+  return (
+    <>
+      <div className="section-heading">
+        <h2 id="report-heading">调查完成时的诊断</h2>
+        <button onClick={() => download(report)}>导出 JSON</button>
+      </div>
+      <div className="diagnosis-summary">
+        <span className={report.eligible_total ? "badge" : "badge warning"}>
+          {report.eligible_total
+            ? `展示 ${report.candidates.length} / ${report.eligible_total} 个候选`
+            : "证据不足 · INCONCLUSIVE"}
+        </span>
+        <span className="muted">
+          {report.signal_total} 条信号 · {report.evidence_total} 条证据
+        </span>
+      </div>
+      <p>{conclusion(report)}</p>
+      <div className="report-layout">
+        <div>
+          {report.candidates.map((item, index) => (
+            <article className="candidate" key={index}>
+              <div className="section-heading">
+                <h3>
+                  <span className="report-rank">{index + 1}</span>
+                  {faults.get(item.fault_type) ?? item.fault_type}
+                </h3>
+                <span className="badge warning">
+                  {item.confidence} · 定性等级
+                </span>
+              </div>
+              <p className="muted mono">
+                {item.entity_type} · {item.entity_id}
+              </p>
+              {item.trigger_change && <p>触发变化 · {item.trigger_change}</p>}
+              <div className="report-citations">
+                <span>支持证据</span>
+                {links(item.proof.support_evidence_ids, "支持证据")}
+                <span>反证</span>
+                {item.proof.contradict_evidence_ids.length
+                  ? links(item.proof.contradict_evidence_ids, "反证")
+                  : "未记录"}
+              </div>
+              <p className="report-review">
+                <strong>复查建议</strong>{" "}
+                {reviews.get(item.review) ?? item.review}
+              </p>
+              <details>
+                <summary>
+                  证明项 {item.proof.assessments.length} · 独立来源{" "}
+                  {item.proof.independent_source_group_count}
+                </summary>
+                <p lang="en">{item.proof.explanation}</p>
+                <p className="mono muted">
+                  {item.rule_id} ·{" "}
+                  {item.proof.independent_source_groups.join(" / ")}
+                </p>
+                {item.proof.assessments.map((check) => (
+                  <div className="report-check" key={check.obligation_id}>
+                    <span
+                      className={
+                        check.status === "satisfied" ? "badge" : "badge warning"
+                      }
+                    >
+                      {checks[check.status]}
+                    </span>
+                    <span className="mono">{check.obligation_id}</span>
+                    {links(check.evidence_ids, check.obligation_id)}
+                  </div>
+                ))}
+                {!!item.proof.reasons.length && (
+                  <p>评级依据 · {item.proof.reasons.join("、")}</p>
+                )}
+                {!!item.missing_requirements.length && (
+                  <p>候选缺口 · {item.missing_requirements.join("、")}</p>
+                )}
+              </details>
+            </article>
+          ))}
+          {(report.missing_requirements.length > 0 ||
+            report.excluded_reasons.length > 0) && (
+            <div className="report-gaps">
+              {!!report.missing_requirements.length && (
+                <p>诊断缺口 · {report.missing_requirements.join("、")}</p>
+              )}
+              {!!report.excluded_reasons.length && (
+                <p>
+                  排除原因 ·{" "}
+                  {report.excluded_reasons
+                    .map((code) => exclusions.get(code) ?? code)
+                    .join("、")}
+                </p>
+              )}
+            </div>
+          )}
+        </div>
+        {report.timeline.length > 0 && (
+          <section className="report-history" aria-label="报告证据">
+            <div className="section-heading">
+              <h3>报告证据</h3>
+              <span className="muted">UTC</span>
+            </div>
+            <ol>
+              {report.timeline.map((item) => (
+                <li key={item.evidence_id}>
+                  <button
+                    onClick={() => onSelect(item.evidence_id)}
+                    title={item.evidence_id}
+                  >
+                    <span className="report-ref mono">
+                      {refs.get(item.evidence_id)}
+                    </span>
+                    <span>{item.source_type}</span>
+                    <span
+                      className={
+                        item.completeness === "COMPLETE"
+                          ? "badge"
+                          : "badge warning"
+                      }
+                    >
+                      {item.completeness}
+                    </span>
+                    {versions.get(item.evidence_id) !== undefined && (
+                      <span className="badge">
+                        映射 v{versions.get(item.evidence_id)}
+                      </span>
+                    )}
+                    <span className="mono muted">
+                      {item.observed_start} – {item.observed_end}
+                    </span>
+                  </button>
+                </li>
+              ))}
+            </ol>
+          </section>
+        )}
+      </div>
+      <p className="report-versions mono">
+        报告 {report.report_version} · 规则 {report.rule_set_version} · 阈值{" "}
+        {report.threshold_version} · 证明策略 {report.proof_policy_version}
+      </p>
+      <p className="muted">
+        报告按调查完成时的输入复算。下方时间线显示当前证据，可能包含后来补采的记录。
+      </p>
+    </>
+  );
+}
+
+export default function DiagnosisReport({ id, onSelect }: Props) {
+  const { resource, retry } = useReadResource(
+    `/api/v1/investigations/${id}/diagnosis/report`,
+    parseDiagnosisReport,
+    id,
+  );
+  if (resource.state === "loading")
+    return <p role="status">正在复算历史规则报告…</p>;
+  if (resource.state === "error") {
+    const [title, message] =
+      resource.status === 404
+        ? ["尚无历史报告", "调查可能尚未完成，或没有留存当时的诊断输入。"]
+        : resource.status === 409
+          ? [
+              "历史版本不兼容",
+              "当前规则、阈值或证明策略与历史版本不同，无法复算。",
+            ]
+          : ["历史报告加载失败", "请稍后重试，或切换到实时诊断。"];
+    return (
+      <div className="failure report-error" role="alert">
+        <strong>{title}</strong>
+        <p>{message}</p>
+        <button onClick={retry}>重试报告</button>
+      </div>
+    );
+  }
+  return (
+    <section
+      className="diagnosis-section report"
+      aria-labelledby="report-heading"
+    >
+      <ReportBody report={resource.data} onSelect={onSelect} />
+    </section>
+  );
+}

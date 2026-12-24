@@ -336,6 +336,116 @@ export function parseDiagnosis(value: unknown) {
   };
 }
 
+// Project the report onto the public v1 fields. The same object is used for
+// display and local JSON export, so never spread the untrusted response.
+export function parseDiagnosisReport(value: unknown) {
+  const row = object(value);
+  const statuses = ["CANDIDATES_FOUND", "INCONCLUSIVE"] as const;
+  const status = choice(row.status, statuses);
+  const analysisStatus = choice(row.analysis_status, statuses);
+  const total = integer(row.evidence_total);
+  const limit = integer(row.evidence_limit);
+  const truncated = boolean(row.evidence_truncated);
+  const signals = integer(row.signal_total);
+  const eligible = integer(row.eligible_total);
+  const policy = text(row.proof_policy_version);
+  const count = truncated ? 0 : total;
+  if (
+    limit !== 100 || truncated !== (total > limit) ||
+    !Array.isArray(row.input_evidence) || row.input_evidence.length !== count ||
+    !Array.isArray(row.timeline) || row.timeline.length !== count ||
+    !Array.isArray(row.candidates) || row.candidates.length !== Math.min(3, eligible) ||
+    eligible > signals || (!count && signals > 0) ||
+    (status === "CANDIDATES_FOUND") !== (eligible > 0) ||
+    (analysisStatus === "CANDIDATES_FOUND") !== (signals > 0)
+  ) return invalid();
+
+  const inputs = list(row.input_evidence, (value) => {
+    const item = object(value);
+    const version = item.runtime_mapping_version;
+    return {
+      evidence_id: id(item.evidence_id),
+      runtime_mapping_version: version === undefined ? undefined : integer(version) || invalid(),
+    };
+  });
+  const members = new Set(inputs.map((item) => item.evidence_id));
+  if (members.size !== count) return invalid();
+  function reference(value: unknown) {
+    const key = id(value);
+    return members.has(key) ? key : invalid();
+  }
+  const timeline = list(row.timeline, (value) => {
+    const item = object(value);
+    const start = timestamp(item.observed_start);
+    const end = timestamp(item.observed_end);
+    if (Date.parse(end) < Date.parse(start)) return invalid();
+    return {
+      evidence_id: reference(item.evidence_id),
+      source_type: choice(item.source_type, sources),
+      completeness: choice(item.completeness, completenessStates),
+      observed_start: start,
+      observed_end: end,
+    };
+  });
+  if (new Set(timeline.map((item) => item.evidence_id)).size !== count)
+    return invalid();
+
+  const candidates = list(row.candidates, (value) => {
+    const candidate = object(value);
+    const entity = choice(candidate.entity_type, ["SERVICE", "HOST", "CONTAINER"] as const);
+    const confidence = choice(candidate.confidence, ["LOW", "MEDIUM", "HIGH"] as const);
+    const fault = text(candidate.fault_type);
+    const proof = object(candidate.proof);
+    const groups = list(proof.independent_source_groups, text);
+    const support = list(proof.support_evidence_ids, reference);
+    if (
+      proof.policy_version !== policy || proof.confidence !== confidence ||
+      proof.fault_type !== fault || proof.independent_source_group_count !== groups.length ||
+      !support.length || !Array.isArray(proof.assessments) || !proof.assessments.length
+    ) return invalid();
+    return {
+      entity_type: entity,
+      entity_id: candidateEntityID(entity, candidate.entity_id),
+      rule_id: text(candidate.rule_id),
+      fault_type: fault,
+      confidence,
+      trigger_change: candidate.trigger_change === undefined ? undefined : text(candidate.trigger_change),
+      missing_requirements: list(candidate.missing_requirements, text),
+      review: text(candidate.review),
+      proof: {
+        confidence, fault_type: fault, policy_version: policy,
+        independent_source_groups: groups,
+        independent_source_group_count: groups.length,
+        support_evidence_ids: support,
+        contradict_evidence_ids: list(proof.contradict_evidence_ids, reference),
+        explanation: text(proof.explanation),
+        reasons: list(proof.reasons, text),
+        assessments: list(proof.assessments, (value) => {
+          const check = object(value);
+          return {
+            obligation_id: text(check.obligation_id),
+            status: choice(check.status, ["satisfied", "missing", "contradicted"] as const),
+            evidence_ids: list(check.evidence_ids, reference),
+          };
+        }),
+      },
+    };
+  });
+  return {
+    investigation_id: id(row.investigation_id),
+    report_version: choice(row.report_version, ["v1"] as const),
+    rule_set_version: text(row.rule_set_version),
+    threshold_version: text(row.threshold_version),
+    proof_policy_version: policy,
+    analysis_status: analysisStatus, status, summary: text(row.summary),
+    signal_total: signals, eligible_total: eligible,
+    evidence_total: total, evidence_limit: limit, evidence_truncated: truncated,
+    excluded_reasons: list(row.excluded_reasons, text),
+    missing_requirements: list(row.missing_requirements, text),
+    input_evidence: inputs, timeline, candidates,
+  };
+}
+
 export class APIError extends Error {
   constructor(public readonly status: number) {
     super("Read request failed");
