@@ -6,13 +6,14 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from demo_report import collect_report
+from demo_report import collect_report, diagnosis_versions
 
 ROOT = Path(__file__).resolve().parent.parent
 RUNTIME_ID = "11111111-1111-4111-8111-111111111111"
 SLOW_ID = "22222222-2222-4222-8222-222222222222"
 PRIOR_ID = "33333333-3333-4333-8333-333333333333"
 COMMIT = "a" * 40
+EVIDENCE_ID = "44444444-4444-4444-8444-444444444444"
 
 
 class DemoReportTests(unittest.TestCase):
@@ -21,10 +22,15 @@ class DemoReportTests(unittest.TestCase):
         context_status = "INSUFFICIENT_EVIDENCE" if investigation_id == RUNTIME_ID else "COMPLETED"
         data = {"investigation_id": investigation_id, "status": context_status, "alert": {"status": "RESOLVED"}}
         if "/timeline" in url:
-            data = {"investigation_id": investigation_id, "items": [], "total": 0, "has_more": False}
+            data = {"investigation_id": investigation_id, "items": [
+                {"id": EVIDENCE_ID, "investigation_id": investigation_id, "source_type": "RUNTIME",
+                 "entity_type": "HOST", "query_parameters": {"mapping_version": 7, "host_id": "private-host"}},
+            ], "total": 1, "has_more": False}
         if "/diagnosis" in url:
             data = {"investigation_id": investigation_id, "status": "INCONCLUSIVE", "candidates": [],
-                    "rule_set_version": "v0.6.0", "evidence_truncated": False}
+                    "rule_set_version": "v0.6.0", "proof_policy_version": "v1.16.0", "threshold_version": "v0.6.0",
+                    "input_evidence": [{"evidence_id": EVIDENCE_ID, "runtime_mapping_version": 7}],
+                    "evidence_total": 1, "evidence_truncated": False}
         Path(output).write_text(json.dumps({"data": data}))
         Path(output).with_suffix(".status.txt").write_text("200")
 
@@ -42,6 +48,7 @@ class DemoReportTests(unittest.TestCase):
                      patch("demo_report.compose_command", return_value=subprocess.CompletedProcess([], 0, b"inventory sha256:123", b"")):
                     output = self.run_report(root, mode, previous)
                 report = json.loads((output / "report.json").read_text())
+                self.assertEqual(report["schema_version"], 2)
                 self.assertEqual(report["source_commit"], COMMIT)
                 self.assertEqual(report["volume_mode"], mode)
                 self.assertEqual(report["previous_investigation_id"], previous or None)
@@ -59,6 +66,75 @@ class DemoReportTests(unittest.TestCase):
                 self.assertIn("GitHub", (output / "report.md").read_text())
                 self.assertEqual(stat.S_IMODE(output.stat().st_mode), 0o700)
                 self.assertTrue(all(stat.S_IMODE(path.stat().st_mode) == 0o600 for path in output.iterdir()))
+
+    def test_input_versions_ignore_timeline_order_and_preserve_unknown_mappings(self):
+        data = {"rule_set_version": "v0.54.0", "threshold_version": "v0.54.0", "proof_policy_version": "v1.16.0",
+                "evidence_truncated": False, "evidence_total": 0, "input_evidence": [], "candidates": []}
+        self.assertEqual(diagnosis_versions(data, [])["input_evidence"], [])
+        items = [
+            {"id": EVIDENCE_ID, "source_type": "RUNTIME", "entity_type": "HOST", "query_parameters": {"mapping_version": 1}},
+            {"id": PRIOR_ID, "source_type": "RUNTIME", "entity_type": "HOST", "query_parameters": {"mapping_version": 0}},
+            {"id": SLOW_ID, "source_type": "PROMETHEUS", "query_parameters": {"mapping_version": 3}},
+            {"id": RUNTIME_ID, "source_type": "RUNTIME", "entity_type": "HOST", "query_parameters": {"mapping_version": 4}},
+        ]
+        data.update(evidence_total=4, input_evidence=[
+            {"evidence_id": RUNTIME_ID, "runtime_mapping_version": 4}, {"evidence_id": SLOW_ID},
+            {"evidence_id": PRIOR_ID}, {"evidence_id": EVIDENCE_ID, "runtime_mapping_version": 1},
+        ])
+        self.assertEqual(diagnosis_versions(data, items)["input_evidence"], data["input_evidence"])
+        for bad_version in (True, 1.0):
+            with self.subTest(version=bad_version), self.assertRaises(ValueError):
+                data["input_evidence"][-1]["runtime_mapping_version"] = bad_version
+                diagnosis_versions(data, items)
+
+    def test_records_versions_and_rejects_other_snapshots(self):
+        for change in ("valid", "id", "mapping", "boolean", "duplicate", "policy", "threshold", "policy-mismatch", "threshold-mismatch", "total", "extra"):
+            def capture(url, output, token, secrets):
+                self.capture(url, output, token, secrets)
+                if "/diagnosis" not in url:
+                    return
+                payload = json.loads(output.read_text())
+                data = payload["data"]
+                inputs = data["input_evidence"]
+                if change == "id":
+                    inputs[0]["evidence_id"] = PRIOR_ID
+                elif change == "mapping":
+                    inputs[0]["runtime_mapping_version"] = 8
+                elif change == "boolean":
+                    inputs[0]["runtime_mapping_version"] = True
+                elif change == "duplicate":
+                    inputs.append(inputs[0])
+                elif change == "policy":
+                    del data["proof_policy_version"]
+                elif change == "threshold":
+                    data["threshold_version"] = "private-host"
+                elif change == "policy-mismatch":
+                    data["candidates"] = [{"proof": {"policy_version": "v0.1.0"}}]
+                elif change == "threshold-mismatch":
+                    data["threshold_version"] = "v0.1.0"
+                elif change == "total":
+                    data["evidence_total"] = 2
+                elif change == "extra":
+                    inputs[0]["private"] = "private-host"
+                output.write_text(json.dumps(payload))
+
+            with self.subTest(change=change), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                with patch("demo_report.collect_http", side_effect=capture), \
+                     patch("demo_report.compose_command", return_value=subprocess.CompletedProcess([], 0, b"images", b"")):
+                    if change != "valid":
+                        with self.assertRaises(ValueError):
+                            self.run_report(root)
+                        self.assertFalse((root / "report/report.json").exists())
+                        continue
+                    output = self.run_report(root)
+                report = json.loads((output / "report.json").read_text())
+                row = report["investigations"]["runtime"]
+                self.assertEqual(row["proof_policy_version"], "v1.16.0")
+                self.assertEqual(row["threshold_version"], "v0.6.0")
+                self.assertEqual(row["input_evidence"], [{"evidence_id": EVIDENCE_ID, "runtime_mapping_version": 7}])
+                self.assertIn("v1.16.0", (output / "report.md").read_text())
+                self.assertNotIn("private-host", json.dumps(report))
 
     def test_single_scenario_report_only_captures_executed_investigation(self):
         for scenario, runtime_id, slow_id in [('runtime', RUNTIME_ID, ''), ('slow-sql', '', SLOW_ID)]:

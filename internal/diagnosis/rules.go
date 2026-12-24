@@ -22,7 +22,7 @@ import (
 )
 
 const (
-	RuleSetVersion               = "v0.53.0"
+	RuleSetVersion               = "v0.54.0"
 	RuleSlowQueryLatency         = "slow-query-latency-correlation.v1"
 	RuleContainerMemoryGrowth    = "container-memory-growth-trend.v1"
 	RuleConfigurationErrorSignal = "configuration-error-log-signal.v1"
@@ -82,11 +82,21 @@ type AnalysisInput struct {
 	Scope           *ServiceScope
 }
 
+// InputEvidence identifies a snapshot member, including inputs that did
+// not support a candidate. Mapping versions belong to individual records.
+type InputEvidence struct {
+	EvidenceID            string `json:"evidence_id"`
+	RuntimeMappingVersion int    `json:"runtime_mapping_version,omitempty"`
+}
+
 type AnalysisResult struct {
-	RuleSetVersion      string      `json:"rule_set_version"`
-	Status              string      `json:"status"`
-	Candidates          []Candidate `json:"candidates"`
-	MissingRequirements []string    `json:"missing_requirements"`
+	RuleSetVersion      string          `json:"rule_set_version"`
+	ProofPolicyVersion  string          `json:"proof_policy_version"`
+	ThresholdVersion    string          `json:"threshold_version"`
+	InputEvidence       []InputEvidence `json:"input_evidence"`
+	Status              string          `json:"status"`
+	Candidates          []Candidate     `json:"candidates"`
+	MissingRequirements []string        `json:"missing_requirements"`
 }
 
 type Candidate struct {
@@ -311,14 +321,27 @@ type containerRestartIdentity struct {
 	containerID string
 }
 
-// Analyze evaluates the bounded v0 slow-query rule without making external calls
-// or attributing the observed symptoms to a deployment.
-func Analyze(ctx context.Context, input AnalysisInput) (AnalysisResult, error) {
-	result := AnalysisResult{
-		RuleSetVersion: RuleSetVersion,
-		Status:         StatusInconclusive,
-		Candidates:     []Candidate{},
+func newAnalysisResult(inputCount int) AnalysisResult {
+	return AnalysisResult{
+		RuleSetVersion:     RuleSetVersion,
+		ProofPolicyVersion: ProofPolicyVersion,
+		// Thresholds are compiled into the rules, with no runtime overrides.
+		ThresholdVersion: RuleSetVersion,
+		InputEvidence:    make([]InputEvidence, inputCount),
+		Status:           StatusInconclusive,
+		Candidates:       []Candidate{},
 	}
+}
+
+// IncompleteSnapshot never represents a selected prefix as analyzed input.
+func IncompleteSnapshot() AnalysisResult {
+	result := newAnalysisResult(0)
+	result.MissingRequirements = []string{"complete_evidence_snapshot"}
+	return result
+}
+
+// Analyze evaluates a complete evidence snapshot without making external calls.
+func Analyze(ctx context.Context, input AnalysisInput) (AnalysisResult, error) {
 	if ctx == nil || !domain.IsID(input.InvestigationID) {
 		return AnalysisResult{}, ErrInvalidInput
 	}
@@ -326,6 +349,7 @@ func Analyze(ctx context.Context, input AnalysisInput) (AnalysisResult, error) {
 		return AnalysisResult{}, err
 	}
 
+	result := newAnalysisResult(len(input.Evidence))
 	seenIDs := make(map[string]struct{}, len(input.Evidence))
 	var latencyEvidence, serviceLatencyEvidence []observedLatency
 	var slowQueryEvidence []slowQueryLog
@@ -342,7 +366,7 @@ func Analyze(ctx context.Context, input AnalysisInput) (AnalysisResult, error) {
 	containerStartChanges := make([]containerStartChange, 0)
 	containerRestartEvents := make([]containerRestartEvent, 0)
 	independenceMismatch := false
-	for _, item := range input.Evidence {
+	for index, item := range input.Evidence {
 		if !domain.IsID(item.ID) || item.InvestigationID != input.InvestigationID {
 			return AnalysisResult{}, ErrInvalidInput
 		}
@@ -350,6 +374,7 @@ func Analyze(ctx context.Context, input AnalysisInput) (AnalysisResult, error) {
 			return AnalysisResult{}, ErrInvalidInput
 		}
 		seenIDs[item.ID] = struct{}{}
+		result.InputEvidence[index].EvidenceID = item.ID
 		if item.ObservedStart.IsZero() || item.ObservedEnd.IsZero() || item.ObservedEnd.Before(item.ObservedStart) {
 			return AnalysisResult{}, ErrInvalidInput
 		}
@@ -362,6 +387,9 @@ func Analyze(ctx context.Context, input AnalysisInput) (AnalysisResult, error) {
 			metadata, recognized, err := registeredTemplate(item)
 			if err != nil {
 				return AnalysisResult{}, err
+			}
+			if metadata.MappingVersion > 0 {
+				result.InputEvidence[index].RuntimeMappingVersion = metadata.MappingVersion
 			}
 			if !recognized || metadata.TemplateVersion != 1 {
 				continue
@@ -1008,6 +1036,9 @@ func Analyze(ctx context.Context, input AnalysisInput) (AnalysisResult, error) {
 			return AnalysisResult{}, err
 		}
 	}
+	slices.SortFunc(result.InputEvidence, func(a, b InputEvidence) int {
+		return strings.Compare(a.EvidenceID, b.EvidenceID)
+	})
 	result.MissingRequirements = sortedKeys(missing)
 	if len(result.Candidates) > 0 {
 		result.Status = StatusCandidatesFound

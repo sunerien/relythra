@@ -278,13 +278,9 @@ func (processor *CollectionProcessor) analyzeInvestigation(
 	if err != nil {
 		return domain.InvestigationFailed, err
 	}
-	analysis := diagnosis.AnalysisResult{
-		RuleSetVersion: diagnosis.RuleSetVersion,
-		Status:         diagnosis.StatusInconclusive,
-		Candidates:     []diagnosis.Candidate{},
-	}
+	var analysis diagnosis.AnalysisResult
 	if timeline.HasMore || timeline.Total > len(timeline.Items) {
-		analysis.MissingRequirements = []string{"complete_evidence_snapshot"}
+		analysis = diagnosis.IncompleteSnapshot()
 	} else {
 		evidenceItems := make([]diagnosis.Evidence, 0, len(timeline.Items))
 		for _, item := range timeline.Items {

@@ -6,8 +6,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"reflect"
 	"slices"
 	"testing"
+	"time"
 )
 
 // Freeze the decisions and their provenance, not the wording of explanations.
@@ -26,10 +28,10 @@ func TestAnalyzeConfidenceGolden(t *testing.T) {
 		t.Fatal(err)
 	}
 	var summary bytes.Buffer
-	fmt.Fprintf(&summary, "%s %s\ngaps %v\n", result.RuleSetVersion, result.Status, result.MissingRequirements)
+	fmt.Fprintf(&summary, "%s %s\npolicy %s thresholds %s\ngaps %v\n", result.RuleSetVersion, result.Status, result.ProofPolicyVersion, result.ThresholdVersion, result.MissingRequirements)
 	for _, c := range result.Candidates {
 		p := c.Proof
-		if p == nil || p.Confidence != c.Confidence || p.FaultType != c.FaultType || c.TriggerChange != "" ||
+		if p == nil || p.PolicyVersion != result.ProofPolicyVersion || p.Confidence != c.Confidence || p.FaultType != c.FaultType || c.TriggerChange != "" ||
 			!slices.Equal(c.SupportEvidenceIDs, p.SupportEvidenceIDs) || !slices.Equal(c.ContradictEvidenceIDs, p.ContradictEvidenceIDs) {
 			t.Fatalf("candidate and proof disagree or attribute a trigger: %+v", c)
 		}
@@ -68,5 +70,51 @@ func TestAnalyzeConfidenceGolden(t *testing.T) {
 	}
 	if !bytes.Equal(original, raw) {
 		t.Fatal("reversing evidence changed the public diagnosis")
+	}
+}
+
+func TestDiagnosisInputVersions(t *testing.T) {
+	start := time.Date(2026, 11, 17, 2, 0, 0, 0, time.UTC)
+	end := start.Add(5 * time.Minute)
+	input := AnalysisInput{InvestigationID: ruleTestInvestigationID}
+	for _, tc := range []struct {
+		template string
+		version  int
+		quality  string
+	}{
+		{hostLoadTemplateID, 0, "MISSING"},
+		{hostCPUtemplateID, 4, "EXPIRED"},
+		{hostMemoryTemplateID, 7, "PARTIAL"},
+	} {
+		item := ruleHostResourceEvidence(t, tc.quality, start, end, map[string][]float64{tc.template: {2, 2, 2}})[0]
+		setHostResourceScope(t, &item, "docker-compose", "checkout-api", "prod", tc.version, "PROMETHEUS")
+		input.Evidence = append(input.Evidence, item)
+	}
+	other := ruleLatencyEvidence(t, latencyEvidenceID, ruleTestInvestigationID, ruleTestServiceID, "COMPLETE", start, end, start.Add(time.Minute))
+	other.QueryParameters = json.RawMessage(`{"template_id":"prometheus.database.query_latency.v1","template_version":1,"mapping_version":99}`)
+	input.Evidence = append(input.Evidence, other)
+
+	want := []map[string]any{
+		{"evidence_id": latencyEvidenceID},
+		{"evidence_id": idForHostTemplate(hostCPUtemplateID), "runtime_mapping_version": float64(4)},
+		{"evidence_id": idForHostTemplate(hostMemoryTemplateID), "runtime_mapping_version": float64(7)},
+		{"evidence_id": idForHostTemplate(hostLoadTemplateID)},
+	}
+	for range 2 {
+		result, err := Analyze(context.Background(), input)
+		if err != nil || result.Status != StatusInconclusive {
+			t.Fatalf("unexpected analysis: %v, %s", err, result.Status)
+		}
+		raw, err := json.Marshal(result)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got struct {
+			Inputs []map[string]any `json:"input_evidence"`
+		}
+		if err := json.Unmarshal(raw, &got); err != nil || !reflect.DeepEqual(got.Inputs, want) {
+			t.Fatalf("unexpected evidence versions: %+v, %v", got.Inputs, err)
+		}
+		slices.Reverse(input.Evidence)
 	}
 }

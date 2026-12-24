@@ -40,15 +40,10 @@ func (handler *handler) getInvestigationDiagnosis(w http.ResponseWriter, r *http
 		EvidenceTotal:     timeline.Total,
 		EvidenceLimit:     maxDiagnosisEvidence,
 		EvidenceTruncated: timeline.HasMore || timeline.Total > len(timeline.Items),
-		AnalysisResult: diagnosis.AnalysisResult{
-			RuleSetVersion:      diagnosis.RuleSetVersion,
-			Status:              diagnosis.StatusInconclusive,
-			Candidates:          []diagnosis.Candidate{},
-			MissingRequirements: []string{"complete_evidence_snapshot"},
-		},
 	}
 	// A selected prefix cannot establish the absence of counterevidence.
 	if response.EvidenceTruncated {
+		response.AnalysisResult = diagnosis.IncompleteSnapshot()
 		handler.writeData(w, r, http.StatusOK, response)
 		return
 	}
