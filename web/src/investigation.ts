@@ -301,6 +301,90 @@ export function parseEvidence(value: unknown) {
 }
 export type Evidence = ReturnType<typeof parseEvidence>;
 
+// Keep the source marker attached to the text until the snapshot is decoded.
+function fragment(value: unknown, source: "loki" | "github") {
+  const item = object(value);
+  if (item.trust !== "untrusted_data" || item.source !== source)
+    return invalid();
+  return { content: text(item.content), truncated: boolean(item.truncated) };
+}
+
+function parseLogs(summary: Record<string, unknown>) {
+  if (!Array.isArray(summary.entries) || summary.entries.length > 1000)
+    return invalid();
+  const entries = summary.entries.map((value: unknown, index: number) => {
+    const entry = object(value);
+    // Loki snapshots are serialized in UTC. Date would discard sub-ms digits.
+    const time = timestamp(entry.timestamp);
+    if (
+      !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d{1,9})?Z$/.test(time) ||
+      new Date(time).toISOString().slice(0, 19) !== time.slice(0, 19)
+    )
+      return invalid();
+    const labels = Object.entries(object(entry.labels ?? {}));
+    if (labels.length > 64) return invalid();
+    return {
+      index,
+      time,
+      labels: labels.map(
+        ([key, value]) => key + "=" + JSON.stringify(text(value)),
+      ),
+      line: fragment(entry.line, "loki"),
+      outside:
+        entry.outside_time_window === undefined
+          ? false
+          : boolean(entry.outside_time_window),
+    };
+  });
+  return {
+    kind: "logs" as const,
+    entries,
+    more: boolean(summary.has_more),
+    skew: boolean(summary.time_skew),
+    partial: boolean(summary.partial),
+    empty: boolean(summary.empty),
+  };
+}
+
+function parseDiff(summary: Record<string, unknown>) {
+  if (
+    !Array.isArray(summary.changed_files) ||
+    summary.changed_files.length > 500 ||
+    !Array.isArray(summary.omitted_files)
+  )
+    return invalid();
+  return {
+    kind: "diff" as const,
+    omitted: summary.omitted_files.length,
+    truncated: boolean(summary.truncated),
+    diff: summary.diff === undefined ? null : fragment(summary.diff, "github"),
+    files: summary.changed_files.map((value: unknown) => {
+      const file = object(value);
+      return {
+        name: text(file.filename),
+        additions: integer(file.additions),
+        deletions: integer(file.deletions),
+        patch: file.patch === undefined ? null : fragment(file.patch, "github"),
+      };
+    }),
+  };
+}
+
+export function parseTextEvidence(item: Evidence) {
+  if (item.source_type !== "LOKI" && item.source_type !== "GITHUB") return null;
+  const summary = item.value_summary;
+  try {
+    if (summary.kind === "collection_gap")
+      return { kind: "gap" as const, reason: text(summary.reason_code) };
+    return item.source_type === "LOKI"
+      ? parseLogs(summary)
+      : parseDiff(summary);
+  } catch {
+    // An incompatible optional preview must not hide the original record.
+    return { kind: "invalid" as const };
+  }
+}
+
 export function parseTimeline(value: unknown) {
   const page = object(value);
   const investigation_id = id(page.investigation_id);

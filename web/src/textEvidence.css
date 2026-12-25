@@ -1,0 +1,63 @@
+.text-evidence {
+  margin: 1rem 0 1.25rem;
+  padding-bottom: 0.75rem;
+  border-bottom: 1px solid #dce4df;
+  font-size: 0.85rem;
+  overflow-wrap: anywhere;
+}
+.text-evidence h3 {
+  margin: 0;
+}
+.text-evidence label {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 0.35rem;
+  margin: 0.85rem 0;
+}
+.text-evidence ol {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.text-evidence li {
+  margin-top: 1rem;
+}
+.text-evidence summary {
+  cursor: pointer;
+  color: #365e51;
+  font-size: 0.8rem;
+}
+.text-evidence code {
+  display: block;
+  margin: 0.3rem 0;
+  white-space: pre-wrap;
+}
+.text-evidence time {
+  color: #365e51;
+}
+.text-evidence pre {
+  margin: 0.35rem 0;
+  background: #fff;
+  tab-size: 4;
+}
+.text-evidence .diff-body {
+  padding: 0.65rem;
+  line-height: 1.7;
+}
+.text-evidence summary:focus-visible,
+.diff-body:focus-visible {
+  outline: 2px solid #167454;
+  outline-offset: 2px;
+}
+.diff-body [data-kind="header"] {
+  color: #2d5870;
+  background: #eaf2fa;
+}
+.diff-body [data-kind="added"] {
+  color: #105534;
+  background: #ddf5e5;
+}
+.diff-body [data-kind="removed"] {
+  color: #8b3030;
+  background: #fce6e5;
+}
