@@ -14,6 +14,7 @@ import {
   report,
   evidence,
   investigationID,
+  investigationRow,
   investigationContext,
   timeline,
 } from "./test/investigationFixture";
@@ -29,6 +30,8 @@ function mockAPI(overrides: Record<string, () => Promise<Response>> = {}) {
     if (overrides[input]) return overrides[input]();
     if (input === "/health/ready")
       return Promise.resolve(response({ status: "ready" }));
+    if (input.startsWith("/api/v1/investigations?"))
+      return Promise.resolve(response({ items: [], limit: 20 }));
     if (input === `/api/v1/investigations/${investigationID}`)
       return Promise.resolve(response(investigationContext));
     if (input.endsWith("/diagnosis"))
@@ -195,7 +198,7 @@ describe("investigation workbench", () => {
       screen.queryByRole("link", { name: "打开告警来源" }),
     ).not.toBeInTheDocument();
   });
-  it("retains readiness and rejects invalid IDs without data requests", async () => {
+  it("rejects invalid IDs without requesting details", async () => {
     const fetchMock = mockAPI();
     render(<App />);
     expect(await screen.findByText("API is ready")).toBeInTheDocument();
@@ -204,7 +207,10 @@ describe("investigation workbench", () => {
     });
     fireEvent.click(screen.getByRole("button", { name: "打开调查" }));
     expect(screen.getByRole("alert")).toHaveTextContent("有效的 UUID");
-    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(fetchMock.mock.calls.map(([url]) => url).sort()).toEqual([
+      "/api/v1/investigations?limit=20",
+      "/health/ready",
+    ]);
   });
   it("opens a shareable investigation and follows candidate Evidence references", async () => {
     const fetchMock = mockAPI();
@@ -844,5 +850,75 @@ describe("historical rule report", () => {
       "true",
     );
     expect(screen.queryByText("慢 SQL")).not.toBeInTheDocument();
+  });
+});
+
+describe("investigation list", () => {
+  const path = "/api/v1/investigations?limit=20";
+  it("filters, pages and returns from details to the same selection", async () => {
+    const filtered =
+      path + "&status=RECEIVED&severity=ERROR&service=checkout-api";
+    const other = "99999999-9999-4999-8999-999999999999";
+    mockAPI({
+      [filtered]: async () =>
+        response({
+          items: [{ ...investigationRow, investigation_id: other }],
+          limit: 1,
+          next_before: other,
+        }),
+      [filtered + "&before=" + other]: async () =>
+        response({ items: [investigationRow], limit: 1 }),
+    });
+    render(<App />);
+    expect(await screen.findByText("暂无调查")).toBeInTheDocument();
+    const service = screen.getByLabelText("服务标识");
+    fireEvent.change(service, { target: { value: "-invalid" } });
+    expect(service).toBeInvalid();
+    fireEvent.change(screen.getByLabelText("调查状态"), {
+      target: { value: "RECEIVED" },
+    });
+    fireEvent.change(screen.getByLabelText("严重度"), {
+      target: { value: "ERROR" },
+    });
+    fireEvent.change(screen.getByLabelText("服务标识"), {
+      target: { value: "checkout-api" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "筛选" }));
+    expect(await screen.findByText("暂无报告")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "下一页" }));
+    fireEvent.click(
+      await screen.findByRole("button", {
+        name: "查看调查 " + investigationID,
+      }),
+    );
+    expect(
+      await screen.findByText("slow-query-latency-correlation.v1"),
+    ).toBeInTheDocument();
+    expect(window.location.search).toBe("?investigation=" + investigationID);
+    fireEvent.click(screen.getByRole("button", { name: "返回列表" }));
+    expect(await screen.findByText("第 2 页")).toBeInTheDocument();
+    expect(screen.getByLabelText("服务标识")).toHaveValue("checkout-api");
+    fireEvent.click(screen.getByRole("button", { name: "上一页" }));
+    expect(await screen.findByText("第 1 页")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "重置" }));
+    expect(await screen.findByText("暂无调查")).toBeInTheDocument();
+  });
+
+  it("rejects malformed lists, supports retry and skips listing on a deep link", async () => {
+    let count = 0;
+    mockAPI({
+      [path]: async () =>
+        response({ items: count++ ? [investigationRow] : null, limit: 20 }),
+    });
+    const view = render(<App />);
+    fireEvent.click(await screen.findByRole("button", { name: "重试列表" }));
+    expect(await screen.findByText("checkout-api")).toBeInTheDocument();
+    view.unmount();
+    window.history.replaceState(null, "", "/?investigation=" + investigationID);
+    render(<App />);
+    expect(
+      await screen.findByText("slow-query-latency-correlation.v1"),
+    ).toBeInTheDocument();
+    expect(count).toBe(2);
   });
 });

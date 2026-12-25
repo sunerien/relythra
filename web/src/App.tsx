@@ -1,5 +1,6 @@
-import { useEffect, useState } from "react";
-import { isID } from "./investigation";
+import { useEffect, useRef, useState } from "react";
+import { initialList, isID } from "./investigation";
+import InvestigationList from "./InvestigationList";
 import InvestigationWorkbench from "./InvestigationWorkbench";
 
 function Readiness() {
@@ -40,6 +41,8 @@ function initialID() {
 }
 
 export default function App() {
+  const heading = useRef<HTMLHeadingElement>(null);
+  const [list, setList] = useState(initialList);
   const [input, setInput] = useState(initialID);
   const [investigationID, setInvestigationID] = useState(() =>
     isID(initialID()) ? initialID().toLowerCase() : "",
@@ -58,6 +61,17 @@ export default function App() {
     return () => window.removeEventListener("popstate", navigate);
   }, []);
 
+  function navigateTo(value: string) {
+    setError("");
+    setInput(value);
+    setInvestigationID(value);
+    const url = new URL(window.location.href);
+    if (value) url.searchParams.set("investigation", value);
+    else url.searchParams.delete("investigation");
+    window.history.pushState(null, "", url);
+    heading.current?.focus();
+  }
+
   return (
     <>
       <header className="topbar">
@@ -70,9 +84,13 @@ export default function App() {
         <div className="page-heading">
           <div>
             <p className="eyebrow">INVESTIGATION / v0</p>
-            <h1>故障调查</h1>
+            <h1 ref={heading} tabIndex={-1}>故障调查</h1>
           </div>
-          <span className="badge">只读</span>
+          {investigationID ? (
+            <button onClick={() => navigateTo("")}>返回列表</button>
+          ) : (
+            <span className="badge">只读</span>
+          )}
         </div>
         <form
           className="lookup"
@@ -83,12 +101,7 @@ export default function App() {
               setError("请输入有效的 UUID。");
               return;
             }
-            setError("");
-            setInput(value);
-            setInvestigationID(value);
-            const url = new URL(window.location.href);
-            url.searchParams.set("investigation", value);
-            window.history.pushState(null, "", url);
+            navigateTo(value);
           }}
         >
           <label htmlFor="investigation-id">Investigation ID</label>
@@ -115,10 +128,11 @@ export default function App() {
         {investigationID ? (
           <InvestigationWorkbench key={investigationID} id={investigationID} />
         ) : (
-          <section className="empty-state">
-            <h2>尚未选择调查</h2>
-            <p>Investigation ID 暂无记录。</p>
-          </section>
+          <InvestigationList
+            query={list}
+            onQuery={setList}
+            onOpen={navigateTo}
+          />
         )}
       </main>
     </>
