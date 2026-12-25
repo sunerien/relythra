@@ -45,7 +45,11 @@ Web 首页按开始时间从新到旧列出故障调查，每页 20 条。可组
 
 “导出 JSON”仅下载当前报告经过校验的字段，包含证据 ID、证明项、观测时间和版本信息，不包含原始查询、日志或证据详情。导出文件可能含内部实体标识，请按调查资料保管。调查尚未留存输入或规则版本不兼容时，工作台单独提示原因，不使用实时结果代替历史报告。
 
-诊断、时间线与 Evidence 详情独立加载和重试，单次请求最多等待 15 秒；页面筛选不改变诊断输入。各区域是分别读取的快照，不能当作同一时刻的原子结果。空时间线或 `INCONCLUSIVE` 都不代表服务健康。当前按 ID 查询已有记录，不提供调查列表或部署候选独立视图；Worker 自动采集的 Prometheus、Loki 与已授权 Runtime Evidence 可在时间线查看；Prometheus Evidence 可查看趋势。没有真实记录时不展示模拟结果。Vite 与 Compose 的 Web 入口转发 `/api/` 到 API，沿用本地/受信网络访问边界，不增加生产认证能力，也不需要在浏览器保存管理 Token。
+在调查摘要下方，“部署候选”按时间线顺序展示本次调查留存的部署快照，每页 5 份。页面显示部署版本、环境、Commit 前缀、部署状态、UTC 起止时间、事件版本与证据完整度。来源冲突时标出与 Release 不一致的字段。点击“查看部署证据”可核对完整事件 ID、Commit、采集时间和原始来源。
+
+该区域独立读取 `GET /api/v1/investigations/{id}/timeline?source_type=DEPLOYMENT&limit=5&offset=0`，不随下方时间线筛选变化。同一部署可能有多份快照，快照数与关联部署数可能不同。快照只反映采集时的状态，时间重叠不能证明因果。没有快照时仍需核查部署记录。旧版摘要无法解析时可按 Evidence ID 查看原始证据。
+
+诊断、时间线与 Evidence 详情独立加载和重试，单次请求最多等待 15 秒；页面筛选不改变诊断输入。各区域是分别读取的快照，不能当作同一时刻的原子结果。空时间线或 `INCONCLUSIVE` 都不代表服务健康。Worker 自动采集的 Prometheus、Loki 与已授权 Runtime Evidence 可在时间线查看；Prometheus Evidence 可查看趋势。没有真实记录时不展示模拟结果。Vite 与 Compose 的 Web 入口转发 `/api/` 到 API，沿用本地/受信网络访问边界，不增加生产认证能力，也不需要在浏览器保存管理 Token。
 
 `GET /api/v1/investigations/{id}/timeline` 返回该 Investigation 已持久化的 Evidence，支持 `source_type`、`entity_id`、`container_id`、`completeness`、`stance`、`limit` 和 `offset`。`container_id` 按不透明 ID 精确匹配运行时 Evidence `value_summary.measurements` 中 `entity_type=CONTAINER` 的测量项，最多 256 字节；该过滤器不改变顶层 `entity_id` 的筛选语义。`stance=SUPPORTS` 或 `stance=CONTRADICTS` 筛选与该调查中任意假设存在对应立场关联的证据；多次关联仅返回一次，当前不支持指定假设筛选。每个时间线项的 `relations` 返回所有关联假设 ID 与立场，包括筛选条件相反的关系；无关系时为空数组。关联本身不代表根因已确定。完整度包括 `COMPLETE`、`PARTIAL`、`MISSING` 和 `EXPIRED`；Evidence 会分别保留 UTC 事件区间、来源原始时间/时区和采集时间，无法追溯的历史记录 `collected_at` 为空；新采集记录还保存经过脱敏的查询文本、参数快照与来源引用。默认 `limit=50`，最大 `100`，`offset` 最大 `10000`；按事件开始/结束时间及来源、实体、内容摘要和 ID 稳定排序，计数与当前页在同一只读数据库快照中读取。不存在的 Investigation 返回 `404`，存在但没有匹配证据时返回空 `items`。此端点不合成尚未持久化的查询失败或缺口。
 

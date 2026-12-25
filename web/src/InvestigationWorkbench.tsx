@@ -10,6 +10,7 @@ import {
   parseMetricTrend,
 } from "./investigation";
 import type { Evidence } from "./investigation";
+import DeploymentCandidates from "./DeploymentCandidates";
 import DiagnosisReport from "./DiagnosisReport";
 import { useReadResource } from "./useReadResource";
 
@@ -551,6 +552,11 @@ export default function InvestigationWorkbench({ id }: { id: string }) {
     <>
       <p className="investigation-reference mono">INVESTIGATION · {id}</p>
       <ContextSummary id={id} />
+      <DeploymentCandidates
+        id={id}
+        onSelect={selectEvidence}
+        selected={selected}
+      />
       <div className="diagnosis-switch" role="group" aria-label="诊断视图">
         <button aria-pressed={!historical} onClick={() => setHistorical(false)}>实时诊断</button>
         <button aria-pressed={historical} onClick={() => setHistorical(true)}>历史规则报告</button>
