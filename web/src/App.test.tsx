@@ -8,6 +8,7 @@ import {
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import App from "./App";
+import { deployment } from "./test/deploymentFixture";
 import {
   diagnosis,
   report,
@@ -32,6 +33,10 @@ function mockAPI(overrides: Record<string, () => Promise<Response>> = {}) {
       return Promise.resolve(response(investigationContext));
     if (input.endsWith("/diagnosis"))
       return Promise.resolve(response(diagnosis));
+    if (input.includes("/timeline?source_type=DEPLOYMENT&limit=5&"))
+      return Promise.resolve(
+        response({ ...timeline, limit: 5, items: [], total: 0 }),
+      );
     if (input.includes("/timeline?"))
       return Promise.resolve(response(timeline));
     if (input === `/api/v1/evidence/${evidence.id}`)
@@ -574,6 +579,137 @@ describe("investigation workbench", () => {
     expect(
       await screen.findByText("select duration from queries"),
     ).toBeInTheDocument();
+  });
+});
+
+describe("deployment snapshots", () => {
+  const url = `/api/v1/investigations/${investigationID}/timeline?source_type=DEPLOYMENT&limit=5&offset=`;
+  const page = { ...timeline, items: [deployment], limit: 5 };
+  const button = "查看部署证据 " + deployment.id;
+
+  it("shows revisions separately and jumps to the selected Evidence", async () => {
+    const earlier = {
+      ...deployment,
+      id: "88888888-8888-4888-8888-888888888888",
+      completeness: "PARTIAL",
+      observed_end: deployment.observed_start,
+      value_summary: {
+        ...deployment.value_summary,
+        event_version: 1,
+        finished: false,
+        status: "IN_PROGRESS",
+        source_consistency: "SOURCE_CONFLICT",
+        source_conflicts: ["commit_sha"],
+      },
+    };
+    mockAPI({
+      [url + 0]: async () =>
+        response({ ...page, items: [earlier, deployment], total: 2 }),
+      ["/api/v1/evidence/" + deployment.id]: async () => response(deployment),
+    });
+    render(<App />);
+    openInvestigation();
+    const view = await screen.findByRole("button", { name: button });
+    expect(screen.getByText("事件版本 1")).toBeInTheDocument();
+    expect(screen.getByText("事件版本 2")).toBeInTheDocument();
+    expect(screen.getByText("来源冲突")).toBeInTheDocument();
+    expect(screen.getByText("Commit 不一致")).toBeInTheDocument();
+    expect(screen.getByText("未记录结束时间")).toBeInTheDocument();
+    expect(screen.getByText("2026-11-18 00:51:00")).toBeInTheDocument();
+    expect(screen.getAllByText("checkout-2.8.1")).toHaveLength(2);
+    fireEvent.click(view);
+    expect(
+      screen.getByRole("heading", { name: "Evidence 详情" }),
+    ).toHaveFocus();
+    expect(
+      await screen.findByRole("link", { name: "打开原始来源" }),
+    ).toHaveAttribute("href", deployment.raw_reference);
+    expect(screen.getByText(/"deployment_event_id":/)).toHaveTextContent(
+      deployment.query_parameters.deployment_event_id,
+    );
+  });
+
+  it("keeps invalid summaries inspectable without showing unsupported facts", async () => {
+    mockAPI({
+      [url + 0]: async () =>
+        response({
+          ...page,
+          items: [
+            { ...deployment, value_summary: { version: "unverified-value" } },
+          ],
+        }),
+    });
+    render(<App />);
+    openInvestigation();
+    expect(
+      await screen.findByText("部署摘要不可用，请查看原始证据。"),
+    ).toBeInTheDocument();
+    expect(screen.queryByText("unverified-value")).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: button })).toBeEnabled();
+  });
+
+  it("isolates paging, failure and retry from diagnosis and timeline filters", async () => {
+    let failed = true;
+    const items = Array.from({ length: 5 }, (_, i) => ({
+      ...deployment,
+      id: String(i) + deployment.id.slice(1),
+    }));
+    const fetchMock = mockAPI({
+      [url + 0]: async () =>
+        response({ ...page, items, total: 6, has_more: true }),
+      [url + 5]: async () =>
+        failed ? response({}, 503) : response({ ...page, total: 6, offset: 5 }),
+    });
+    render(<App />);
+    openInvestigation();
+    fireEvent.click(
+      await screen.findByRole("button", { name: "下一页部署快照" }),
+    );
+    const retry = await screen.findByRole("button", { name: "重试部署候选" });
+    expect(screen.queryByText("checkout-2.8.1")).not.toBeInTheDocument();
+    expect(
+      screen.getByText("slow-query-latency-correlation.v1"),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "查看证据 " + evidence.id }),
+    ).toBeEnabled();
+    failed = false;
+    fireEvent.click(retry);
+    expect(await screen.findByRole("button", { name: button })).toBeEnabled();
+    fireEvent.change(screen.getByLabelText("来源"), {
+      target: { value: "LOKI" },
+    });
+    expect(
+      fetchMock.mock.calls.filter(([path]) => path.startsWith(url)),
+    ).toHaveLength(3);
+    fireEvent.click(screen.getByRole("button", { name: "上一页部署快照" }));
+    expect(await screen.findAllByText("checkout-2.8.1")).toHaveLength(5);
+  });
+
+  it("distinguishes absence of snapshots from absence of deployments", async () => {
+    mockAPI();
+    render(<App />);
+    openInvestigation();
+    expect(
+      await screen.findByText("本次调查未留存部署快照，无法据此排除部署影响。"),
+    ).toBeInTheDocument();
+  });
+
+  it.each([
+    { items: [evidence] },
+    { items: [{ ...deployment, investigation_id: evidence.id }] },
+    { items: null },
+    { items: [deployment, deployment], total: 2 },
+    { offset: 5, total: 6 },
+    { has_more: true },
+  ])("rejects inconsistent deployment pages %#", async (change) => {
+    mockAPI({ [url + 0]: async () => response({ ...page, ...change }) });
+    render(<App />);
+    openInvestigation();
+    expect(
+      await screen.findByRole("button", { name: "重试部署候选" }),
+    ).toBeEnabled();
+    expect(screen.queryByText("checkout-2.8.1")).not.toBeInTheDocument();
   });
 });
 

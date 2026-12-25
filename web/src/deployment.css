@@ -1,0 +1,45 @@
+.deployments {
+  padding: 1.25rem 0;
+  border-bottom: 1px solid #dce4df;
+  font-size: 0.85rem;
+}
+.deployments ol {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+}
+.deployments li {
+  display: grid;
+  grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr) 12rem 7rem auto;
+  gap: 1rem;
+  align-items: center;
+  padding: 0.85rem 1rem;
+  background: white;
+  border-top: 1px solid #dce4df;
+  overflow-wrap: anywhere;
+}
+.deployments li > div {
+  display: grid;
+  gap: 0.2rem;
+  justify-items: start;
+}
+.deployment-gap {
+  grid-column: 1 / -2;
+  color: #77510d;
+}
+.deployments button[aria-pressed="true"] {
+  color: #14613e;
+  background: #edf6f0;
+  border-color: #22845a;
+}
+@media (max-width: 58rem) {
+  .deployments li {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    align-items: start;
+    padding: 0.85rem;
+  }
+  .deployment-gap,
+  .deployments li button {
+    grid-column: 1 / -1;
+  }
+}
