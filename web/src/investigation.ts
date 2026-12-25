@@ -143,6 +143,75 @@ function contextEntity(value: unknown) {
   };
 }
 
+export const initialList = {
+  status: "",
+  severity: "",
+  service: "",
+  cursors: [] as string[],
+};
+
+export const investigationStatuses = [
+  "RECEIVED",
+  "MATCHED",
+  "COLLECTING",
+  "HYPOTHESIZING",
+  "VERIFYING",
+  "COMPLETED",
+  "INSUFFICIENT_EVIDENCE",
+  "FAILED",
+] as const;
+
+export const severities = [
+  "INFO",
+  "WARNING",
+  "ERROR",
+  "CRITICAL",
+  "UNKNOWN",
+] as const;
+
+export function parseInvestigationPage(value: unknown) {
+  const page = object(value);
+  const limit = integer(page.limit);
+  if (
+    limit < 1 ||
+    limit > 50 ||
+    !Array.isArray(page.items) ||
+    page.items.length > limit
+  )
+    return invalid();
+  const items = page.items.map((value: unknown) => {
+    const row = object(value);
+    return {
+      investigation_id: id(row.investigation_id),
+      project_slug: text(row.project_slug),
+      service_slug: row.service_slug === null ? null : text(row.service_slug),
+      environment: row.environment === null ? null : text(row.environment),
+      status: choice(row.status, investigationStatuses),
+      severity: choice(row.severity, severities),
+      started_at: timestamp(row.started_at),
+      duration_ms: row.duration_ms === null ? null : integer(row.duration_ms),
+      deployment_candidate_count: integer(row.deployment_candidate_count),
+      report_confidence:
+        row.report_confidence === null
+          ? null
+          : choice(row.report_confidence, [
+              "HIGH",
+              "MEDIUM",
+              "LOW",
+              "INCONCLUSIVE",
+            ] as const),
+    };
+  });
+  const next =
+    page.next_before === undefined ? undefined : id(page.next_before);
+  if (
+    next &&
+    (items.length !== limit || items.at(-1)?.investigation_id !== next)
+  )
+    return invalid();
+  return { items, next };
+}
+
 export function parseInvestigationContext(value: unknown) {
   const item = object(value);
   const service = item.service === null ? null : contextEntity(item.service);
@@ -176,13 +245,7 @@ export function parseInvestigationContext(value: unknown) {
               "RESOLVED",
               "UNKNOWN",
             ] as const),
-            severity: choice(alert.severity, [
-              "INFO",
-              "WARNING",
-              "ERROR",
-              "CRITICAL",
-              "UNKNOWN",
-            ] as const),
+            severity: choice(alert.severity, severities),
             summary: text(alert.summary),
             starts_at,
             ends_at,
@@ -197,16 +260,7 @@ export function parseInvestigationContext(value: unknown) {
   return {
     investigation_id: id(item.investigation_id),
     incident_id: id(item.incident_id),
-    status: choice(item.status, [
-      "RECEIVED",
-      "MATCHED",
-      "COLLECTING",
-      "HYPOTHESIZING",
-      "VERIFYING",
-      "COMPLETED",
-      "INSUFFICIENT_EVIDENCE",
-      "FAILED",
-    ] as const),
+    status: choice(item.status, investigationStatuses),
     started_at,
     completed_at,
     project: contextEntity(item.project),
