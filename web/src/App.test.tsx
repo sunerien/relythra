@@ -922,3 +922,175 @@ describe("investigation list", () => {
     expect(count).toBe(2);
   });
 });
+
+describe("text evidence", () => {
+  const fragment = (source: string, content: string, truncated = false) => ({
+    trust: "untrusted_data",
+    source,
+    content,
+    truncated,
+    original_bytes: content.length,
+  });
+  const entry = {
+    timestamp: "2026-11-18T01:01:02.000000123Z",
+    labels: { service: "checkout-api", pod: "orders-7" },
+    line: fragment("loki", "<img src=x> SLOW query", true),
+  };
+  const logs = {
+    entries: [
+      entry,
+      {
+        ...entry,
+        outside_time_window: true,
+        line: fragment("loki", "other record"),
+      },
+    ],
+    empty: false,
+    has_more: true,
+    partial: true,
+    warnings: [],
+    time_skew: true,
+  };
+  const code = {
+    diff: fragment(
+      "github",
+      "diff --git a/app.sql b/app.sql\n@@ -1 +1 @@\n-old\n+<script>alert(1)</script>",
+      true,
+    ),
+    changed_files: [
+      {
+        filename: "app.sql",
+        additions: 1,
+        deletions: 1,
+        patch: fragment("github", "-old\n+new"),
+      },
+      { filename: "image.png", additions: 0, deletions: 0 },
+    ],
+    omitted_files: ["other.sql"],
+    partial: true,
+    truncated: true,
+  };
+
+  async function inspect(source_type: string, value_summary: unknown) {
+    const fetchMock = mockAPI({
+      ["/api/v1/evidence/" + evidence.id]: async () =>
+        response({ ...evidence, source_type, value_summary }),
+    });
+    render(<App />);
+    openInvestigation();
+    fireEvent.click(
+      await screen.findByRole("button", { name: "查看证据 " + evidence.id }),
+    );
+    await screen.findByRole("link", { name: "打开原始来源" });
+    return fetchMock;
+  }
+
+  it("preserves UTC precision and searches only retained log text", async () => {
+    const calls = await inspect("LOKI", logs);
+    const before = calls.mock.calls.length;
+    expect(screen.getAllByText("2026-11-18 01:01:02.000000123")).toHaveLength(
+      2,
+    );
+    fireEvent.click(screen.getAllByText("日志标签")[0]);
+    expect(
+      screen.getAllByText('pod="orders-7"', { selector: "code" })[0],
+    ).toBeVisible();
+    expect(screen.getByText("超出时间窗")).toBeVisible();
+    expect(screen.getByText("日志行已截断")).toBeVisible();
+    expect(screen.getByText(/还有未采集的日志/)).toBeVisible();
+    expect(document.querySelector("img")).toBeNull();
+    const search = screen.getByLabelText("筛选已存日志");
+    fireEvent.change(search, { target: { value: "slow" } });
+    expect(screen.getByText("<img src=x> SLOW query")).toBeVisible();
+    expect(screen.queryByText("other record")).not.toBeInTheDocument();
+    fireEvent.change(search, { target: { value: ".*" } });
+    expect(screen.getByText("已存日志中没有匹配项。")).toBeVisible();
+    expect(calls).toHaveBeenCalledTimes(before);
+  });
+
+  it("distinguishes empty Loki results from missing evidence", async () => {
+    await inspect("LOKI", {
+      ...logs,
+      entries: [],
+      empty: true,
+      time_skew: false,
+      partial: false,
+      has_more: false,
+    });
+    expect(screen.getByText("此查询没有返回日志。")).toBeVisible();
+    expect(screen.queryByRole("searchbox")).not.toBeInTheDocument();
+  });
+
+  it.each(["LOKI", "GITHUB"])(
+    "shows %s collection gaps without inventing an empty result",
+    async (source) => {
+      await inspect(source, { kind: "collection_gap", reason_code: "timeout" });
+      expect(screen.getByText("采集缺口 · timeout")).toBeVisible();
+      expect(
+        screen.queryByText("此查询没有返回日志。"),
+      ).not.toBeInTheDocument();
+    },
+  );
+
+  it("preserves literal diff text and distinguishes omitted files and unavailable patches", async () => {
+    const calls = await inspect("GITHUB", code);
+    const before = calls.mock.calls.length;
+    expect(screen.getByText("已省略 1 个文件")).toBeVisible();
+    expect(screen.getByText("当前内容已截断")).toBeVisible();
+    expect(screen.getByText("+<script>alert(1)</script>")).toBeVisible();
+    expect(document.querySelector(".text-evidence script")).toBeNull();
+    const select = screen.getByLabelText("查看变更");
+    fireEvent.change(select, { target: { value: "0" } });
+    expect(screen.getByText("+new")).toBeVisible();
+    expect(screen.queryByText("当前内容已截断")).not.toBeInTheDocument();
+    fireEvent.change(select, { target: { value: "1" } });
+    expect(screen.getByText("此文件未留存补丁。")).toBeVisible();
+    expect(calls).toHaveBeenCalledTimes(before);
+  });
+
+  it("distinguishes a retained empty diff from a missing one", async () => {
+    await inspect("GITHUB", { ...code, diff: fragment("github", "") });
+    expect(screen.getByText("已存变更正文为空。")).toBeVisible();
+  });
+
+  it("keeps long diffs intact without one DOM element per line", async () => {
+    const content = "+synthetic change\n".repeat(510);
+    await inspect("GITHUB", { ...code, diff: fragment("github", content) });
+    const body = screen.getByLabelText("变更正文");
+    expect(body.textContent).toBe(content);
+    expect(body.childElementCount).toBe(0);
+  });
+
+  it("keeps individual patches accessible without the commit diff", async () => {
+    await inspect("GITHUB", { ...code, diff: undefined });
+    expect(screen.getByText("未留存提交 Diff。")).toBeVisible();
+    fireEvent.change(screen.getByLabelText("查看变更"), {
+      target: { value: "0" },
+    });
+    expect(screen.getByText("+new")).toBeVisible();
+  });
+
+  it.each([
+    [
+      "LOKI",
+      { ...logs, entries: [{ ...entry, line: fragment("github", "wrong") }] },
+    ],
+    ["LOKI", { ...logs, entries: null }],
+    ["LOKI", { ...logs, entries: [{ ...entry, timestamp: "bad" }] }],
+    ["GITHUB", { ...code, diff: { ...code.diff, trust: "trusted" } }],
+    [
+      "GITHUB",
+      { ...code, changed_files: Array(501).fill(code.changed_files[0]) },
+    ],
+  ] as const)(
+    "keeps raw summary for incompatible %s data %#",
+    async (source, summary) => {
+      await inspect(source, summary);
+      expect(
+        screen.getByText("无法解析此快照，请核对下方观测摘要。"),
+      ).toBeVisible();
+      expect(screen.getByText("观测摘要与缺口")).toBeInTheDocument();
+      expect(screen.getByText(evidence.query_text)).toBeVisible();
+    },
+  );
+});

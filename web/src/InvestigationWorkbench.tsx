@@ -11,6 +11,7 @@ import {
 } from "./investigation";
 import type { Evidence } from "./investigation";
 import DeploymentCandidates from "./DeploymentCandidates";
+import TextEvidence from "./TextEvidence";
 import DiagnosisReport from "./DiagnosisReport";
 import { useReadResource } from "./useReadResource";
 
@@ -467,6 +468,7 @@ function EvidenceContent({ item }: { item: Evidence }) {
           此证据不完整、缺失或已过期；保留观测不代表当前状态。
         </p>
       )}
+      <TextEvidence item={item} />
       <dl>
         <dt>Evidence ID</dt>
         <dd className="mono">{item.id}</dd>
