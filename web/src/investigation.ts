@@ -676,8 +676,11 @@ export function parseDiagnosisReport(value: unknown) {
 }
 
 export class APIError extends Error {
-  constructor(public readonly status: number) {
+  readonly status: number;
+
+  constructor(status: number) {
     super("Read request failed");
+    this.status = status;
   }
 }
 

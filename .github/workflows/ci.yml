@@ -85,9 +85,20 @@ jobs:
     steps:
       - name: Check out repository
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Set up Node.js for slow SQL browser acceptance
+        if: matrix.scenario == 'slow-sql'
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - name: Install browser test dependencies
+        if: matrix.scenario == 'slow-sql'
+        run: make web-install
       - name: Verify demo workload, telemetry, and isolation
         id: demo-smoke
         env:
+          RELYTHRA_DEMO_BROWSER: ${{ matrix.scenario == 'slow-sql' }}
           RELYTHRA_DEMO_SMOKE_SCENARIO: ${{ matrix.scenario }}
           RELYTHRA_DEMO_ARTIFACT_DIR: ${{ runner.temp }}/relythra-demo-smoke-artifacts
         run: make demo-smoke
@@ -116,9 +127,20 @@ jobs:
     steps:
       - name: Check out repository
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Set up Node.js for slow SQL browser acceptance
+        if: matrix.scenario == 'slow-sql'
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - name: Install browser test dependencies
+        if: matrix.scenario == 'slow-sql'
+        run: make web-install
       - name: Verify initialization and full existing-volume rerun
         id: demo-smoke
         env:
+          RELYTHRA_DEMO_BROWSER: ${{ matrix.scenario == 'slow-sql' }}
           RELYTHRA_DEMO_SMOKE_SCENARIO: ${{ matrix.scenario }}
           RELYTHRA_DEMO_ARTIFACT_DIR: ${{ runner.temp }}/relythra-demo-smoke-artifacts
         run: ./scripts/demo-repeat-smoke.sh --persistent-only

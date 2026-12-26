@@ -275,6 +275,21 @@ def capture_queries(output_dir, token, secrets, running_services):
         )
 
 
+def capture_workbench(output, investigation_id, services, secrets):
+    if "web" not in services:
+        reason = "skipped: isolated Compose web service is not running"
+    else:
+        try:
+            subprocess.run(
+                ["node", "web/browser/slowSql.ts", str(output), investigation_id, "--failure"],
+                check=True, timeout=35, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            )
+            return
+        except (OSError, subprocess.SubprocessError):
+            reason = "failed to capture the workbench within the diagnostic budget"
+    write_capture(output / "slow-sql-failure.error.txt", reason, secrets)
+
+
 def collect(project, output_dir, secret_dir, stage="unknown", exit_code=1, investigation_id=""):
     output = Path(output_dir)
     output.mkdir(mode=0o700, parents=True, exist_ok=False)
@@ -297,11 +312,13 @@ def collect(project, output_dir, secret_dir, stage="unknown", exit_code=1, inves
         except (OSError, UnicodeError):
             pass
     capture_queries(output, token, secrets, running_services)
+    try:
+        valid_id = str(uuid.UUID(investigation_id)) == investigation_id
+    except ValueError:
+        valid_id = False
+    if os.environ.get("RELYTHRA_DEMO_BROWSER") == "true":
+        capture_workbench(output, investigation_id if valid_id else "", running_services, secrets)
     if investigation_id:
-        try:
-            valid_id = str(uuid.UUID(investigation_id)) == investigation_id
-        except ValueError:
-            valid_id = False
         if not valid_id:
             write_capture(output / "investigation.error.txt", "skipped: invalid Investigation ID", secrets)
         else:

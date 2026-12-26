@@ -63,6 +63,7 @@ class DemoReportTests(unittest.TestCase):
                 self.assertTrue(all(call.args[0].startswith("http://127.0.0.1:28080/api/v1/investigations/") for call in http.call_args_list))
                 self.assertIn("sha256:123", (output / "images.txt").read_text())
                 self.assertIn(COMMIT, (output / "report.md").read_text())
+                self.assertIn(f"/investigations/{SLOW_ID}", (output / "report.md").read_text())
                 self.assertIn("GitHub", (output / "report.md").read_text())
                 self.assertEqual(stat.S_IMODE(output.stat().st_mode), 0o700)
                 self.assertTrue(all(stat.S_IMODE(path.stat().st_mode) == 0o600 for path in output.iterdir()))

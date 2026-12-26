@@ -14,7 +14,7 @@ PRIOR_ID = '33333333-3333-4333-8333-333333333333'
 
 
 class DemoSmokeScenarioTests(unittest.TestCase):
-    def run_smoke(self, scenario, fail_mode='', persisted=False):
+    def run_smoke(self, scenario, fail_mode='', persisted=False, browser=False):
         with tempfile.TemporaryDirectory(prefix='relythra-scenario-test-') as directory:
             root = Path(directory)
             bin_dir = root / 'bin'
@@ -42,6 +42,12 @@ with open(os.environ['TRACE'], 'a') as output:
     output.write(json.dumps(record) + '\\n')
 if command == 'git' and args[0] == 'rev-parse':
     print('a' * 40)
+elif command == 'node':
+    if os.environ['FAIL_MODE'] == 'browser':
+        sys.exit(31)
+    if os.environ['FAIL_MODE'] != 'missing-png':
+        Path(args[1]).mkdir(parents=True)
+        (Path(args[1]) / 'slow-sql.png').write_bytes(b'png')
 elif command == 'python3':
     if len(args) > 1 and args[0] == '-c' and 'uuid.uuid4' in args[1]:
         print(uuid.uuid4())
@@ -77,7 +83,7 @@ elif command == 'docker':
         print('440:10001:10001')
 ''')
             driver.chmod(0o755)
-            for name in ('git', 'docker', 'python3', 'sleep'):
+            for name in ('git', 'docker', 'python3', 'sleep', 'node'):
                 (bin_dir / name).symlink_to(driver)
             environment = os.environ.copy()
             environment.update({
@@ -85,6 +91,8 @@ elif command == 'docker':
                 'TMPDIR': directory, 'TRACE': str(trace), 'FAIL_MODE': fail_mode,
                 'RUNTIME_ID': RUNTIME_ID, 'SLOW_ID': SLOW_ID, 'PRIOR_ID': PRIOR_ID,
                 'RELYTHRA_DEMO_SMOKE_SCENARIO': scenario,
+                'RELYTHRA_DEMO_ARTIFACT_DIR': str(root / 'artifacts'),
+                'RELYTHRA_DEMO_BROWSER': 'true' if browser else 'false',
                 'RELYTHRA_DEMO_SMOKE_REUSE': 'false',
                 'RELYTHRA_DEMO_SMOKE_EXPECT_PERSISTED': 'false',
             })
@@ -141,6 +149,28 @@ elif command == 'docker':
                 self.assertTrue(config['grafana_alerting_dir'].endswith('/grafana-alerting'))
                 self.assertEqual(config['grafana_alerting_mode'], 0o755)
                 self.assertTrue(any(item['command'] == 'docker' and 'down' in item['args'] for item in records))
+
+    def test_browser_uses_current_report_before_cleanup_and_fails_closed(self):
+        for failure, expected in [('', 0), ('browser', 31), ('missing-png', 1)]:
+            with self.subTest(failure=failure):
+                result, records = self.run_smoke('slow-sql', fail_mode=failure, browser=True)
+                self.assertEqual(result.returncode, expected, result.stderr)
+                report = next(i for i, r in enumerate(records) if 'scripts/demo_report.py' in r['args'])
+                browser = next(i for i, r in enumerate(records) if r['command'] == 'node')
+                down = next(i for i, r in enumerate(records) if 'down' in r['args'])
+                self.assertLess(report, browser)
+                self.assertLess(browser, down)
+                self.assertEqual(records[browser]['args'],
+                                 ['web/browser/slowSql.ts', records[report]['args'][2], SLOW_ID])
+                diagnostics = [r['args'] for r in records if 'scripts/demo_artifacts.py' in r['args']]
+                self.assertEqual(len(diagnostics), int(bool(failure)))
+                if failure:
+                    self.assertEqual(diagnostics[0][-2:], [str(expected), SLOW_ID])
+
+    def test_browser_rejects_runtime_before_launch(self):
+        result, records = self.run_smoke('runtime', browser=True)
+        self.assertEqual(result.returncode, 2)
+        self.assertEqual(records, [])
 
     def test_failed_runtime_recovery_aborts_before_memory_injection(self):
         result, records = self.run_smoke('runtime', fail_mode='recovered', persisted=True)
