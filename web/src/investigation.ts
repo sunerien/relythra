@@ -393,8 +393,6 @@ export function parseTextEvidence(item: Evidence) {
   if (item.source_type !== "LOKI" && item.source_type !== "GITHUB") return null;
   const summary = item.value_summary;
   try {
-    if (summary.kind === "collection_gap")
-      return { kind: "gap" as const, reason: text(summary.reason_code) };
     return item.source_type === "LOKI"
       ? parseLogs(summary)
       : parseDiff(summary);

@@ -155,8 +155,6 @@ function Diff({ data }: { data: Extract<Preview, { kind: "diff" }> }) {
 export default function TextEvidence({ item }: { item: Evidence }) {
   const data = parseTextEvidence(item);
   if (!data) return null;
-  if (data.kind === "gap")
-    return <p className="notice">采集缺口 · {data.reason}</p>;
   if (data.kind === "invalid")
     return <p className="notice">无法解析此快照，请核对下方观测摘要。</p>;
   return (

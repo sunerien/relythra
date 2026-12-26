@@ -41,7 +41,28 @@ const container = {
   id: report.timeline[1].evidence_id,
   completeness: "COMPLETE",
 };
-const entries = [metric, container].map((item) => ({ ...item, relations: [] }));
+const logs = {
+  ...evidence,
+  id: "12345678-1234-4000-8000-111111111111",
+  source_type: "LOKI",
+  completeness: "MISSING",
+  query_text: "",
+  query_parameters: { template_id: "loki.service.errors.v1", template_version: 1 },
+  value_summary: {
+    entries: [],
+    empty: true,
+    has_more: false,
+    time_skew: false,
+    partial: false,
+  },
+};
+const timeout = {
+  ...logs,
+  id: "12345678-1234-4000-8000-222222222222",
+  raw_reference: "",
+  value_summary: { kind: "collection_gap", reason_code: "timeout", ...logs.query_parameters },
+};
+const entries = [metric, container, logs, timeout].map((item) => ({ ...item, relations: [] }));
 const counts = { complete: 0, partial: 0, missing: 0, expired: 0, collection_gaps: 0 };
 const scopedTimeline =
   detail +
@@ -70,6 +91,7 @@ const responses = new Map<string, unknown>([
       sources: [
         { ...counts, source_type: "PROMETHEUS", partial: 1 },
         { ...counts, source_type: "RUNTIME", complete: 1 },
+        { ...counts, source_type: "LOKI", missing: 2, collection_gaps: 1 },
       ],
     },
   ],
@@ -82,7 +104,10 @@ const responses = new Map<string, unknown>([
       total: 0,
     },
   ],
-  [detail + "/timeline?limit=50&offset=0", { ...timeline, items: entries, total: 2 }],
+  [
+    detail + "/timeline?limit=50&offset=0",
+    { ...timeline, items: entries, total: entries.length },
+  ],
   [
     detail + "/timeline?limit=50&offset=0&source_type=RUNTIME",
     { ...timeline, items: [entries[1]] },
@@ -90,6 +115,8 @@ const responses = new Map<string, unknown>([
   [scopedTimeline, { ...timeline, items: [entries[1]] }],
   ["/api/v1/evidence/" + metric.id, metric],
   ["/api/v1/evidence/" + container.id, container],
+  ["/api/v1/evidence/" + logs.id, logs],
+  ["/api/v1/evidence/" + timeout.id, timeout],
 ]);
 
 async function serveWorkbench(page: Page) {
@@ -156,7 +183,7 @@ for (const width of [1280, 320]) {
       await checkWidth(page);
       await open.press("Enter");
       await page.getByText("MEDIUM · 定性等级").waitFor();
-      await page.getByText(/共 2 条 · 本页 2 条/).waitFor();
+      await page.getByText(/共 4 条 · 本页 4 条/).waitFor();
       await button("实时诊断").press("Tab");
       assert.ok(await button("历史规则报告").evaluate((el) => el.matches(":focus")));
       await page.keyboard.press("Enter");
@@ -209,7 +236,16 @@ for (const width of [1280, 320]) {
       const sourceFilter = page.getByLabel("来源", { exact: true });
       assert.equal(await sourceFilter.inputValue(), "RUNTIME");
       await sourceFilter.selectOption("");
-      await page.getByText(/共 2 条 · 本页 2 条/).waitFor();
+      await page.getByText(/共 4 条 · 本页 4 条/).waitFor();
+
+      const failed = button("查看证据 " + timeout.id);
+      assert.match(await failed.innerText(), /采集缺口 · 查询超时/);
+      await failed.press("Enter");
+      await page.getByText("核对查询时间窗和数据源响应时间。").waitFor();
+      await checkWidth(page);
+      await button("查看证据 " + logs.id).press("Enter");
+      await page.getByText("此查询没有返回日志。").waitFor();
+      assert.equal(await page.getByText("核对查询时间窗和数据源响应时间。").count(), 0);
       await button("返回列表").press("Enter");
       await open.waitFor();
       assert.equal(await service.inputValue(), "checkout-api");
