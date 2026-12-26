@@ -8,6 +8,7 @@ import {
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import App from "./App";
+import { hostEvidence } from "./test/hostFixture";
 import { deployment } from "./test/deploymentFixture";
 import {
   diagnosis,
@@ -485,6 +486,39 @@ describe("investigation workbench", () => {
     expect(screen.getByText("CONTAINER · system.slice/docker-checkout-api.scope")).toBeInTheDocument();
     expect(screen.getByText("LOW · 定性等级")).toBeInTheDocument();
   });
+  it("opens the named host metric from the timeline and returns to its query", async () => {
+    mockAPI({
+      ["/api/v1/investigations/" + investigationID + "/timeline?limit=50&offset=0"]:
+        async () => response({ ...timeline, items: [{ ...hostEvidence, relations: [] }] }),
+      ["/api/v1/evidence/" + evidence.id]: async () => response(hostEvidence),
+    });
+    render(<App />);
+    openInvestigation();
+    const title = await screen.findByText("宿主机 CPU 使用量");
+    expect(title).toHaveAccessibleDescription("宿主机 CPU 使用量");
+    fireEvent.click(title);
+    expect(await screen.findByRole("img", { name: "宿主机 CPU 使用量趋势图" })).toBeVisible();
+    expect(screen.getByText(/单位：cores/)).toBeVisible();
+    expect(screen.getByText(/求值步长 60 秒/)).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "核对查询参数" }));
+    expect(screen.getByRole("heading", { name: "查询参数" })).toHaveFocus();
+    fireEvent.click(screen.getByRole("button", { name: "查看指标趋势" }));
+    expect(screen.getByRole("heading", { name: "宿主机 CPU 使用量" })).toHaveFocus();
+  });
+
+  it("keeps raw host evidence when the snapshot cannot be charted", async () => {
+    mockAPI({
+      ["/api/v1/evidence/" + evidence.id]: async () =>
+        response({ ...hostEvidence, value_summary: { measurements: null } }),
+    });
+    render(<App />);
+    openInvestigation();
+    fireEvent.click(await screen.findByRole("button", { name: "支持证据 " + evidence.id }));
+    expect(await screen.findByText(/无法绘制宿主机趋势/)).toBeVisible();
+    expect(screen.getByText(/"measurements": null/)).toBeVisible();
+    expect(screen.queryByRole("img")).toBeNull();
+  });
+
   it("shows a bounded Prometheus trend for the selected Evidence", async () => {
     const metricEvidence = {
       ...evidence,
