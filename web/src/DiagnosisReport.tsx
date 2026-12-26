@@ -14,6 +14,13 @@ const faults = new Map([
   ["HOST_RESOURCE_PRESSURE_SIGNAL", "宿主机资源压力"],
 ]);
 
+const mechanisms = new Map([
+  ["Slow database queries may increase request latency.", "数据库查询变慢可能延长请求耗时。"],
+  ["Sustained container memory growth may exhaust available memory.", "容器内存持续增长可能耗尽可用内存。"],
+  ["Missing or invalid configuration may prevent normal service operation.", "配置缺失或值无效可能导致服务无法正常运行。"],
+  ["Host resource contention may disrupt workloads on the same host.", "宿主机资源争用可能影响同机运行的服务。"],
+]);
+
 // Only translate known, fixed recommendations. Preserve new API text verbatim.
 const reviews = new Map([
   [
@@ -71,11 +78,11 @@ function ReportBody({
   onSelect: Props["onSelect"];
 }) {
   const versions = new Map(
-    report.input_evidence.map((item) => [
-      item.evidence_id,
-      item.runtime_mapping_version,
-    ]),
+    report.input_evidence.map((item) => [item.evidence_id, item]),
   );
+  const alerts = report.timeline
+    .filter((item) => item.source_type === "GRAFANA" && item.completeness === "COMPLETE")
+    .map((item) => item.evidence_id);
   const refs = new Map(
     report.timeline.map((item, index) => [
       item.evidence_id,
@@ -112,6 +119,9 @@ function ReportBody({
         </span>
       </div>
       <p>{conclusion(report)}</p>
+      {alerts.length > 0 && (
+        <p>告警症状 {links(alerts, "告警症状")}</p>
+      )}
       <div className="report-layout">
         <div>
           {report.candidates.map((item, index) => (
@@ -126,9 +136,12 @@ function ReportBody({
                 </span>
               </div>
               <p className="muted mono">
-                {item.entity_type} · {item.entity_id}
+                候选范围 · {item.entity_type} · {item.entity_id}
               </p>
-              {item.trigger_change && <p>触发变化 · {item.trigger_change}</p>}
+              {item.mechanism && (
+                <p>可能机制 · {mechanisms.get(item.mechanism) ?? item.mechanism}</p>
+              )}
+              <p>{item.trigger_change ? "触发变更 · " + item.trigger_change : "触发变更尚未证实"}</p>
               <div className="report-citations">
                 <span>支持证据</span>
                 {links(item.proof.support_evidence_ids, "支持证据")}
@@ -197,40 +210,49 @@ function ReportBody({
               <span className="muted">UTC</span>
             </div>
             <ol>
-              {report.timeline.map((item) => (
-                <li key={item.evidence_id}>
-                  <button
-                    onClick={(event) => onSelect(item.evidence_id, event.currentTarget)}
-                    title={item.evidence_id}
-                  >
-                    <span className="report-ref mono">
-                      {refs.get(item.evidence_id)}
-                    </span>
-                    <span>{item.source_type}</span>
-                    <span
-                      className={
-                        item.completeness === "COMPLETE"
-                          ? "badge"
-                          : "badge warning"
-                      }
+              {report.timeline.map((item) => {
+                const input = versions.get(item.evidence_id);
+                return (
+                  <li key={item.evidence_id}>
+                    <button
+                      onClick={(event) => onSelect(item.evidence_id, event.currentTarget)}
+                      title={item.evidence_id}
                     >
-                      {item.completeness}
-                    </span>
-                    {versions.get(item.evidence_id) !== undefined && (
-                      <span className="badge">
-                        映射 v{versions.get(item.evidence_id)}
+                      <span className="report-ref mono">
+                        {refs.get(item.evidence_id)}
                       </span>
-                    )}
-                    <span className="mono muted">
-                      {item.observed_start} – {item.observed_end}
-                    </span>
-                  </button>
-                </li>
-              ))}
+                      <span>{item.source_type}</span>
+                      <span
+                        className={
+                          item.completeness === "COMPLETE"
+                            ? "badge"
+                            : "badge warning"
+                        }
+                      >
+                        {item.completeness}
+                      </span>
+                      {input?.runtime_mapping_version !== undefined && (
+                        <span className="badge">映射 v{input.runtime_mapping_version}</span>
+                      )}
+                      {input?.source_mapping_version !== undefined && (
+                        <span className="badge">
+                          {input.source_mapping_type} v{input.source_mapping_version}
+                        </span>
+                      )}
+                      <span className="mono muted">
+                        {item.observed_start} – {item.observed_end}
+                      </span>
+                    </button>
+                  </li>
+                );
+              })}
             </ol>
           </section>
         )}
       </div>
+      {report.report_id && (
+        <p className="report-versions mono">报告 ID {report.report_id}</p>
+      )}
       <p className="report-versions mono">
         报告 {report.report_version} · 规则 {report.rule_set_version} · 阈值{" "}
         {report.threshold_version} · 证明策略 {report.proof_policy_version}

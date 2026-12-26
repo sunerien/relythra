@@ -434,7 +434,7 @@ func TestDiagnosisPersistedHostOOM(t *testing.T) {
 					}
 				}
 				if tc.freshContainers && tc.aligned {
-					checkHostRedeployment(t, repo, filter, id, serviceID, start, end, c, tc.failedContainer == "private-target", tc.addConfig)
+					checkHostRedeployment(t, db, repo, filter, id, serviceID, start, end, c, tc.failedContainer == "private-target", tc.addConfig)
 				}
 				return
 			}

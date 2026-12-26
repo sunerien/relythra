@@ -104,11 +104,24 @@ def diagnosis_versions(diagnosis, items):
                 raise ValueError("invalid Runtime mapping version")
             if version:
                 ref["runtime_mapping_version"] = version
+        source = item.get("source_type")
+        params = item.get("query_parameters", {})
+        if source in ("PROMETHEUS", "LOKI", "GITHUB", "RUNTIME") and isinstance(params, dict):
+            version = params.get("source_mapping_version", 0)
+            if type(version) is not int or version < 0:
+                raise ValueError("invalid source mapping version")
+            if version:
+                if source == "RUNTIME":
+                    source = params.get("underlying_source")
+                    if item.get("entity_type") != "HOST" or source not in ("PROMETHEUS", "LOKI"):
+                        raise ValueError("invalid underlying source")
+                ref.update(source_mapping_type=source, source_mapping_version=version)
         expected.append(ref)
     expected.sort(key=lambda ref: ref["evidence_id"])
     inputs = diagnosis.get("input_evidence")
     # JSON booleans and floats can compare equal to Python integers.
-    if inputs != expected or any(type(ref.get("runtime_mapping_version", 0)) is not int for ref in inputs):
+    if inputs != expected or any(type(ref.get(key, 0)) is not int
+                                 for ref in inputs for key in ("runtime_mapping_version", "source_mapping_version")):
         raise ValueError("timeline and diagnosis inputs differ")
     return {**versions, "input_evidence": expected}
 

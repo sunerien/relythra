@@ -2,7 +2,7 @@
 
 Relythra 是一个面向发布后异常排查的只读诊断系统：关联发布与代码变更、指标、日志和运行状态，组织可追溯的根因假设与处理建议。
 
-当前仓库已完成 Issue #2 的工程骨架、Issue #3 的领域持久化契约、Issue #5 的安全数据边界、Issue #4 的数据源映射管理、Issue #7 的诊断评测案例契约、Issue #8 的部署事件接入，以及 Issue #9 的 Grafana 告警接入：Go API 与 Worker、React 健康状态页、PostgreSQL 领域与不可变审计迁移、受签名保护的部署与告警 Webhook、告警去重/Incident/Investigation 创建、人工告警重映射、部署候选查询、只读追溯 API、SecretRef、脱敏、Prompt allowlist、固定查询模板、受限连接测试、Docker Compose 和 CI。Worker 消费 PostgreSQL 持久化采集任务，并对精确映射的 Prometheus、Loki 固定模板执行有界只读查询。Runtime 采集复用同作用域的 Prometheus/Loki 映射，并要求 Runtime 与底层映射授权完整固定模板包；缺少依赖时记录结构化缺口。GitHub Worker 仅在映射授权完整固定模板包且 Investigation 关联有效 DeploymentEvent 候选时，按候选 Commit SHA 执行有界只读采集并持久化证据；缺候选、查询失败或候选超限时写入结构化 Evidence 缺口。基于受控 GitHub API fixture 的 Compose 证据校验已加入；完整慢 SQL Compose E2E、重复运行与卷验收、Agent、完整工作台与通知能力尚未完成；本项目不是生产部署方案。
+当前仓库已完成 Issue #2 的工程骨架、Issue #3 的领域持久化契约、Issue #5 的安全数据边界、Issue #4 的数据源映射管理、Issue #7 的诊断评测案例契约、Issue #8 的部署事件接入，以及 Issue #9 的 Grafana 告警接入：Go API 与 Worker、React 健康状态页、PostgreSQL 领域与不可变审计迁移、受签名保护的部署与告警 Webhook、告警去重/Incident/Investigation 创建、人工告警重映射、部署候选查询、只读追溯 API、SecretRef、脱敏、Prompt allowlist、固定查询模板、受限连接测试、Docker Compose 和 CI。Worker 消费 PostgreSQL 持久化采集任务，并对精确映射的 Prometheus、Loki 固定模板执行有界只读查询。Runtime 采集复用同作用域的 Prometheus/Loki 映射，并要求 Runtime 与底层映射授权完整固定模板包；缺少依赖时记录结构化缺口。GitHub Worker 仅在映射授权完整固定模板包且 Investigation 关联有效 DeploymentEvent 候选时，按候选 Commit SHA 执行有界只读采集并持久化证据；缺候选、查询失败或候选超限时写入结构化 Evidence 缺口。Worker 在调查完成时，按慢 SQL、内存增长、配置错误和宿主机资源压力的证明项评级，保存可复算的规则报告。基于受控 GitHub API fixture 的 Compose 证据校验已加入；完整慢 SQL Compose E2E、重复运行与卷验收、Agent、完整工作台与通知能力尚未完成；本项目不是生产部署方案。
 
 ## 工具链
 
@@ -53,6 +53,8 @@ Web 首页按开始时间从新到旧列出故障调查，每页 20 条。可组
 
 从候选、部署快照、报告或时间线打开证据后，在“Evidence 详情”标题处按 Tab，再按 Enter，即可返回刚才的引用按钮。详情读取中或读取失败时也能返回。若原入口已因刷新、筛选、切换视图或折叠证明项而不可用，焦点回到“证据时间线”标题。返回会保留已打开的证据和当前筛选。
 
+新版 Worker 生成的报告会显示报告 ID。历史时间线上的“映射”标记指 Runtime 映射，来源名称旁的版本指采集该条证据时使用的数据源映射。两者可以不同。
+
 “导出 JSON”仅下载当前报告经过校验的字段，包含证据 ID、证明项、观测时间和版本信息，不包含原始查询、日志或证据详情。导出文件可能含内部实体标识，请按调查资料保管。调查尚未留存输入或规则版本不兼容时，工作台单独提示原因，不使用实时结果代替历史报告。
 
 在诊断下方展开“正式报告通知”，可查看飞书、企业微信已有的通知记录。每个渠道只展示最高消息版本中尝试次数最大的一条，显示发送状态、版本、尝试序号和记录更新时间（UTC）。已发送不代表已读。页面区分暂无匹配的正式报告、报告尚无通知记录和读取失败。历史规则报告由留存输入复算，无法用它推断通知状态。
@@ -101,6 +103,7 @@ GitHub 证据可在提交 Diff 和文件补丁之间切换。文件增删数来�
 | `proof_policy_version` | 对照候选的 `proof.policy_version`。当前策略为 `v1.16.0`。 |
 | `input_evidence` | 按 `evidence_id` 升序列出完整输入，包括部分、缺失、过期和未参与证明的记录。判断支持和反证时仍看候选各自的引用。 |
 | `input_evidence[].runtime_mapping_version` | 仅当 `RUNTIME` 来源的 `HOST` 证据在采集时记录了正整数映射版本才返回。同次调查可包含多个版本。未记录的版本不从当前配置推断。 |
+| `input_evidence[].source_mapping_type`、`source_mapping_version` | 新采集的 Prometheus、Loki 和 GitHub 查询证据携带来源和版本。Runtime 主机证据还可记录底层 Prometheus 或 Loki 版本。未记录时同时省略，版本号本身无法唯一标识映射。 |
 
 `evidence_truncated=true` 时，API 和 Worker 都跳过分析，输入清单为空，不能据此推断调查没有证据。[演示验收报告](docs/demo.md#成功验收报告)会核对时间线和诊断清单。该端点反映本次请求所用的代码和输入，不保存 Worker 当时的诊断结果，也不替换历史 Report。
 
@@ -114,16 +117,21 @@ GitHub 证据可在提交 Diff 和文件补丁之间切换。文件增删数来�
 | 规则集、阈值或证明策略版本与当前程序不符 | `409 diagnosis_version_unavailable`，不自动加载旧代码 |
 | 清单损坏、证据缺失，或复算的输入引用、映射版本或状态与记录不符 | `500 internal_error`，不返回部分结果 |
 
-Worker 没有保存完整候选正文。该接口返回同版本规则的复算结果，无法证明候选正文与历史输出逐字相同，也不会创建或修改 Report。
+从迁移 `000014` 起，新版 Worker 把排名报告、生成审计、输入清单和调查终态放在同一事务内提交。首位候选决定正式报告的置信等级，无合格候选时为 `INCONCLUSIVE`。调查即使因发现信号进入 `COMPLETED`，也可能没有合格的根因假设。报告生成不会发送通知。
 
-**历史规则报告**。`GET /api/v1/investigations/{id}/diagnosis/report` 按上述复算结果生成一份只读报告，沿用复算接口的输入限制和错误码。请求不触发采集、写库或通知。`GET /api/v1/reports/{id}` 仍按报告 ID 读取已持久化的正式 Report。两者使用不同的 ID。
+复算会逐字段核对保存的排名报告，发现差异返回 `500 internal_error`。这项比较覆盖前三名、证明、引用、缺口、计数与时间线，不验证所有原始信号的历史正文或 JSON 字节排列。仅留存清单的旧调查仍检查输入与分析状态，无法比较历史报告内容。
+
+**历史规则报告**。`GET /api/v1/investigations/{id}/diagnosis/report` 在复算通过后返回留存的报告，并附上 `report_id`。仅有旧清单时按需生成，不返回报告 ID。沿用复算接口的输入限制和错误码，不触发采集、写库或通知。
+
+用上述报告 ID 请求 `GET /api/v1/reports/{id}`，可以直接查看正式 Report 的 `rule_report` 及其证据。这条读取路径无需运行原版本规则。对新报告，补采证据不会进入关联列表，部署详情只查清单内有部署证据引用的候选。旧正式报告没有 `rule_report`，保留原有读取范围。
 
 | 复查内容 | 报告字段 |
 | --- | --- |
 | 原始信号和报告结论 | `analysis_status` 和 `signal_total` 来自复算。`eligible_total` 是通过证明评估且评级为 `HIGH`、`MEDIUM` 或 `LOW` 的候选数。没有可列出的候选时，`status` 为 `INCONCLUSIVE`，`candidates` 为空。`summary` 区分空输入、超限跳过和证明不足。 |
 | 候选与依据 | `candidates` 最多列出 3 条假设，按置信等级从高到低排序。同级按故障类型、实体类型、实体 ID、规则 ID 和支持证据 ID 列表升序排列。`proof` 保留证明项、支持与反证引用、独立来源及评级解释。`review` 是固定的人工复查建议。 |
+| 症状、机制与变更 | 完整 Grafana 告警作为症状单列。实体类型和 ID 限定候选范围，`mechanism` 描述可能的故障机制。`trigger_change` 缺省表示触发变更尚未证实。慢 SQL 和错误配置的正向变更证明项必须直接引用 GitHub 证据，不能仅凭同次部署或错误日志满足。 |
 | 缺口与排除原因 | `missing_requirements` 保留分析缺口。各候选也保留自身缺口。`excluded_reasons` 汇总未评级信号和无法下结论的原因。例如只有重启信号且没有对应证明策略时，复算能发现信号，报告仍会返回 `INCONCLUSIVE`。查看全部原始信号可使用 `/diagnosis/replay`。 |
-| 时间线与版本 | `timeline` 按原时间线顺序列出证据 ID、来源、UTC 观测区间和完整度。通过 `evidence_id` 关联 `input_evidence` 中的 Runtime 映射版本和 `GET /api/v1/evidence/{id}`。`report_version=v1` 标识报告格式和排序，独立于规则集、阈值与证明策略版本。 |
+| 时间线与版本 | `timeline` 按原时间线顺序列出证据 ID、来源、UTC 观测区间和完整度。按 `evidence_id` 查找 `input_evidence` 中的 Runtime 和来源映射版本，再用 `GET /api/v1/evidence/{id}` 读取详情。`report_version=v1` 标识报告格式和排序，独立于规则集、阈值与证明策略版本。 |
 
 离线复查时，在仓库根目录执行 `go run ./cmd/relythra-replay "$report_dir" slow-sql`。`report_dir` 指向包含 `report.json` 的单轮验收目录，Runtime 场景使用 `runtime`。命令读取版本 2 的演示产物，用本地规则重算并逐字段核对保存的诊断结果。[离线重算步骤与限制](docs/demo.md#离线重算诊断)
 
@@ -487,6 +495,8 @@ docker compose --file deploy/compose/compose.yaml run --rm migrate down
 
 `000001_baseline.sql` 建立迁移基线，`000002_domain_model.sql` 创建核心领域表，`000003_security_audit.sql` 创建只允许追加的安全审计表，`000004_datasource_mapping_constraints.sql` 增加映射乐观锁和唯一约束，`000005_diagnosis_case_evaluation_separation.sql` 将评测真值与运行时数据隔离，`000006_deployment_event_ingestion.sql` 增加部署状态版本/来源一致性、不可变变更历史和短期签名重放登记，`000007_grafana_alert_ingestion.sql` 增加告警指纹版本、Alert-Incident 关联、投递历史和重映射版本。迁移共同提供 UUID 主键、UTC 时间、幂等唯一约束、外键、索引、状态机和历史保护。
 
+升级诊断服务时先排空旧 Worker，执行迁移 `000014_rule_reports.sql`，再依次更新 API、Worker 和工作台。已有规则报告时禁止降级删除该列，保留数据库并前滚修复。混用旧 Worker 可能因来源版本不匹配导致任务无法完成，详见 [ADR 0014](docs/adr/0014-rule-reports.md)。
+
 `down` 会回滚一个版本，执行前应确认影响。领域迁移的 `down` 会删除领域表和其中的数据，只允许用于隔离的本地或测试环境。API 启动不会自动迁移。
 
 上述领域读取端点返回统一请求 ID 和错误包络。数据库为空或资源不存在时返回 `404`，路径 ID 非法时在查询数据库前返回 `400`。资源接入仍使用专用部署与告警入口，读取不会创建资源或触发采集。
@@ -615,7 +625,7 @@ go test -count=1 ./internal/diagnosis -run '^Test(EvaluateProofsConfidenceMatrix
 
 调整规则或证明策略时，请对照产品提案的证据矩阵复核[固定预期](internal/diagnosis/testdata/confidence.golden)中的版本、候选顺序、证明项、原因和证据引用。在 PR 中说明每项预期变化的依据。测试不会自动刷新该文件。
 
-要复查四类候选从证据入库到诊断 API 的置信等级和引用，请将 `RELYTHRA_TEST_DATABASE_URL` 指向独立的 PostgreSQL 测试库。以下检查使用受控来源数据，不连接真实监控系统。未设置数据库地址时，测试会跳过。
+四类入库场景还会保留各自的高置信报告，重新读取正式报告并复算，核对每个证明项的支持引用、独立来源数量和反证。要复查这些结果，请将 `RELYTHRA_TEST_DATABASE_URL` 指向独立的 PostgreSQL 测试库。以下检查使用受控来源数据，不连接真实监控系统。未设置数据库地址时，测试会跳过。
 
 ```bash
 : "${RELYTHRA_TEST_DATABASE_URL:?请先指定独立测试库}"

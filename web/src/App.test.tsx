@@ -1037,7 +1037,12 @@ describe("historical rule report", () => {
     });
     openReport();
     expect(await screen.findByText("慢 SQL")).toBeInTheDocument();
+    expect(screen.getByText(/数据库查询变慢可能延长请求耗时/)).toBeInTheDocument();
+    expect(screen.getByText("触发变更尚未证实")).toBeInTheDocument();
     expect(screen.getByText("映射 v9")).toBeInTheDocument();
+    expect(screen.getByText("PROMETHEUS v3")).toBeInTheDocument();
+    expect(screen.getByText("LOKI v4")).toBeInTheDocument();
+    expect(screen.getByText("报告 ID " + report.report_id)).toBeInTheDocument();
     expect(screen.getByText("service_latency_observed")).toBeInTheDocument();
     expect(screen.getByText(/对照同一时段的查询延迟/)).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "导出 JSON" })).toBeEnabled();
@@ -1113,6 +1118,24 @@ describe("historical rule report", () => {
       expect(screen.queryByText("慢 SQL")).not.toBeInTheDocument();
     },
   );
+
+  it("keeps alert symptoms separate from candidate support", async () => {
+    const alertID = "df856e60-0479-4aa7-97e8-198df8c33f91";
+    mockAPI({
+      [path]: async () => response({
+        ...report,
+        evidence_total: 3,
+        input_evidence: [...report.input_evidence, { evidence_id: alertID }],
+        timeline: [...report.timeline, { ...report.timeline[1], evidence_id: alertID, source_type: "GRAFANA" }],
+      }),
+    });
+    render(<App />);
+    openInvestigation();
+    await screen.findByText("MEDIUM · 定性等级");
+    openReport();
+    expect(await screen.findByRole("button", { name: "E03 报告告警症状 " + alertID })).toBeEnabled();
+    expect(screen.queryByRole("button", { name: "E03 报告支持证据 " + alertID })).toBeNull();
+  });
 
   it("does not expose a report from another investigation", async () => {
     mockAPI({

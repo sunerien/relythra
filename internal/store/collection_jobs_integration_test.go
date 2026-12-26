@@ -273,13 +273,20 @@ func TestFinishInvestigationCollectionJobAtomicallySetsTerminalStatus(t *testing
 		t.Fatal(err)
 	}
 	for name, mutate := range map[string]func(*CollectionDiagnosis){
+		"wrong source mapping": func(d *CollectionDiagnosis) {
+			d.InputEvidence[0].SourceMappingType = "PROMETHEUS"
+			d.InputEvidence[0].SourceMappingVersion = 1
+		},
 		"wrong service":    func(d *CollectionDiagnosis) { d.ServiceSlug = "other-service" },
 		"wrong mapping":    func(d *CollectionDiagnosis) { d.InputEvidence[0].RuntimeMappingVersion = 7 },
 		"foreign evidence": func(d *CollectionDiagnosis) { d.InputEvidence[0].EvidenceID = foreignID },
 	} {
 		bad := *snapshot
+		copyReport := *snapshot.Report
+		bad.Report = &copyReport
 		bad.InputEvidence = slices.Clone(snapshot.InputEvidence)
 		mutate(&bad)
+		bad.Report.InputEvidence = bad.InputEvidence
 		if ok, err := finish(job.LeaseToken, investigation.Version, &bad); err == nil || ok {
 			t.Fatalf("%s accepted", name)
 		}
@@ -287,6 +294,15 @@ func TestFinishInvestigationCollectionJobAtomicallySetsTerminalStatus(t *testing
 		if err != nil || current.Status != domain.InvestigationVerifying || current.Version != investigation.Version || current.CompletedAt != nil {
 			t.Fatalf("%s left partial terminal state: %+v err=%v", name, current, err)
 		}
+	}
+	var count int
+	if err := db.QueryRowContext(ctx, "SELECT count(*) FROM reports WHERE investigation_id=$1", investigation.InvestigationID).Scan(&count); err != nil || count != 0 {
+		t.Fatalf("orphan report: %d, %v", count, err)
+	}
+	incomplete := *snapshot
+	incomplete.Report = nil
+	if ok, err := finish(job.LeaseToken, investigation.Version, &incomplete); ok || !errors.Is(err, ErrInvalidInput) {
+		t.Fatalf("accepted a new completion without report: %v", err)
 	}
 	// A later append must not silently enter the already analyzed manifest.
 	if _, err := db.ExecContext(ctx, `
@@ -309,7 +325,9 @@ func TestFinishInvestigationCollectionJobAtomicallySetsTerminalStatus(t *testing
 		t.Fatalf("job status=%s err=%v", status, err)
 	}
 	var got CollectionDiagnosis
-	if err := json.Unmarshal(raw, &got); err != nil || !reflect.DeepEqual(&got, snapshot) {
+	manifest := *snapshot
+	manifest.Report = nil
+	if err := json.Unmarshal(raw, &got); err != nil || !reflect.DeepEqual(&got, &manifest) {
 		t.Fatalf("snapshot=%s err=%v", raw, err)
 	}
 	if ok, err := finish(job.LeaseToken, investigation.Version, snapshot); err != nil || ok {
@@ -323,7 +341,7 @@ func TestFinishInvestigationCollectionJobAtomicallySetsTerminalStatus(t *testing
 			t.Fatalf("history guard=%v", err)
 		}
 	}
-	if err := goose.DownContext(ctx, db, "."); err == nil || !strings.Contains(err.Error(), "immutable collection diagnosis") {
+	if err := goose.DownContext(ctx, db, "."); err == nil || !strings.Contains(err.Error(), "immutable rule reports") {
 		t.Fatalf("downgrade guard=%v", err)
 	}
 }
@@ -370,7 +388,17 @@ func testCollectionDiagnosis(t *testing.T, repository *Postgres, inv Investigati
 		refs[i].EvidenceID = item.ID
 	}
 	slices.SortFunc(refs, func(a, b diagnosis.InputEvidence) int { return strings.Compare(a.EvidenceID, b.EvidenceID) })
+	report := &diagnosis.Report{
+		ReportVersion: "v1", InvestigationID: inv.InvestigationID,
+		RuleSetVersion: diagnosis.RuleSetVersion, ThresholdVersion: diagnosis.RuleSetVersion, ProofPolicyVersion: diagnosis.ProofPolicyVersion,
+		AnalysisStatus: diagnosis.StatusCandidatesFound, Status: diagnosis.StatusInconclusive, SignalTotal: 1, Summary: "Unrated fixture signal",
+		EvidenceLimit: CollectionDiagnosisEvidenceLimit, EvidenceTotal: timeline.Total, InputEvidence: refs,
+	}
+	for _, item := range timeline.Items {
+		report.Timeline = append(report.Timeline, diagnosis.ReportObservation{EvidenceID: item.ID, SourceType: item.SourceType, ObservedStart: item.ObservedStart.UTC(), ObservedEnd: item.ObservedEnd.UTC(), Completeness: item.Completeness})
+	}
 	return &CollectionDiagnosis{
+		Report:          report,
 		InvestigationID: inv.InvestigationID, ProjectID: inv.Project.ID, ProjectSlug: inv.Project.Slug,
 		ServiceID: inv.Service.ID, ServiceSlug: inv.Service.Slug, Environment: *inv.Environment,
 		RuleSetVersion: diagnosis.RuleSetVersion, ThresholdVersion: diagnosis.RuleSetVersion, ProofPolicyVersion: diagnosis.ProofPolicyVersion,

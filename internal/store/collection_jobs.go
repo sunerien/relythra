@@ -186,6 +186,9 @@ func (repository *Postgres) FinishInvestigationCollectionJob(
 	}
 	var encoded []byte
 	if snapshot != nil {
+		if snapshot.Report == nil {
+			return false, ErrInvalidInput
+		}
 		var err error
 		encoded, err = json.Marshal(snapshot)
 		if err != nil {
@@ -232,6 +235,11 @@ func (repository *Postgres) FinishInvestigationCollectionJob(
 		UPDATE investigations SET status=$2, version=version+1, completed_at=now(), updated_at=now() WHERE id=$1
 	`, investigationID, terminalStatus); err != nil {
 		return false, fmt.Errorf("persist terminal investigation status: %w", err)
+	}
+	if snapshot != nil {
+		if err := insertRuleReport(ctx, tx, jobID, snapshot, terminalStatus); err != nil {
+			return false, err
+		}
 	}
 	result, err := tx.ExecContext(ctx, `
 		UPDATE investigation_collection_jobs

@@ -576,8 +576,13 @@ export function parseDiagnosisReport(value: unknown) {
   const inputs = list(row.input_evidence, (value) => {
     const item = object(value);
     const version = item.runtime_mapping_version;
+    const source = item.source_mapping_type;
+    const sourceVersion = item.source_mapping_version;
+    if ((source === undefined) !== (sourceVersion === undefined)) return invalid();
     return {
       evidence_id: id(item.evidence_id),
+      source_mapping_type: source === undefined ? undefined : choice(source, ["PROMETHEUS", "LOKI", "GITHUB"] as const),
+      source_mapping_version: sourceVersion === undefined ? undefined : integer(sourceVersion) || invalid(),
       runtime_mapping_version: version === undefined ? undefined : integer(version) || invalid(),
     };
   });
@@ -600,8 +605,17 @@ export function parseDiagnosisReport(value: unknown) {
       observed_end: end,
     };
   });
-  if (new Set(timeline.map((item) => item.evidence_id)).size !== count)
-    return invalid();
+  const sourceByID = new Map(timeline.map((item) => [item.evidence_id, item.source_type]));
+  if (sourceByID.size !== count) return invalid();
+  for (const input of inputs) {
+    const source = sourceByID.get(input.evidence_id);
+    if (source === "RUNTIME") {
+      if (input.source_mapping_type === "GITHUB") return invalid();
+    } else if (input.runtime_mapping_version !== undefined ||
+      (input.source_mapping_type !== undefined && input.source_mapping_type !== source)) {
+      return invalid();
+    }
+  }
 
   const candidates = list(row.candidates, (value) => {
     const candidate = object(value);
@@ -622,6 +636,7 @@ export function parseDiagnosisReport(value: unknown) {
       rule_id: text(candidate.rule_id),
       fault_type: fault,
       confidence,
+      mechanism: candidate.mechanism === undefined ? undefined : text(candidate.mechanism),
       trigger_change: candidate.trigger_change === undefined ? undefined : text(candidate.trigger_change),
       missing_requirements: list(candidate.missing_requirements, text),
       review: text(candidate.review),
@@ -646,6 +661,7 @@ export function parseDiagnosisReport(value: unknown) {
   });
   return {
     investigation_id: id(row.investigation_id),
+    report_id: row.report_id === undefined ? undefined : id(row.report_id),
     report_version: choice(row.report_version, ["v1"] as const),
     rule_set_version: text(row.rule_set_version),
     threshold_version: text(row.threshold_version),

@@ -54,7 +54,10 @@ func (handler *handler) getDiagnosisReport(w http.ResponseWriter, r *http.Reques
 		handler.writeStoreError(w, r, err)
 		return
 	}
-	handler.writeData(w, r, http.StatusOK, report)
+	handler.writeData(w, r, http.StatusOK, struct {
+		diagnosissnapshot.Report
+		ReportID string `json:"report_id,omitempty"`
+	}{report, inputs.ReportID})
 }
 
 func (handler *handler) replayInvestigationDiagnosis(w http.ResponseWriter, r *http.Request) {

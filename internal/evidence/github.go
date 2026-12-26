@@ -16,19 +16,21 @@ import (
 // GitHubEvidenceContext supplies investigation ownership omitted by the connector result.
 // The caller must associate the connector's verified deployment with this investigation.
 type GitHubEvidenceContext struct {
-	InvestigationID string
-	ToolCallID      string
-	EntityType      string
-	EntityID        string
-	CollectedAt     time.Time
+	SourceMappingVersion int
+	InvestigationID      string
+	ToolCallID           string
+	EntityType           string
+	EntityID             string
+	CollectedAt          time.Time
 }
 
 type githubQueryParameters struct {
-	CommitSHA         string `json:"commit_sha"`
-	DeploymentEventID string `json:"deployment_event_id"`
-	ResponseSHA256    string `json:"response_sha256"`
-	DiffSHA256        string `json:"diff_sha256"`
-	TimeBasis         string `json:"time_basis"`
+	SourceMappingVersion int    `json:"source_mapping_version,omitempty"`
+	CommitSHA            string `json:"commit_sha"`
+	DeploymentEventID    string `json:"deployment_event_id"`
+	ResponseSHA256       string `json:"response_sha256"`
+	DiffSHA256           string `json:"diff_sha256"`
+	TimeBasis            string `json:"time_basis"`
 }
 
 type githubDependencySummary struct {
@@ -103,7 +105,8 @@ func FromGitHubResult(ctx context.Context, result github.Result, metadata GitHub
 	}
 	commitSHA := strings.ToLower(result.CommitSHA)
 	parameters, err := json.Marshal(githubQueryParameters{
-		CommitSHA: commitSHA, DeploymentEventID: result.DeploymentEventID, ResponseSHA256: result.ResponseSHA256, DiffSHA256: result.DiffSHA256, TimeBasis: "commit_author_time",
+		SourceMappingVersion: metadata.SourceMappingVersion,
+		CommitSHA:            commitSHA, DeploymentEventID: result.DeploymentEventID, ResponseSHA256: result.ResponseSHA256, DiffSHA256: result.DiffSHA256, TimeBasis: "commit_author_time",
 	})
 	if err != nil {
 		return Record{}, fmt.Errorf("%w: encode GitHub query metadata", ErrInvalidInput)

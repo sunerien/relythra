@@ -79,6 +79,7 @@ export const diagnosis = {
 
 const counterID = "ffffffff-ffff-4fff-8fff-ffffffffffff";
 export const report = {
+  report_id: "eefd4131-47a7-4443-a301-5372d54b79a8",
   report_version: "v1",
   investigation_id: investigationID,
   rule_set_version: "v0.54.0",
@@ -88,8 +89,8 @@ export const report = {
   evidence_limit: 100,
   evidence_truncated: false,
   input_evidence: [
-    { evidence_id: evidence.id },
-    { evidence_id: counterID, runtime_mapping_version: 9 },
+    { evidence_id: evidence.id, source_mapping_type: "PROMETHEUS", source_mapping_version: 3 },
+    { evidence_id: counterID, runtime_mapping_version: 9, source_mapping_type: "LOKI", source_mapping_version: 4 },
   ],
   status: "CANDIDATES_FOUND",
   analysis_status: "CANDIDATES_FOUND",
@@ -105,6 +106,7 @@ export const report = {
       entity_type: "SERVICE",
       entity_id: evidence.entity_id,
       fault_type: "DATABASE_PERFORMANCE",
+      mechanism: "Slow database queries may increase request latency.",
       confidence: "LOW",
       missing_requirements: ["release_causality_unproven"],
       review:

@@ -362,3 +362,16 @@ Go 1.26.5 下 `make fmt-check vet test build case-check demo-artifact-check dev-
 - Kiri 隔离 PostgreSQL 17 上，修复前第三轮持久化快照中少一个采样点的对照被归为未观察到递增趋势。修复后该轮标记不可用，前两轮保留原始证据引用及各自分类。store、API、worker 和 migrations 集成测试全部通过，临时容器已自动清理。
 - Go 1.26.5 下新增回归连续运行 10 次通过，诊断和 API 包及 race 检查通过。`make fmt-check vet test build case-check demo-artifact-check dev-script-check` 通过，含 1 条评测案例和 107 项脚本测试。`make web-check` 通过，含 57 项 Vitest，构建保留既有分块大小提示。
 - 复查采样边界、缺步长降级、反向链接和多容器隔离。每个对照独立校验内存样本，其他 Runtime 模板有缺口时保留不完整标记。此次没有验证容器健康，也未在本地执行完整 Compose smoke。远程 CI 与人工评审以 PR 记录为准。
+
+## 四类诊断的最终验收
+
+基于主干 `080e96c`，将采集版本、正式报告、复算核验和工作台导出放在同一批交付。持久化与升级边界见 [ADR 0014](../adr/0014-rule-reports.md)。[诊断置信等级回归](../../README.md#诊断置信等级回归)列出四组数据库测试的运行命令。测试使用独立 PostgreSQL 17 和受控来源，未连接生产监控。
+
+| 验收问题 | 回归依据 |
+| --- | --- |
+| 四类证据完整时能否给出可追溯的高置信候选 | `TestPersistedSlowQueryControls`、`TestDiagnosisFromPersistedMemoryControl`、`TestPersistedConfigurationDependencyChecks`、`TestDiagnosisPersistedHostOOM` 分别保存高置信输入，核对正式报告、复算、机制、证据引用和独立来源。 |
+| 数据缺失、部分采集、时间偏差、显著反证或冲突如何处理 | `TestEvaluateProofsConfidenceMatrix` 逐项检查缺失、反证和错误来源。`TestEvaluateProofsConfidenceLevels`、过期与冲突用例检查降级原因。不同评级表达定性判断，不表示概率。 |
+| 派生指标和部署能否重复提供证明 | 矩阵对同组多个指标只计一个来源。`TestChangeProofRequiresDiffEvenWithinDeploymentFamily` 验证同次部署即使存在 GitHub 证据，对应证明项也必须实际引用它。只收紧不合法引用的校验，不改变合法分析的分级与阈值。 |
+| 重新排序、补采或映射变化是否改写结论 | `TestAnalyzeConfidenceGolden` 对照固定预期并反转证据顺序，`TestReportRanksProofsWithoutPromotingSignals` 复查并列和截断，四组入库测试核对留存报告。旧清单缺失、版本不兼容和超限输入由 `TestDiagnosisReplayHistoricalAvailability` 覆盖。 |
+
+领域评审重点为告警症状、触发变更和故障机制的界限，特别是无发布、同版本再次部署、健康实例对照和同时存在配置反证的情况。人工评审与远程 CI 以 PR 实际记录为准。
