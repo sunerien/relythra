@@ -1,5 +1,8 @@
-import { useEffect, useState } from "react";
+import { createContext, useContext, useEffect, useState } from "react";
 import { APIError, parseInvestigationPage, readAPI } from "./investigation";
+
+// Only panels inside the investigation refresh scope share this request revision.
+export const InvestigationRefresh = createContext(0);
 
 type Resource<T> =
   | { state: "loading" }
@@ -27,7 +30,8 @@ function useRead<T extends object>(
   expectedEvidenceID?: string,
 ) {
   const [attempt, setAttempt] = useState(0);
-  const key = `${url}:${attempt}`;
+  const revision = useContext(InvestigationRefresh);
+  const key = `${url}:${revision}:${attempt}`;
   const [result, setResult] = useState<{
     key: string;
     resource: Resource<T>;

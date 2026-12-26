@@ -68,6 +68,107 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
+describe("investigation refresh", () => {
+  const path = "/api/v1/investigations/" + investigationID;
+
+  it("reads the latest stage and current pages without reopening evidence or loading an unopened report", async () => {
+    let stage = "COLLECTING";
+    const page = path + "/timeline?limit=50&offset=50&source_type=PROMETHEUS";
+    const fetchMock = mockAPI({
+      [path]: async () => response({ ...investigationContext, status: stage }),
+      [path + "/timeline?limit=50&offset=0&source_type=PROMETHEUS"]: async () =>
+        response({ ...timeline, total: 51, has_more: true }),
+      [page]: async () => response({ ...timeline, total: 51, offset: 50 }),
+    });
+    render(<App />);
+    openInvestigation();
+    await screen.findByText("采集中");
+    fireEvent.change(screen.getByLabelText("来源"), {
+      target: { value: "PROMETHEUS" },
+    });
+    fireEvent.click(await screen.findByRole("button", { name: "下一页" }));
+    await screen.findByText("第 2 页");
+    fireEvent.click(
+      screen.getByRole("button", { name: "查看证据 " + evidence.id }),
+    );
+    await screen.findByText(evidence.query_text);
+
+    fetchMock.mockClear();
+    stage = "VERIFYING";
+    const refresh = screen.getByRole("button", { name: "刷新调查" });
+    refresh.focus();
+    fireEvent.click(refresh);
+    expect(await screen.findByText("验证中")).toBeInTheDocument();
+    expect(refresh).toHaveFocus();
+    expect(screen.getByLabelText("来源")).toHaveValue("PROMETHEUS");
+    expect(await screen.findByText("第 2 页")).toBeInTheDocument();
+    expect(screen.getByText(evidence.query_text)).toBeInTheDocument();
+    const refreshed = fetchMock.mock.calls.map(([url]) => url);
+    expect(refreshed.sort()).toEqual(
+      [
+        path,
+        path + "/diagnosis",
+        path + "/evidence-summary",
+        path + "/timeline?source_type=DEPLOYMENT&limit=5&offset=0",
+        page,
+      ].sort(),
+    );
+  });
+
+  it("recovers an open report and isolates a failed section on refresh", async () => {
+    let updated = false;
+    const fetchMock = mockAPI({
+      [path + "/diagnosis/report"]: async () =>
+        updated ? response(report) : response({}, 404),
+      [path + "/evidence-summary"]: async () =>
+        updated
+          ? response({}, 500)
+          : response({ investigation_id: investigationID, sources: [] }),
+    });
+    render(<App />);
+    openInvestigation();
+    fireEvent.click(screen.getByRole("button", { name: "历史规则报告" }));
+    await screen.findByText("尚无历史报告");
+    updated = true;
+    fireEvent.click(screen.getByRole("button", { name: "刷新调查" }));
+    expect(await screen.findByText("慢 SQL")).toBeVisible();
+    const retry = await screen.findByRole("button", { name: "重试来源概览" });
+    fetchMock.mockClear();
+    updated = false;
+    fireEvent.click(retry);
+    await screen.findByText("本次调查尚无已存证据。");
+    expect(screen.getByText("慢 SQL")).toBeVisible();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("ignores an earlier context response that arrives after refresh", async () => {
+    let resolveOld: (value: Response) => void = () => {};
+    const old = new Promise<Response>((resolve) => {
+      resolveOld = resolve;
+    });
+    let request = 0;
+    mockAPI({
+      [path]: async () => {
+        if (++request === 1) return old;
+        return response({
+          ...investigationContext,
+          status: "INSUFFICIENT_EVIDENCE",
+          completed_at: "2026-11-18T01:03:00Z",
+        });
+      },
+    });
+    render(<App />);
+    openInvestigation();
+    fireEvent.click(screen.getByRole("button", { name: "刷新调查" }));
+    await screen.findByText("INSUFFICIENT_EVIDENCE");
+    await act(async () => {
+      resolveOld(response(investigationContext));
+    });
+    expect(screen.queryByText("RECEIVED")).not.toBeInTheDocument();
+    expect(screen.getByText("INSUFFICIENT_EVIDENCE")).toBeVisible();
+  });
+});
+
 describe("investigation workbench", () => {
   it("normalizes context times with offsets to the displayed UTC zone", async () => {
     mockAPI({

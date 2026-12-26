@@ -670,13 +670,13 @@ pre {
   white-space: nowrap;
   color: #166744;
 }
-.investigation-list [data-level="FAILED"],
+.badge[data-level="FAILED"],
 .investigation-list [data-level="ERROR"],
 .investigation-list [data-level="CRITICAL"] {
   color: #a03131;
   font-weight: 650;
 }
-.investigation-list [data-level="FAILED"] {
+.badge[data-level="FAILED"] {
   border-color: #efd8d8;
   background: #fff4f4;
 }
