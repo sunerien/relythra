@@ -275,6 +275,9 @@ func verifyHighReport(t *testing.T, db *sql.DB, repo *store.Postgres, id, fault 
 		if c.FaultType != fault {
 			continue
 		}
+		if c.Mechanism == "" || c.EntityType == "" || c.EntityID == "" {
+			t.Fatalf("missing mechanism or scope for %s", fault)
+		}
 		if c.Confidence != diagnosis.ConfidenceHigh || c.Proof == nil || c.Proof.IndependentSourceGroupCount < 2 || len(c.Proof.ContradictEvidenceIDs) != 0 || c.TriggerChange != "" {
 			t.Fatalf("unexpected proof for %s: %+v", fault, c.Proof)
 		}

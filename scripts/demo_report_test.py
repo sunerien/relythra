@@ -75,13 +75,23 @@ class DemoReportTests(unittest.TestCase):
             {"id": EVIDENCE_ID, "source_type": "RUNTIME", "entity_type": "HOST", "query_parameters": {"mapping_version": 1}},
             {"id": PRIOR_ID, "source_type": "RUNTIME", "entity_type": "HOST", "query_parameters": {"mapping_version": 0}},
             {"id": SLOW_ID, "source_type": "PROMETHEUS", "query_parameters": {"mapping_version": 3, "source_mapping_version": 8}},
-            {"id": RUNTIME_ID, "source_type": "RUNTIME", "entity_type": "HOST", "query_parameters": {"mapping_version": 4}},
+            {"id": RUNTIME_ID, "source_type": "RUNTIME", "entity_type": "HOST", "query_parameters": {"mapping_version": 4, "underlying_source": "LOKI", "source_mapping_version": 1}},
         ]
         data.update(evidence_total=4, input_evidence=[
-            {"evidence_id": RUNTIME_ID, "runtime_mapping_version": 4}, {"evidence_id": SLOW_ID, "source_mapping_type":"PROMETHEUS", "source_mapping_version":8},
+            {"evidence_id": RUNTIME_ID, "runtime_mapping_version": 4, "source_mapping_type": "LOKI", "source_mapping_version": 1},
+            {"evidence_id": SLOW_ID, "source_mapping_type": "PROMETHEUS", "source_mapping_version": 8},
             {"evidence_id": PRIOR_ID}, {"evidence_id": EVIDENCE_ID, "runtime_mapping_version": 1},
         ])
         self.assertEqual(diagnosis_versions(data, items)["input_evidence"], data["input_evidence"])
+        for invalid in ({"source_mapping_type": "PROMETHEUS"}, {"source_mapping_version": True},
+                        {"source_mapping_version": 1.0}, {"source_mapping_version": 2}):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                first, *rest = data["input_evidence"]
+                diagnosis_versions({**data, "input_evidence": [{**first, **invalid}, *rest]}, items)
+        for invalid in ({"underlying_source": "GITHUB"}, {"source_mapping_version": True}):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                runtime = {**items[-1], "query_parameters": {**items[-1]["query_parameters"], **invalid}}
+                diagnosis_versions(data, [*items[:-1], runtime])
         for bad_version in (True, 1.0):
             with self.subTest(version=bad_version), self.assertRaises(ValueError):
                 data["input_evidence"][-1]["runtime_mapping_version"] = bad_version

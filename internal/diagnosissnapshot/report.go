@@ -80,6 +80,7 @@ func BuildReport(result Result, items []store.InvestigationTimelineItem) Report 
 			RuleID:              c.RuleID,
 			FaultType:           c.FaultType,
 			Confidence:          c.Proof.Confidence,
+			Mechanism:           mechanism(c.FaultType),
 			TriggerChange:       c.TriggerChange,
 			Proof:               c.Proof,
 			MissingRequirements: append([]string{}, c.MissingRequirements...),
@@ -125,6 +126,22 @@ func confidenceOrder(confidence string) int {
 		return 1
 	default:
 		return 2
+	}
+}
+
+// Describe a possible mechanism separately from its symptoms and trigger.
+func mechanism(fault string) string {
+	switch fault {
+	case diagnosis.ProofFaultSlowSQL:
+		return "Slow database queries may increase request latency."
+	case diagnosis.ProofFaultMemoryLeak:
+		return "Sustained container memory growth may exhaust available memory."
+	case diagnosis.ProofFaultConfiguration:
+		return "Missing or invalid configuration may prevent normal service operation."
+	case diagnosis.ProofFaultRuntimeResource:
+		return "Host resource contention may disrupt workloads on the same host."
+	default:
+		return "The mechanism remains unknown."
 	}
 }
 

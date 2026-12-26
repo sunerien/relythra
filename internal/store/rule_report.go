@@ -46,7 +46,7 @@ func insertRuleReport(ctx context.Context, tx *sql.Tx, jobID string, snapshot *C
 		default:
 			return ErrInvalidInput
 		}
-		if c.Proof == nil || c.Confidence != c.Proof.Confidence || c.FaultType != c.Proof.FaultType ||
+		if c.Mechanism == "" || c.Proof == nil || c.Confidence != c.Proof.Confidence || c.FaultType != c.Proof.FaultType ||
 			c.Proof.PolicyVersion != r.ProofPolicyVersion || len(c.Proof.SupportEvidenceIDs) == 0 {
 			return ErrInvalidInput
 		}

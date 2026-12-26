@@ -30,6 +30,7 @@ type ReportCandidate struct {
 	RuleID              string           `json:"rule_id"`
 	FaultType           string           `json:"fault_type"`
 	Confidence          string           `json:"confidence"`
+	Mechanism           string           `json:"mechanism"`
 	TriggerChange       string           `json:"trigger_change,omitempty"`
 	MissingRequirements []string         `json:"missing_requirements"`
 	Proof               *ProofEvaluation `json:"proof"`
