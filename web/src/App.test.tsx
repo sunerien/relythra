@@ -1162,6 +1162,40 @@ describe("investigation list", () => {
   });
 });
 
+describe("collection failures", () => {
+  it.each([
+    ["PROMETHEUS", "prometheus.runtime.host.cpu.v1"],
+    ["LOKI", "loki.container.restarts.v1"],
+    ["GITHUB", "github.diff.v1"],
+    ["RUNTIME", "runtime.containers.v1"],
+  ])("explains a %s failure in the timeline and detail", async (source_type, template_id) => {
+    const query = { template_id, template_version: 1 };
+    const item = {
+      ...evidence,
+      completeness: "MISSING",
+      source_type,
+      query_parameters: query,
+      value_summary: { kind: "collection_gap", reason_code: "timeout", ...query },
+    };
+    const calls = mockAPI({
+      ["/api/v1/investigations/" + investigationID + "/timeline?limit=50&offset=0"]:
+        async () => response({ ...timeline, items: [{ ...item, relations: [] }] }),
+      ["/api/v1/evidence/" + item.id]: async () => response(item),
+    });
+    render(<App />);
+    openInvestigation();
+    const entry = await screen.findByRole("button", { name: "查看证据 " + item.id });
+    expect(entry).toHaveAccessibleDescription("采集缺口 · 查询超时");
+    const before = calls.mock.calls.length;
+    fireEvent.click(entry);
+    expect(await screen.findByText(/核对查询时间窗和数据源响应时间/)).toBeVisible();
+    expect(screen.getByText("timeout")).toBeVisible();
+    expect(screen.getByText(/"reason_code": "timeout"/)).toBeVisible();
+    expect(screen.queryByText(/无法解析此快照|此查询没有返回日志|运行时拓扑/)).toBeNull();
+    expect(calls).toHaveBeenCalledTimes(before + 1);
+  });
+});
+
 describe("text evidence", () => {
   const fragment = (source: string, content: string, truncated = false) => ({
     trust: "untrusted_data",
@@ -1210,10 +1244,10 @@ describe("text evidence", () => {
     truncated: true,
   };
 
-  async function inspect(source_type: string, value_summary: unknown) {
+  async function inspect(source_type: string, value_summary: unknown, completeness = evidence.completeness) {
     const fetchMock = mockAPI({
       ["/api/v1/evidence/" + evidence.id]: async () =>
-        response({ ...evidence, source_type, value_summary }),
+        response({ ...evidence, source_type, completeness, value_summary }),
     });
     render(<App />);
     openInvestigation();
@@ -1247,6 +1281,13 @@ describe("text evidence", () => {
     expect(calls).toHaveBeenCalledTimes(before);
   });
 
+  it("does not present an unrecognized failure code as advice", async () => {
+    await inspect("LOKI", { kind: "collection_gap", reason_code: "<img src=x>" }, "MISSING");
+    expect(screen.getByText("采集缺口 · 原因待核对")).toBeVisible();
+    expect(screen.getByText(/"reason_code": "<img src=x>"/)).toBeVisible();
+    expect(document.querySelector("img")).toBeNull();
+  });
+
   it("distinguishes empty Loki results from missing evidence", async () => {
     await inspect("LOKI", {
       ...logs,
@@ -1255,21 +1296,11 @@ describe("text evidence", () => {
       time_skew: false,
       partial: false,
       has_more: false,
-    });
+    }, "MISSING");
+    expect(screen.queryByText(/采集缺口 ·/)).toBeNull();
     expect(screen.getByText("此查询没有返回日志。")).toBeVisible();
     expect(screen.queryByRole("searchbox")).not.toBeInTheDocument();
   });
-
-  it.each(["LOKI", "GITHUB"])(
-    "shows %s collection gaps without inventing an empty result",
-    async (source) => {
-      await inspect(source, { kind: "collection_gap", reason_code: "timeout" });
-      expect(screen.getByText("采集缺口 · timeout")).toBeVisible();
-      expect(
-        screen.queryByText("此查询没有返回日志。"),
-      ).not.toBeInTheDocument();
-    },
-  );
 
   it("preserves literal diff text and distinguishes omitted files and unavailable patches", async () => {
     const calls = await inspect("GITHUB", code);

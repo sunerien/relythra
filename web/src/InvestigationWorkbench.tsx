@@ -12,6 +12,7 @@ import {
   parseMetricTrend,
 } from "./investigation";
 import type { Evidence } from "./investigation";
+import { collectionGap } from "./collectionGap";
 import { hostMetric, parseHostTrend } from "./hostTrend";
 import RuntimeTopology from "./RuntimeTopology";
 import { containerMetric, matchesContainer } from "./containerSnapshot";
@@ -313,6 +314,10 @@ function Diagnosis({
   );
 }
 
+function timelineLabel(item: Evidence) {
+  return collectionGap(item)?.title ?? hostMetric(item)?.title ?? containerMetric(item);
+}
+
 type TimelineFilter = {
   source: string;
   completeness: string;
@@ -453,7 +458,7 @@ function Timeline({
                 <button
                   className={`timeline-item ${selected === item.id ? "selected" : ""}`}
                   aria-label={`查看证据 ${item.id}`}
-                  aria-description={hostMetric(item)?.title ?? containerMetric(item)}
+                  aria-description={timelineLabel(item)}
                   aria-pressed={selected === item.id}
                   onClick={() => onSelect(item.id)}
                 >
@@ -465,7 +470,7 @@ function Timeline({
                       {item.completeness}
                     </span>
                   </span>
-                  {hostMetric(item)?.title ?? containerMetric(item)}
+                  {timelineLabel(item)}
                   <time className="mono" dateTime={item.observed_start}>
                     {utc(item.observed_start)}
                   </time>
@@ -528,7 +533,8 @@ function EvidenceContent({
   const trendHeading = useRef<HTMLHeadingElement>(null);
   let trend = null;
   let hostNotice = "";
-  const host = hostMetric(item);
+  const gap = collectionGap(item);
+  const host = gap ? undefined : hostMetric(item);
   if (host) {
     try {
       const parsed = parseHostTrend(item);
@@ -538,6 +544,7 @@ function EvidenceContent({
       hostNotice = "无法绘制宿主机趋势，请核对下方观测摘要。";
     }
   } else if (
+    !gap &&
     item.source_type === "PROMETHEUS" &&
     typeof templateID === "string" &&
     metricTemplates.has(templateID)
@@ -565,13 +572,23 @@ function EvidenceContent({
           {item.completeness}
         </span>
       </div>
-      {item.completeness !== "COMPLETE" && (
+      {!gap && item.completeness !== "COMPLETE" && (
         <p className="notice">
           此证据不完整、缺失或已过期；保留观测不代表当前状态。
         </p>
       )}
-      <TextEvidence item={item} />
-      <RuntimeTopology item={item} onFilter={onContainer} />
+      {gap ? (
+        <div className="notice">
+          <strong>{gap.title}</strong>
+          {gap.code && <> · <code>{gap.code}</code></>}
+          <div>{gap.advice}</div>
+        </div>
+      ) : (
+        <>
+          <TextEvidence item={item} />
+          <RuntimeTopology item={item} onFilter={onContainer} />
+        </>
+      )}
       <dl>
         <dt>Evidence ID</dt>
         <dd className="mono">{item.id}</dd>
