@@ -15,6 +15,7 @@ import EvidenceSummary from "./EvidenceSummary";
 import DeploymentCandidates from "./DeploymentCandidates";
 import TextEvidence from "./TextEvidence";
 import DiagnosisReport from "./DiagnosisReport";
+import NotificationStatus from "./NotificationStatus";
 import { InvestigationRefresh, useReadResource } from "./useReadResource";
 
 const MetricTrend = lazy(() => import("./MetricTrend"));
@@ -620,6 +621,7 @@ export default function InvestigationWorkbench({ id }: { id: string }) {
           <Diagnosis id={id} onSelect={selectEvidence} />
         </div>
         {historical && <DiagnosisReport id={id} onSelect={selectEvidence} />}
+        <NotificationStatus id={id} />
       </InvestigationRefresh>
       <div className="evidence-layout">
         <InvestigationRefresh value={revision}>

@@ -396,6 +396,40 @@ export function parseTextEvidence(item: Evidence) {
   }
 }
 
+export function parseNotificationStatus(value: unknown) {
+  const data = object(value);
+  const hasReport = boolean(data.has_matching_report);
+  const channels = ["FEISHU", "WECHAT_WORK"] as const;
+  if (
+    !Array.isArray(data.channels) ||
+    data.channels.length > channels.length ||
+    (!hasReport && data.channels.length > 0)
+  )
+    return invalid();
+  const seen = new Set<string>();
+  const rows = data.channels.map((entry: unknown) => {
+    const row = object(entry);
+    const channel = choice(row.channel, channels);
+    const version = integer(row.message_version);
+    const attempt = integer(row.attempt);
+    if (seen.has(channel) || !version || !attempt) return invalid();
+    seen.add(channel);
+    return {
+      channel,
+      version,
+      attempt,
+      status: choice(row.status, [
+        "PENDING",
+        "SENDING",
+        "SENT",
+        "FAILED",
+      ] as const),
+      updatedAt: timestamp(row.updated_at),
+    };
+  });
+  return { investigation_id: id(data.investigation_id), hasReport, rows };
+}
+
 export function parseEvidenceSummary(value: unknown) {
   const data = object(value);
   if (!Array.isArray(data.sources) || data.sources.length > sources.length)

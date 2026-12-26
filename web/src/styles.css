@@ -241,6 +241,31 @@ a {
 .alert-title {
   overflow-wrap: anywhere;
 }
+.notifications {
+  padding: 1rem 0;
+  border-top: 1px solid #dce4df;
+}
+.notification-records {
+  margin: 1rem 0;
+  padding: 0;
+  list-style: none;
+}
+.notification-records li {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 17rem), 1fr));
+  align-items: center;
+  gap: 0.5rem 2rem;
+  padding: 0.8rem 0;
+  border-bottom: 1px solid #dce4df;
+  font-size: 0.9rem;
+}
+.notification-records .section-heading {
+  justify-content: flex-start;
+}
+.notifications button[aria-disabled="true"] {
+  cursor: wait;
+  opacity: 0.6;
+}
 .diagnosis-switch {
   display: inline-flex;
   margin: 1.25rem 0 0;

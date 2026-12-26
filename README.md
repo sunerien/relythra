@@ -31,7 +31,7 @@ RELYTHRA_DATASOURCE_ALLOWED_PORTS=9090 \
 
 - Web：<http://127.0.0.1:5173>
 - API readiness：<http://127.0.0.1:8080/health/ready>
-- API 只读领域端点：`/api/v1/reports/{id}`、`/api/v1/evidence/{id}`、`/api/v1/investigations`、`/api/v1/investigations/{id}`、`/api/v1/investigations/{id}/evidence-summary`、`/api/v1/investigations/{id}/timeline`、`/api/v1/investigations/{id}/diagnosis`、`/api/v1/investigations/{id}/diagnosis/replay`、`/api/v1/investigations/{id}/diagnosis/report`、`/api/v1/deployments/{id}`
+- API 只读领域端点：`/api/v1/reports/{id}`、`/api/v1/evidence/{id}`、`/api/v1/investigations`、`/api/v1/investigations/{id}`、`/api/v1/investigations/{id}/evidence-summary`、`/api/v1/investigations/{id}/notification-status`、`/api/v1/investigations/{id}/timeline`、`/api/v1/investigations/{id}/diagnosis`、`/api/v1/investigations/{id}/diagnosis/replay`、`/api/v1/investigations/{id}/diagnosis/report`、`/api/v1/deployments/{id}`
 
 Web 首页按开始时间从新到旧列出故障调查，每页 20 条。可组合筛选调查状态、Incident 严重度和服务标识（精确匹配，跨项目可能同名）。点击“查看详情”打开调查，返回列表时保留本次会话中的筛选和页码。列表加载失败时，仍可输入已有 Investigation UUID，或打开 `/?investigation=<uuid>`，可查看固定规则候选、定性置信等级、证据缺口及 UTC 时间线；时间线支持来源/完整度筛选和每页 50 条分页。点击候选的支持/反证引用或时间线项目，查看 Evidence 的查询、参数、观测摘要、完整度和原始来源。只有不带 userinfo 的绝对 HTTP(S) 引用可点击，其他引用保留为文本。
 
@@ -46,6 +46,12 @@ Web 首页按开始时间从新到旧列出故障调查，每页 20 条。可组
 调查详情默认显示“实时诊断”。切换到“历史规则报告”后，工作台才会按调查完成时的输入复算。报告最多展示 3 条候选，展开“证明项”可核对评级依据与缺口。点击支持证据、反证或证明项中的 `E01` 等编号，可直接打开对应的 Evidence 详情。编号只在本份报告内有效。下方时间线的筛选条件不影响报告，补采后两者的证据数量可能不同。
 
 “导出 JSON”仅下载当前报告经过校验的字段，包含证据 ID、证明项、观测时间和版本信息，不包含原始查询、日志或证据详情。导出文件可能含内部实体标识，请按调查资料保管。调查尚未留存输入或规则版本不兼容时，工作台单独提示原因，不使用实时结果代替历史报告。
+
+在诊断下方展开“正式报告通知”，可查看飞书、企业微信已有的通知记录。每个渠道只展示最高消息版本中尝试次数最大的一条，显示发送状态、版本、尝试序号和记录更新时间（UTC）。已发送不代表已读。页面区分暂无匹配的正式报告、报告尚无通知记录和读取失败。历史规则报告由留存输入复算，无法用它推断通知状态。
+
+通知区默认收起。展开后可单独刷新或重试读取，也会随“刷新调查”更新。所有操作只读，不会发送或重发消息。此功能只展示已存记录，通知投递仍待实现。
+
+`GET /api/v1/investigations/{id}/notification-status` 仅用于本机或可信单用户网络，无需登录。只接受有效调查 UUID，不接受查询参数。未知调查返回 404。响应包含 `investigation_id`、`has_matching_report` 和 `channels`。与列表一致，仅匹配结果状态与调查一致的已保存报告。没有匹配报告时返回 `false` 和空数组，有报告但无记录时返回 `true` 和空数组。渠道记录只含 `channel`、`message_version`、`attempt`、`status` 和 `updated_at`，不返回接收目标、消息、错误详情或幂等键。
 
 在调查摘要下方，“部署候选”按时间线顺序展示本次调查留存的部署快照，每页 5 份。页面显示部署版本、环境、Commit 前缀、部署状态、UTC 起止时间、事件版本与证据完整度。来源冲突时标出与 Release 不一致的字段。点击“查看部署证据”可核对完整事件 ID、Commit、采集时间和原始来源。
 
@@ -425,7 +431,7 @@ docker compose --file deploy/compose/compose.yaml up --build
 - Web：<http://localhost:3000>
 - API liveness：<http://localhost:8080/health/live>
 - API readiness：<http://localhost:8080/health/ready>
-- API 只读领域端点：`/api/v1/reports/{id}`、`/api/v1/evidence/{id}`、`/api/v1/investigations`、`/api/v1/investigations/{id}`、`/api/v1/investigations/{id}/evidence-summary`、`/api/v1/investigations/{id}/timeline`、`/api/v1/investigations/{id}/diagnosis`、`/api/v1/investigations/{id}/diagnosis/replay`、`/api/v1/investigations/{id}/diagnosis/report`、`/api/v1/deployments/{id}`
+- API 只读领域端点：`/api/v1/reports/{id}`、`/api/v1/evidence/{id}`、`/api/v1/investigations`、`/api/v1/investigations/{id}`、`/api/v1/investigations/{id}/evidence-summary`、`/api/v1/investigations/{id}/notification-status`、`/api/v1/investigations/{id}/timeline`、`/api/v1/investigations/{id}/diagnosis`、`/api/v1/investigations/{id}/diagnosis/replay`、`/api/v1/investigations/{id}/diagnosis/report`、`/api/v1/deployments/{id}`
 - API 数据源映射：<http://localhost:8080/api/v1/data-source-mappings>
 - Worker metrics：<http://localhost:8081/metrics>
 
