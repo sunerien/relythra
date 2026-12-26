@@ -1225,6 +1225,121 @@ describe("investigation list", () => {
   });
 });
 
+describe("current mapping inspection", () => {
+  const url = "/api/v1/data-source-mappings?project_id=" + investigationContext.project.id +
+    "&service_id=" + investigationContext.service.id + "&environment=prod&limit=6";
+  const token = "synthetic-admin-only";
+  const mapping = {
+    project_id: investigationContext.project.id,
+    service_id: investigationContext.service.id,
+    environment: "prod",
+    source_type: "PROMETHEUS",
+    version: 3,
+    secret_status: "configured",
+    public_settings: { endpoint: "https://internal.example.test" },
+    templates: [{ id: "prometheus.service.latency.v1", source: "PROMETHEUS", version: 1 }],
+  };
+  const page = { items: [mapping], next_cursor: "" };
+
+  async function show(read: () => Promise<Response>) {
+    const calls = mockAPI({ [url]: read });
+    render(<App />);
+    openInvestigation();
+    const toggle = await screen.findByRole("button", { name: "核对数据源映射" });
+    expect(screen.queryByLabelText("管理令牌")).toBeNull();
+    fireEvent.click(toggle);
+    expect(calls.mock.calls.some(([path]) => path === url)).toBe(false);
+    return calls;
+  }
+
+  function submit() {
+    const input = screen.getByLabelText("管理令牌");
+    expect(input).toHaveAttribute("type", "password");
+    fireEvent.change(input, { target: { value: token } });
+    fireEvent.click(screen.getByRole("button", { name: "查询当前映射" }));
+    expect(input).toHaveValue("");
+  }
+
+  it("sends a one-use header on explicit request and drops results on refresh", async () => {
+    const read = vi.fn(async () => response(page));
+    const calls = await show(read);
+    submit();
+    await screen.findByText("映射 v3 · 1 个模板 · 已登记凭据引用");
+    expect(calls).toHaveBeenCalledWith(url, expect.objectContaining({
+      method: "GET", mode: "same-origin", credentials: "omit", redirect: "error",
+      cache: "no-store", headers: { Authorization: "Bearer " + token },
+    }));
+    expect(document.body.innerHTML).not.toContain(token);
+    expect(document.body.innerHTML).not.toContain("internal.example.test");
+    fireEvent.click(screen.getByRole("button", { name: "刷新调查" }));
+    await screen.findByRole("button", { name: "核对数据源映射" });
+    expect(screen.queryByText(/已登记凭据引用/)).toBeNull();
+    expect(read).toHaveBeenCalledTimes(1);
+  });
+
+  it("rejects a mixed scope, suppresses server errors and requires a fresh token to retry", async () => {
+    const read = vi.fn().mockResolvedValueOnce(response({
+      ...page, items: [mapping, { ...mapping, source_type: "LOKI", environment: "dev" }],
+    })).mockResolvedValueOnce(response({ message: "private failure" }, 401))
+      .mockResolvedValueOnce(response({ ...page, items: [] }));
+    await show(read);
+    submit();
+    await screen.findByText(/无法核对映射响应/);
+    expect(screen.queryByText(/已登记凭据引用/)).toBeNull();
+    submit();
+    await screen.findByText(/管理令牌未通过验证/);
+    expect(document.body.innerHTML).not.toContain("private failure");
+    expect(screen.getByLabelText("管理令牌")).toHaveValue("");
+    submit();
+    await screen.findByText("当前范围没有已登记的数据源映射。");
+  });
+
+  it("aborts pending reads when closed and ignores late responses", async () => {
+    let finish!: (result: Response) => void;
+    const pending = new Promise<Response>((resolve) => { finish = resolve; });
+    const calls = await show(() => pending);
+    submit();
+    const request = vi.mocked(fetch).mock.calls.find(([path]) => path === url);
+    fireEvent.click(screen.getByRole("button", { name: "关闭映射核对" }));
+    expect(request?.[1]?.signal?.aborted).toBe(true);
+    await act(async () => finish(response(page)));
+    fireEvent.click(screen.getByRole("button", { name: "核对数据源映射" }));
+    expect(screen.queryByText(/已登记凭据引用/)).toBeNull();
+    expect(screen.getByLabelText("管理令牌")).toHaveValue("");
+    expect(calls.mock.calls.filter(([path]) => path === url)).toHaveLength(1);
+  });
+
+  it("times out without reusing the credential or accepting a late response", async () => {
+    let finish!: (result: Response) => void;
+    const pending = new Promise<Response>((resolve) => { finish = resolve; });
+    const read = vi.fn().mockReturnValueOnce(pending)
+      .mockResolvedValueOnce(response({ ...page, items: [] }));
+    await show(read);
+    vi.useFakeTimers();
+    submit();
+    act(() => vi.advanceTimersByTime(15000));
+    expect(screen.getByRole("alert")).toHaveTextContent("读取映射超时");
+    expect(read).toHaveBeenCalledTimes(1);
+    vi.useRealTimers();
+    submit();
+    await screen.findByText("当前范围没有已登记的数据源映射。");
+    await act(async () => finish(response(page)));
+    expect(screen.queryByText(/已登记凭据引用/)).toBeNull();
+  });
+
+  it("withholds the management form on conflicting scope", async () => {
+    mockAPI({
+      ["/api/v1/investigations/" + investigationID]: async () => response({
+        ...investigationContext, mapping_status: "CONFLICT", service: null, environment: null,
+      }),
+    });
+    render(<App />);
+    openInvestigation();
+    await screen.findByText(/当前归属待核对/);
+    expect(screen.queryByRole("button", { name: "核对数据源映射" })).toBeNull();
+  });
+});
+
 describe("collection failures", () => {
   it.each([
     ["PROMETHEUS", "prometheus.runtime.host.cpu.v1"],
