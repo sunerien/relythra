@@ -223,6 +223,12 @@ class Trial:
         print("Project:", self.project, flush=True)
         try:
             self.compose("up", "-d", "--wait", "--wait-timeout", "45", "db")
+            # Inventory shares the database loopback, so even localhost must authenticate.
+            auth = self.compose("exec", "-T", "db", "psql", "-U", "demo_owner", "-d", "demo", "-Atc",
+                                "SELECT bool_and(auth_method = 'scram-sha-256') "
+                                "FROM pg_hba_file_rules WHERE type LIKE 'host%'")
+            require(auth == "t", "database host authentication is not isolated")
+            self.report["db_auth"] = "scram-sha-256"
             self.report["db_ready"] = now()
             cycle(self.deploy)
         finally:

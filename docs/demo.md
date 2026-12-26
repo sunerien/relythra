@@ -385,7 +385,7 @@ python3 scripts/demo_faults.py --profile evaluation --scenario memory-growth
 python3 scripts/demo_faults.py --profile evaluation --rounds 3
 ```
 
-每个场景的每一轮都创建随机项目。PostgreSQL 关闭外部网络，Inventory 共享其回环网络。没有宿主端口、持久卷、控制面服务或 Docker socket 挂载。数据库从空 tmpfs 初始化一条库存，Inventory 只获得只读账户。每个容器限制为 0.5 CPU、256 MiB 内存、64 个进程和 2 MiB Docker 日志，根文件系统只读，数据库和业务日志 tmpfs 分别限 192 MiB 和 12 MiB。内存演练在受控上限内模拟泄漏，不耗尽宿主资源。
+每个场景的每一轮都创建随机项目。PostgreSQL 关闭外部网络，Inventory 共享其回环网络。没有宿主端口、持久卷、控制面服务或 Docker socket 挂载。数据库从空 tmpfs 初始化一条库存。启动时校验所有 TCP 连接（含回环）均要求 SCRAM-SHA-256 认证，Inventory 只获得只读账户。每个容器限制为 0.5 CPU、256 MiB 内存、64 个进程和 2 MiB Docker 日志，根文件系统只读，数据库和业务日志 tmpfs 分别限 192 MiB 和 12 MiB。内存演练在受控上限内模拟泄漏，不耗尽宿主资源。
 
 配置来自 [已提交版本](../test/evaluation/faults/)，同一提交构建一次 Inventory。各阶段重建容器，比对二进制 SHA-256 与实际生效的四个配置项。基线 `release-100` 和恢复期要求数据库就绪、三次串行 `GET /stock` 均返回 200 和库存 42、每次耗时低于 150 ms、累计数据库耗时低于 150 ms，并排除配置错误和异常内存增长。
 

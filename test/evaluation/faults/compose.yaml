@@ -25,6 +25,7 @@ services:
     network_mode: none
     command: ["postgres", "-c", "shared_buffers=16MB"]
     environment:
+      POSTGRES_INITDB_ARGS: --auth-host=scram-sha-256
       POSTGRES_DB: demo
       POSTGRES_USER: demo_owner
       POSTGRES_PASSWORD_FILE: /run/secrets/owner
