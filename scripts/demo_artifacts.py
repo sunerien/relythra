@@ -282,7 +282,8 @@ def capture_workbench(output, investigation_id, services, secrets):
         try:
             subprocess.run(
                 ["node", "web/browser/slowSql.ts", str(output), investigation_id, "--failure"],
-                check=True, timeout=35, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                # Allow 30s for Chrome startup plus 25s for navigation, capture and cleanup.
+                check=True, timeout=55, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
             )
             return
         except (OSError, subprocess.SubprocessError):

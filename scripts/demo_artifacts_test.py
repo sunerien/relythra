@@ -1385,7 +1385,7 @@ class DemoArtifactTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory, \
              patch("demo_artifacts.capture_queries"), patch("demo_artifacts.collect_http"), \
              patch("demo_artifacts.capture_compose") as services, \
-             patch("demo_artifacts.subprocess.run", side_effect=subprocess.TimeoutExpired("node", 35)) as node:
+             patch("demo_artifacts.subprocess.run", side_effect=subprocess.TimeoutExpired("node", 55)) as node:
             root = Path(directory)
             services.return_value = {"api"}
             output = collect("demo-test", root / "missing", root, investigation_id=investigation_id)
@@ -1396,6 +1396,7 @@ class DemoArtifactTests(unittest.TestCase):
             self.assertEqual(node.call_args.args[0], [
                 "node", "web/browser/slowSql.ts", str(output), investigation_id, "--failure",
             ])
+            self.assertEqual(node.call_args.kwargs["timeout"], 55)
             self.assertIn("failed", (output / "slow-sql-failure.error.txt").read_text())
             self.assertIn("Exit code: 29", (output / "README.txt").read_text())
             self.assertEqual(investigation_id, (output / "investigation-id.txt").read_text())

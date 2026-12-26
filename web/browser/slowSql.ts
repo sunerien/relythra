@@ -1,14 +1,14 @@
 import assert from "node:assert/strict";
 import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { chromium, type Page } from "playwright-core";
+import { chromium, errors, type Page } from "playwright-core";
 import { isID, parseDiagnosis, parseTimeline, type Evidence } from "../src/investigation.ts";
 
 const [directory, id, mode] = process.argv.slice(2);
 const origin = "http://127.0.0.1:23000";
 const path = id ? "/investigations/" + id : "/";
 const rule = "slow-query-latency-correlation.v1";
-let stage = "launch";
+let stage = "arguments";
 
 async function snapshot(name: string) {
   return JSON.parse(await readFile(join(directory, name + ".json"), "utf8"));
@@ -92,10 +92,13 @@ async function save(name: string, data: Buffer | string) {
 async function run() {
   assert(mode === undefined || mode === "--failure");
   assert(isID(id) || (id === "" && mode === "--failure"));
-  const browser = await chromium.launch({ channel: "chrome", timeout: 10000 });
+  stage = "launch";
+  const browser = await chromium.launch({ channel: "chrome", timeout: 30_000 });
   try {
+    stage = "new page";
     const page = await browser.newPage({ serviceWorkers: "block" });
     page.setDefaultTimeout(6000);
+    stage = "request routing";
     await page.context().route("**/*", async (route) => {
       const request = route.request();
       const url = new URL(request.url());
@@ -145,10 +148,11 @@ async function run() {
   }
 }
 
-run().catch(async () => {
+await run().catch(async (error: unknown) => {
   // Browser exceptions can include untrusted text and raw request URLs.
   process.exitCode = 1;
-  const message = "Slow SQL browser check failed at " + stage;
+  const reason = error instanceof errors.TimeoutError ? "timeout" : "error";
+  const message = `Slow SQL browser check failed at ${stage} (${reason})`;
   console.error(message);
   if (!mode && directory) await save("slow-sql-browser.error.txt", message + "\n").catch(() => {});
 });
