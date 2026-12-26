@@ -128,6 +128,7 @@ function MappingLookup({ scope }: { scope: MappingScope }) {
                       映射 v{row.version} · {row.templates} 个模板 ·{" "}
                       {row.configured ? "已登记凭据引用" : "未登记凭据引用"}
                     </span>
+                    {row.labelCheck && <span>{row.labelCheck}</span>}
                   </li>
                 ))}
               </ul>

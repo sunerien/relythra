@@ -92,6 +92,20 @@ const responses = new Map<string, unknown>([
             { id: "prometheus.service.latency.v1", version: 1, source: "PROMETHEUS" },
           ],
         },
+        {
+          project_id: investigationContext.project.id,
+          service_id: investigationContext.service.id,
+          environment: "prod",
+          source_type: "RUNTIME",
+          runtime_type: "docker-compose",
+          version: 1,
+          secret_status: "not_configured",
+          public_settings: {
+            endpoint: "https://metrics.example.test",
+            runtime_labels: { project: "hidden-project" },
+          },
+          templates: [],
+        },
       ],
       next_cursor: "",
     },
@@ -228,6 +242,8 @@ for (const width of [1280, 320]) {
       await password.fill(syntheticToken);
       await password.press("Enter");
       await page.getByText("映射 v3 · 1 个模板 · 已登记凭据引用").waitFor();
+      await page.getByText("Compose 缺少标签：service、env、host_id、container_id。").waitFor();
+      assert.ok(!(await page.content()).includes("hidden-project"));
       assert.equal(await password.inputValue(), "");
       assert.ok(!(await page.content()).includes("metrics.example.test"));
       assert.equal(await page.evaluate(() => localStorage.length + sessionStorage.length), 0);
