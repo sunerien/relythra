@@ -63,3 +63,48 @@ it("rejects repeated sources and incomplete pages", () => {
   expect(() => parseMappings({ items: [mapping, mapping], next_cursor: "" }, scope)).toThrow();
   expect(() => parseMappings({ items: [mapping], next_cursor: "more" }, scope)).toThrow();
 });
+
+const labels = {
+  project: "private",
+  service: "private",
+  env: "private",
+  host_id: "private",
+  container_id: "private",
+};
+
+function runtime(runtime_type: string, public_settings: unknown) {
+  const row = { ...mapping, source_type: "RUNTIME", runtime_type, public_settings };
+  const [result] = parseMappings({ items: [row], next_cursor: "" }, scope);
+  expect(JSON.stringify(result)).not.toContain("private");
+  return result.labelCheck;
+}
+
+it("checks the five Compose keys without retaining label values or arbitrary keys", () => {
+  expect(runtime("docker-compose", { runtime_labels: labels })).toBe(
+    "Compose 必需标签已填齐。",
+  );
+  expect(runtime("docker-compose", {})).toBe(
+    "Compose 缺少标签：project、service、env、host_id、container_id。",
+  );
+  expect(runtime("docker-compose", {
+    runtime_labels: { ...labels, env: " \t", host_id: "\u0085", private: "private" },
+  })).toBe("Compose 缺少标签：env、host_id。含不支持的标签。");
+  expect(runtime("docker-compose", {
+    runtime_labels: { ...labels, private: "private" },
+  })).toBe("Compose 含不支持的标签。");
+});
+
+it("separates Kubernetes from unknown runtime types", () => {
+  expect(runtime("kubernetes", {})).toBe("当前版本不支持 Kubernetes 运行时诊断。");
+  expect(runtime("private", {})).toBe("无法核对运行时标签。");
+});
+
+it.for([
+  null,
+  [],
+  { runtime_labels: null },
+  { runtime_labels: [] },
+  { runtime_labels: { ...labels, env: 1 } },
+])("limits malformed runtime metadata to an unavailable check for %j", (settings) => {
+  expect(runtime("docker-compose", settings)).toBe("无法核对运行时标签。");
+});

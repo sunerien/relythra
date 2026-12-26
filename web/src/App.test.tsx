@@ -1277,6 +1277,23 @@ describe("current mapping inspection", () => {
     expect(read).toHaveBeenCalledTimes(1);
   });
 
+  it("checks labels alongside other sources without revealing raw metadata", async () => {
+    const runtime = {
+      ...mapping,
+      source_type: "RUNTIME",
+      runtime_type: "docker-compose",
+      templates: [],
+      public_settings: { runtime_labels: { project: "private-value", "private-key": "x" } },
+    };
+    const read = vi.fn(async () => response({ ...page, items: [mapping, runtime] }));
+    await show(read);
+    submit();
+    await screen.findByText("Compose 缺少标签：service、env、host_id、container_id。含不支持的标签。");
+    expect(screen.getByText("映射 v3 · 1 个模板 · 已登记凭据引用")).toBeVisible();
+    expect(document.body.innerHTML).not.toMatch(/private-key|private-value/);
+    expect(read).toHaveBeenCalledTimes(1);
+  });
+
   it("rejects a mixed scope, suppresses server errors and requires a fresh token to retry", async () => {
     const read = vi.fn().mockResolvedValueOnce(response({
       ...page, items: [mapping, { ...mapping, source_type: "LOKI", environment: "dev" }],
