@@ -1,0 +1,218 @@
+import assert from "node:assert/strict";
+import { readFile, readdir } from "node:fs/promises";
+import { test } from "node:test";
+import { chromium, type Page } from "playwright-core";
+import {
+  diagnosis,
+  evidence,
+  investigationContext,
+  investigationID,
+  investigationRow,
+  report,
+  timeline,
+} from "../src/test/investigationFixture.ts";
+import { containerEvidence, mapped } from "../src/test/containerFixture.ts";
+
+const origin = "https://workbench.test";
+const list = "/api/v1/investigations";
+const detail = list + "/" + investigationID;
+const metric = {
+  ...evidence,
+  query_text: "synthetic request rate",
+  query_parameters: {
+    template_id: "prometheus.service.request_rate.v1",
+    template_version: 1,
+    unit: "requests/second",
+  },
+  value_summary: {
+    series: [
+      {
+        labels: { service: "checkout-api" },
+        samples: [
+          { timestamp: "2026-11-18T01:01:00Z", value: 12 },
+          { timestamp: "2026-11-18T01:02:00Z", value: 14 },
+        ],
+      },
+    ],
+  },
+};
+const container = {
+  ...containerEvidence,
+  id: report.timeline[1].evidence_id,
+  completeness: "COMPLETE",
+};
+const entries = [metric, container].map((item) => ({ ...item, relations: [] }));
+const counts = { complete: 0, partial: 0, missing: 0, expired: 0, collection_gaps: 0 };
+const scopedTimeline =
+  detail +
+  `/timeline?container_id=${mapped.entity_id}&entity_id=${mapped.host_id}` +
+  "&limit=50&offset=0&source_type=RUNTIME";
+const responses = new Map<string, unknown>([
+  ["/health/ready", { status: "ready" }],
+  [list + "?limit=20", { items: [], limit: 20 }],
+  [
+    list + "?limit=20&service=checkout-api",
+    {
+      items: [{ ...investigationRow, status: "COMPLETED", deployment_candidate_count: 0 }],
+      limit: 20,
+    },
+  ],
+  [
+    detail,
+    { ...investigationContext, status: "COMPLETED", completed_at: "2026-11-18T01:06:00Z" },
+  ],
+  [detail + "/diagnosis", diagnosis],
+  [detail + "/diagnosis/report", { ...report, private_field: "omit from export" }],
+  [
+    detail + "/evidence-summary",
+    {
+      investigation_id: investigationID,
+      sources: [
+        { ...counts, source_type: "PROMETHEUS", partial: 1 },
+        { ...counts, source_type: "RUNTIME", complete: 1 },
+      ],
+    },
+  ],
+  [
+    detail + "/timeline?limit=5&offset=0&source_type=DEPLOYMENT",
+    {
+      ...timeline,
+      limit: 5,
+      items: [],
+      total: 0,
+    },
+  ],
+  [detail + "/timeline?limit=50&offset=0", { ...timeline, items: entries, total: 2 }],
+  [
+    detail + "/timeline?limit=50&offset=0&source_type=RUNTIME",
+    { ...timeline, items: [entries[1]] },
+  ],
+  [scopedTimeline, { ...timeline, items: [entries[1]] }],
+  ["/api/v1/evidence/" + metric.id, metric],
+  ["/api/v1/evidence/" + container.id, container],
+]);
+
+async function serveWorkbench(page: Page) {
+  const assets = new Set(await readdir("dist/assets"));
+  const errors: string[] = [];
+  const reads: string[] = [];
+  let failMetric = true;
+  page.on("pageerror", (error) => errors.push(error.message));
+  // Serve only built assets and declared reads. Never forward a request to a live API.
+  await page.context().route("**/*", (route) => {
+    const request = route.request();
+    const url = new URL(request.url());
+    if (url.origin === origin && request.method() === "GET") {
+      if (url.pathname === "/") return route.fulfill({ path: "dist/index.html" });
+      if (url.pathname.startsWith("/assets/") && assets.has(url.pathname.slice(8)))
+        return route.fulfill({ path: "dist" + url.pathname });
+      url.searchParams.sort();
+      const key = url.pathname + url.search;
+      reads.push(key);
+      // Fail just the first evidence read while the rest of the workbench stays usable.
+      if (key === "/api/v1/evidence/" + metric.id && failMetric) {
+        failMetric = false;
+        return route.fulfill({ status: 503, json: { error: "unavailable" } });
+      }
+      if (responses.has(key)) return route.fulfill({ json: { data: responses.get(key) } });
+    }
+    errors.push("Unexpected request " + request.method() + " " + url.pathname);
+    return route.abort();
+  });
+  return { errors, reads };
+}
+
+async function checkWidth(page: Page) {
+  assert.ok(
+    await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth),
+    "the page overflows horizontally",
+  );
+}
+
+for (const width of [1280, 320]) {
+  test(
+    "investigation to report and evidence at " + width + "px",
+    { timeout: 45000 },
+    async (t) => {
+      const browser = await chromium.launch({ channel: "chrome" });
+      t.after(() => browser.close());
+      const page = await browser.newPage({
+        viewport: { width, height: 850 },
+        serviceWorkers: "block",
+      });
+      page.setDefaultTimeout(5000);
+      const { errors, reads } = await serveWorkbench(page);
+      const button = (name: string) => page.getByRole("button", { name, exact: true });
+      t.after(() => assert.deepEqual(errors, []));
+      const service = page.getByLabel("服务标识");
+      await page.goto(origin);
+      await page.getByText("暂无调查", { exact: true }).waitFor();
+      await service.fill("-invalid");
+      assert.ok(await service.evaluate((el) => el.matches(":invalid")));
+      await service.fill("checkout-api");
+      await service.press("Enter");
+      const open = button("查看调查 " + investigationID);
+      await open.waitFor();
+      await checkWidth(page);
+      await open.press("Enter");
+      await page.getByText("MEDIUM · 定性等级").waitFor();
+      await page.getByText(/共 2 条 · 本页 2 条/).waitFor();
+      await button("实时诊断").press("Tab");
+      assert.ok(await button("历史规则报告").evaluate((el) => el.matches(":focus")));
+      await page.keyboard.press("Enter");
+      const [download] = await Promise.all([
+        page.waitForEvent("download"),
+        button("导出 JSON").press("Enter"),
+      ]);
+      const exported = await readFile(await download.path(), "utf8");
+      assert.deepEqual(JSON.parse(exported), report);
+      await checkWidth(page);
+
+      await button("E01 报告支持证据 " + metric.id).press("Enter");
+      const retry = button("重试证据");
+      await retry.waitFor();
+      assert.ok(await page.locator("#evidence-heading:focus").count());
+      assert.ok(await button("导出 JSON").isVisible());
+      const before = reads.length;
+      await retry.press("Enter");
+      await page.getByRole("img").locator("canvas").first().waitFor();
+      assert.deepEqual(reads.slice(before), ["/api/v1/evidence/" + metric.id]);
+      await page.getByText(/2 个样本 · 单位：requests\/second · 横轴：UTC/).waitFor();
+      const source = page.getByRole("link", { name: "打开原始来源" });
+      assert.equal(await source.getAttribute("href"), metric.raw_reference);
+      assert.equal(await source.getAttribute("target"), "_blank");
+      assert.match((await source.getAttribute("rel")) ?? "", /\bnoopener\b/);
+      await button("查看指标趋势").press("Enter");
+      assert.ok(await page.locator("#metric-trend-heading:focus").count());
+      await button("核对查询参数").press("Enter");
+      assert.equal(await page.locator(":focus").innerText(), "查询参数");
+      await checkWidth(page);
+
+      await button("E02 报告反证 " + container.id).press("Enter");
+      const filter = button("筛选容器 " + mapped.entity_id);
+      await filter.waitFor();
+      const beforeFilter = reads.length;
+      await filter.press("Enter");
+      await page.getByText(/共 1 条 · 本页 1 条/).waitFor();
+      assert.deepEqual(reads.slice(beforeFilter), [scopedTimeline]);
+      assert.ok(await page.locator("#timeline-heading:focus").count());
+      assert.ok(await button("查看证据 " + container.id).isVisible());
+      assert.equal(await button("查看证据 " + metric.id).count(), 0);
+      assert.equal(
+        reads.filter((key) => key === "/api/v1/evidence/" + container.id).length,
+        1,
+      );
+      await checkWidth(page);
+      await button("清除容器筛选").press("Enter");
+      await page.getByText(/共 1 条 · 本页 1 条/).waitFor();
+      assert.equal(await button("清除容器筛选").count(), 0);
+      const sourceFilter = page.getByLabel("来源", { exact: true });
+      assert.equal(await sourceFilter.inputValue(), "RUNTIME");
+      await sourceFilter.selectOption("");
+      await page.getByText(/共 2 条 · 本页 2 条/).waitFor();
+      await button("返回列表").press("Enter");
+      await open.waitFor();
+      assert.equal(await service.inputValue(), "checkout-api");
+    },
+  );
+}

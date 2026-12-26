@@ -58,6 +58,8 @@ jobs:
         run: make web-install
       - name: Lint, typecheck, test, and build
         run: make web-check
+      - name: Exercise workbench in Chrome
+        run: make web-browser
 
   # Each smoke job builds its own images. Only the final gate needs the test results.
   compose-smoke-basic:

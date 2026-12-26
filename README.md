@@ -567,7 +567,12 @@ API 不接受原始 PromQL、LogQL、SQL、shell、任意 Header 或任意 HTTP 
 ```bash
 make web-install
 make fmt-check vet test build web-check
+make web-browser
 ```
+
+最后一步需要在标准路径安装 Google Chrome。先运行 `make web-check` 构建 `web/dist`，再用 `make web-browser` 验证该目录中的静态文件。修改前端后请重新构建。CI 的 `Frontend` 任务在构建后复用 runner 的 Chrome。日常 `make check` 保持原有范围，不要求安装浏览器。
+
+浏览器用例在 1280 和 320 像素宽度下验证服务筛选、键盘打开报告、JSON 导出、证据读取失败后的局部重试、ECharts 渲染和按容器筛选时间线。Node.js 自带的测试运行器配合 `playwright-core` 驱动 Chrome。Vitest 的 jsdom 环境无法验证实际排版和浏览器原生表单校验。测试只提供构建文件和固定的模拟响应，拦截其他页面请求，无需运行 API 或数据库。真实采集与跨服务连通性仍由 Compose 冒烟验证。
 
 也可以分别使用 `make fmt`、`make test`、`make build` 和 `make web-check`。前端开发服务器通过以下命令启动，默认监听 Vite 输出中的地址，并将 `/health` 代理到本机 `8080`：
 

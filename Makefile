@@ -2,7 +2,7 @@ GO_PACKAGES := ./cmd/... ./internal/... ./migrations/...
 GO_FILES := $$(find cmd internal migrations -type f -name '*.go')
 COMPOSE := docker compose --file deploy/compose/compose.yaml
 
-.PHONY: fmt fmt-check vet test build web-install web-check case-check demo-artifact-check compose-config smoke demo-smoke demo-smoke-repeat dev-script-check check
+.PHONY: fmt fmt-check vet test build web-install web-check web-browser case-check demo-artifact-check compose-config smoke demo-smoke demo-smoke-repeat dev-script-check check
 
 fmt:
 	gofmt -w $(GO_FILES)
@@ -31,6 +31,9 @@ web-check:
 	npm --prefix web run typecheck
 	npm --prefix web test -- --run
 	npm --prefix web run build
+
+web-browser:
+	npm --prefix web run test:browser
 
 case-check:
 	go run ./cmd/relythra-casecheck test/evaluation/cases

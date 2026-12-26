@@ -1,4 +1,4 @@
-import { evidence } from "./investigationFixture";
+import { evidence } from "./investigationFixture.ts";
 
 export const samples = [
   { timestamp: "2026-11-18T01:01:00Z", value: 0 },
