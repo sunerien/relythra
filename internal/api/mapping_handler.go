@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -22,9 +23,10 @@ import (
 )
 
 const (
-	maxManagementBodyBytes = 1 << 20
-	defaultMappingPageSize = 20
-	maxMappingPageSize     = 100
+	maxManagementBodyBytes  = 1 << 20
+	versionedConnectionTest = "connection-test-at-version"
+	defaultMappingPageSize  = 20
+	maxMappingPageSize      = 100
 )
 
 type MappingRepository interface {
@@ -193,7 +195,7 @@ func (handler *handler) manageMappingAction(w http.ResponseWriter, r *http.Reque
 			handler.validateMapping(w, r)
 		case "queries":
 			handler.planMappingQuery(w, r)
-		case "connection-test":
+		case "connection-test", versionedConnectionTest:
 			handler.testMappingConnection(w, r)
 		default:
 			handler.notFound(w, r)
@@ -450,12 +452,29 @@ func (handler *handler) testMappingConnection(w http.ResponseWriter, r *http.Req
 	if !requireEmptyBody(w, r) {
 		return
 	}
+	// A distinct action prevents older servers from silently ignoring the version.
+	expectedVersion := 0
+	if r.PathValue("action") == versionedConnectionTest {
+		query, err := url.ParseQuery(r.URL.RawQuery)
+		raw := query.Get("expected_version")
+		version, parseErr := strconv.Atoi(raw)
+		if err != nil || len(query) != 1 || len(query["expected_version"]) != 1 ||
+			parseErr != nil || version < 1 || strconv.Itoa(version) != raw {
+			handler.writeBodyValidationError(w, r, "expected_version", "expected one positive mapping version")
+			return
+		}
+		expectedVersion = version
+	}
 	mapping, err := handler.mappings.GetDataSourceMapping(r.Context(), id)
 	if err != nil {
 		handler.writeMappingStoreError(w, r, err, nil)
 		return
 	}
 	auditStateFromRequest(r).SourceType = string(mapping.SourceType)
+	if expectedVersion != 0 && mapping.Version != expectedVersion {
+		handler.writeMappingStoreError(w, r, store.ErrConflict, nil)
+		return
+	}
 	if mapping.SourceType == datasource.SourceRuntime &&
 		mapping.RuntimeType == datasource.RuntimeKubernetes {
 		handler.setAuditError(r, "unsupported_runtime", audit.ResultDenied)
@@ -687,8 +706,8 @@ func requireEmptyBody(w http.ResponseWriter, r *http.Request) bool {
 	if r.ContentLength == 0 {
 		return true
 	}
-	body, err := io.ReadAll(io.LimitReader(r.Body, 2))
-	if err != nil || len(strings.TrimSpace(string(body))) != 0 {
+	body, err := io.ReadAll(io.LimitReader(r.Body, maxManagementBodyBytes+1))
+	if err != nil || len(body) > maxManagementBodyBytes || len(bytes.TrimSpace(body)) != 0 {
 		writeError(w, r, http.StatusUnprocessableEntity, "validation_failed", "request body must be empty")
 		return false
 	}
@@ -873,7 +892,10 @@ func (handler *handler) withManagementAudit(
 ) {
 	state := &managementAuditState{}
 	r = r.WithContext(context.WithValue(r.Context(), managementAuditContextKey{}, state))
-	peekManagementAuditMetadata(r, state)
+	// Connection tests take their source only from the stored mapping.
+	if managementAuditAction(r) != audit.ActionConnectionTested {
+		peekManagementAuditMetadata(r, state)
+	}
 
 	startedAt := time.Now()
 	buffered := newBufferedResponseWriter()
@@ -952,7 +974,7 @@ func managementAuditAction(r *http.Request) audit.Action {
 	switch r.PathValue("action") {
 	case "queries":
 		return audit.ActionToolCalled
-	case "connection-test":
+	case "connection-test", versionedConnectionTest:
 		return audit.ActionConnectionTested
 	default:
 		return audit.ActionConfigChanged

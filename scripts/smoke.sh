@@ -218,6 +218,18 @@ stale_status="$(curl --silent --show-error \
 test "${stale_status}" = "409"
 grep --fixed-strings '"code":"stale_version"' "${stale_response}"
 
+# A changed mapping must be rejected through the Web proxy before probing it.
+probe_response="${temp_dir}/stale-connection.json"
+probe_status="$(curl --silent --show-error \
+  --request POST \
+  --header "Authorization: Bearer ${management_token}" \
+  --header 'X-Request-ID: smoke-connection-stale' \
+  --output "${probe_response}" \
+  --write-out '%{http_code}' \
+  "http://localhost:${RELYTHRA_WEB_PORT}/api/v1/data-source-mappings/${mapping_id}/connection-test-at-version?expected_version=999")"
+test "${probe_status}" = "409"
+grep --fixed-strings '"code":"stale_version"' "${probe_response}"
+
 curl --fail --silent --show-error \
   --header "Authorization: Bearer ${management_token}" \
   "${api_url}?project_id=10000000-0000-4000-8000-000000000001&environment=prod" \
