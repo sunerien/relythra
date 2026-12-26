@@ -1,0 +1,46 @@
+.runtime-topology {
+  border-block: 1px solid #dce4df;
+  padding: 1rem 0;
+  margin: 1rem 0;
+  overflow-wrap: anywhere;
+  font-size: 0.9rem;
+}
+.runtime-topology h3 {
+  margin: 0;
+}
+.topology-host {
+  border-left: 2px solid #a6c7b5;
+  padding-left: 0.8rem;
+  margin-left: 0.35rem;
+}
+.topology-host ul {
+  margin: 0.6rem 0;
+  padding: 0;
+  list-style: none;
+}
+.topology-host li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+  padding: 0.6rem;
+  background: #edf4ef;
+  border-radius: 4px;
+}
+.topology-host li + li {
+  margin-top: 0.4rem;
+}
+.topology-host li span {
+  display: block;
+}
+.container-scope {
+  border-left: 3px solid #166744;
+  padding: 0.65rem;
+  background: #edf4ef;
+  overflow-wrap: anywhere;
+  font-size: 0.85rem;
+}
+.container-scope p {
+  margin: 0 0 0.5rem;
+}

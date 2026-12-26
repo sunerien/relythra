@@ -1,4 +1,5 @@
-import { Suspense, lazy, useRef, useState } from "react";
+import { Suspense, lazy, useCallback, useRef, useState } from "react";
+import type { RefObject } from "react";
 import {
   completenessStates,
   investigationStatusLabels,
@@ -12,6 +13,9 @@ import {
 } from "./investigation";
 import type { Evidence } from "./investigation";
 import { hostMetric, parseHostTrend } from "./hostTrend";
+import RuntimeTopology from "./RuntimeTopology";
+import { containerMetric, matchesContainer } from "./containerSnapshot";
+import type { ContainerScope } from "./containerSnapshot";
 import EvidenceSummary from "./EvidenceSummary";
 import DeploymentCandidates from "./DeploymentCandidates";
 import TextEvidence from "./TextEvidence";
@@ -309,44 +313,67 @@ function Diagnosis({
   );
 }
 
+type TimelineFilter = {
+  source: string;
+  completeness: string;
+  offset: number;
+  scope?: ContainerScope;
+};
+
 function Timeline({
   id,
   selected,
   onSelect,
+  filter,
+  onFilter,
+  heading,
 }: {
   id: string;
   selected: string;
   onSelect: (id: string) => void;
+  filter: TimelineFilter;
+  onFilter: (next: TimelineFilter) => void;
+  heading: RefObject<HTMLHeadingElement | null>;
 }) {
-  const heading = useRef<HTMLHeadingElement>(null);
-  const [source, setSource] = useState("");
-  const [completeness, setCompleteness] = useState("");
-  const [offset, setOffset] = useState(0);
+  const { source, completeness, offset, scope } = filter;
   const query = new URLSearchParams({ limit: "50", offset: String(offset) });
   if (source) query.set("source_type", source);
+  if (scope) {
+    query.set("entity_id", scope.host);
+    query.set("container_id", scope.container);
+  }
   if (completeness) query.set("completeness", completeness);
+  const decode = useCallback((value: unknown) => {
+    const page = parseTimeline(value);
+    if (scope && !page.items.every((item) => matchesContainer(item, scope)))
+      throw new Error("Mismatched container timeline");
+    return page;
+  }, [scope]);
   const { resource, retry } = useReadResource(
     `/api/v1/investigations/${id}/timeline?${query}`,
-    parseTimeline,
+    decode,
     id,
   );
   return (
     <section className="timeline-section" aria-labelledby="timeline-heading">
       <EvidenceSummary
         id={id}
-        source={source}
+        source={scope ? "" : source}
         completeness={completeness}
         onFilter={(nextSource, nextCompleteness) => {
           if (
+            !scope &&
             nextSource === source &&
             nextCompleteness === completeness &&
             offset === 0
           ) {
             retry();
           }
-          setSource(nextSource);
-          setCompleteness(nextCompleteness);
-          setOffset(0);
+          onFilter({
+            source: nextSource,
+            completeness: nextCompleteness,
+            offset: 0,
+          });
           heading.current?.focus();
         }}
       />
@@ -356,6 +383,23 @@ function Timeline({
         </h2>
         <span className="muted">UTC</span>
       </div>
+      {scope && (
+        <div className="container-scope">
+          <p>
+            宿主机 <span className="mono">{scope.host}</span> · 容器{" "}
+            <span className="mono">{scope.container}</span>
+          </p>
+          <p>按 ID 匹配本次调查的测量记录，可能跨映射版本。</p>
+          <button
+            onClick={() => {
+              onFilter({ source, completeness, offset: 0 });
+              heading.current?.focus();
+            }}
+          >
+            清除容器筛选
+          </button>
+        </div>
+      )}
       <div className="filters">
         <label>
           来源
@@ -363,8 +407,7 @@ function Timeline({
             aria-label="来源"
             value={source}
             onChange={(event) => {
-              setSource(event.target.value);
-              setOffset(0);
+              onFilter({ source: event.target.value, completeness, offset: 0 });
             }}
           >
             <option value="">全部来源</option>
@@ -379,8 +422,7 @@ function Timeline({
             aria-label="完整度"
             value={completeness}
             onChange={(event) => {
-              setCompleteness(event.target.value);
-              setOffset(0);
+              onFilter({ ...filter, completeness: event.target.value, offset: 0 });
             }}
           >
             <option value="">全部完整度</option>
@@ -411,7 +453,7 @@ function Timeline({
                 <button
                   className={`timeline-item ${selected === item.id ? "selected" : ""}`}
                   aria-label={`查看证据 ${item.id}`}
-                  aria-description={hostMetric(item)?.title}
+                  aria-description={hostMetric(item)?.title ?? containerMetric(item)}
                   aria-pressed={selected === item.id}
                   onClick={() => onSelect(item.id)}
                 >
@@ -423,7 +465,7 @@ function Timeline({
                       {item.completeness}
                     </span>
                   </span>
-                  {hostMetric(item)?.title}
+                  {hostMetric(item)?.title ?? containerMetric(item)}
                   <time className="mono" dateTime={item.observed_start}>
                     {utc(item.observed_start)}
                   </time>
@@ -446,14 +488,16 @@ function Timeline({
           <div className="pagination">
             <button
               disabled={offset === 0}
-              onClick={() => setOffset(Math.max(0, offset - 50))}
+              onClick={() =>
+                onFilter({ ...filter, offset: Math.max(0, offset - 50) })
+              }
             >
               上一页
             </button>
             <span className="mono">第 {Math.floor(offset / 50) + 1} 页</span>
             <button
               disabled={!resource.data.has_more || offset >= 10000}
-              onClick={() => setOffset(offset + 50)}
+              onClick={() => onFilter({ ...filter, offset: offset + 50 })}
             >
               下一页
             </button>
@@ -471,7 +515,13 @@ function utc(value: string) {
   return new Date(value).toISOString().replace("T", " ").replace(".000Z", "Z");
 }
 
-function EvidenceContent({ item }: { item: Evidence }) {
+function EvidenceContent({
+  item,
+  onContainer,
+}: {
+  item: Evidence;
+  onContainer: (scope: ContainerScope) => void;
+}) {
   const href = safeSourceURL(item.raw_reference);
   const templateID = item.query_parameters.template_id;
   const queryHeading = useRef<HTMLHeadingElement>(null);
@@ -521,6 +571,7 @@ function EvidenceContent({ item }: { item: Evidence }) {
         </p>
       )}
       <TextEvidence item={item} />
+      <RuntimeTopology item={item} onFilter={onContainer} />
       <dl>
         <dt>Evidence ID</dt>
         <dd className="mono">{item.id}</dd>
@@ -591,9 +642,11 @@ function EvidenceContent({ item }: { item: Evidence }) {
 function EvidenceDetail({
   id,
   investigationID,
+  onContainer,
 }: {
   id: string;
   investigationID: string;
+  onContainer: (scope: ContainerScope) => void;
 }) {
   const { resource, retry } = useReadResource(
     `/api/v1/evidence/${id}`,
@@ -607,7 +660,9 @@ function EvidenceDetail({
       {resource.state === "error" && (
         <Failure status={resource.status} name="证据" retry={retry} />
       )}
-      {resource.state === "ready" && <EvidenceContent item={resource.data} />}
+      {resource.state === "ready" && (
+        <EvidenceContent item={resource.data} onContainer={onContainer} />
+      )}
     </>
   );
 }
@@ -617,6 +672,16 @@ export default function InvestigationWorkbench({ id }: { id: string }) {
   const [selected, setSelected] = useState("");
   const [historical, setHistorical] = useState(false);
   const detailHeading = useRef<HTMLHeadingElement>(null);
+  const timelineHeading = useRef<HTMLHeadingElement>(null);
+  const [filter, setFilter] = useState<TimelineFilter>({
+    source: "",
+    completeness: "",
+    offset: 0,
+  });
+  function filterContainer(scope: ContainerScope) {
+    setFilter({ scope, source: "RUNTIME", completeness: "", offset: 0 });
+    timelineHeading.current?.focus();
+  }
   function selectEvidence(evidenceID: string) {
     setSelected(evidenceID);
     detailHeading.current?.focus();
@@ -658,7 +723,14 @@ export default function InvestigationWorkbench({ id }: { id: string }) {
       </InvestigationRefresh>
       <div className="evidence-layout">
         <InvestigationRefresh value={revision}>
-          <Timeline id={id} selected={selected} onSelect={selectEvidence} />
+          <Timeline
+            id={id}
+            selected={selected}
+            onSelect={selectEvidence}
+            filter={filter}
+            onFilter={setFilter}
+            heading={timelineHeading}
+          />
         </InvestigationRefresh>
         <section className="evidence-detail" aria-labelledby="evidence-heading">
           <div className="section-heading">
@@ -667,7 +739,12 @@ export default function InvestigationWorkbench({ id }: { id: string }) {
             </h2>
           </div>
           {selected ? (
-            <EvidenceDetail key={selected} id={selected} investigationID={id} />
+            <EvidenceDetail
+              key={selected}
+              id={selected}
+              investigationID={id}
+              onContainer={filterContainer}
+            />
           ) : (
             <p className="muted">尚未选择证据</p>
           )}
