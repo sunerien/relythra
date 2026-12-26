@@ -872,6 +872,8 @@ describe("deployment snapshots", () => {
     expect(screen.getByText(/"deployment_event_id":/)).toHaveTextContent(
       deployment.query_parameters.deployment_event_id,
     );
+    fireEvent.click(screen.getByRole("button", { name: "返回引用处" }));
+    expect(view).toHaveFocus();
   });
 
   it("keeps invalid summaries inspectable without showing unsupported facts", async () => {
@@ -955,6 +957,67 @@ describe("deployment snapshots", () => {
       await screen.findByRole("button", { name: "重试部署候选" }),
     ).toBeEnabled();
     expect(screen.queryByText("checkout-2.8.1")).not.toBeInTheDocument();
+  });
+});
+
+describe("returning from Evidence details", () => {
+  const back = () => screen.getByRole("button", { name: "返回引用处" });
+  const candidate = "支持证据 " + evidence.id;
+  const row = "查看证据 " + evidence.id;
+  const reportPath = "/api/v1/investigations/" + investigationID + "/diagnosis/report";
+
+  it("returns to the last opener even when both links target the same evidence", async () => {
+    const calls = mockAPI();
+    render(<App />);
+    openInvestigation();
+    expect(screen.queryByRole("button", { name: "返回引用处" })).toBeNull();
+    const first = await screen.findByRole("button", { name: candidate });
+    const second = await screen.findByRole("button", { name: row });
+    fireEvent.click(first);
+    await screen.findByText(evidence.query_text);
+    const before = calls.mock.calls.length;
+    fireEvent.click(back());
+    expect(first).toHaveFocus();
+    fireEvent.click(second);
+    fireEvent.click(back());
+    expect(second).toHaveFocus();
+    expect(calls).toHaveBeenCalledTimes(before);
+    expect(screen.getByText(evidence.query_text)).toBeVisible();
+  });
+
+  it("falls back to the timeline if a diagnostic view is hidden or removed", async () => {
+    mockAPI({ [reportPath]: async () => response(report) });
+    render(<App />);
+    openInvestigation();
+    fireEvent.click(await screen.findByRole("button", { name: candidate }));
+    await screen.findByText(evidence.query_text);
+    fireEvent.click(screen.getByRole("button", { name: "历史规则报告" }));
+    const citation = await screen.findByRole("button", { name: "E01 报告" + candidate });
+    fireEvent.click(back());
+    expect(screen.getByRole("heading", { name: "证据时间线" })).toHaveFocus();
+    fireEvent.click(citation);
+    fireEvent.click(back());
+    expect(citation).toHaveFocus();
+    fireEvent.click(screen.getByRole("button", { name: "实时诊断" }));
+    fireEvent.click(back());
+    expect(screen.getByRole("heading", { name: "证据时间线" })).toHaveFocus();
+  });
+
+  it("keeps the return control available while loading and after failure", async () => {
+    let finish!: (result: Response) => void;
+    const pending = new Promise<Response>((resolve) => { finish = resolve; });
+    mockAPI({ ["/api/v1/evidence/" + evidence.id]: () => pending });
+    render(<App />);
+    openInvestigation();
+    const entry = await screen.findByRole("button", { name: row });
+    fireEvent.click(entry);
+    fireEvent.click(back());
+    expect(entry).toHaveFocus();
+    finish(response({}, 503));
+    await screen.findByRole("button", { name: "重试证据" });
+    expect(entry).toHaveFocus();
+    fireEvent.click(back());
+    expect(entry).toHaveFocus();
   });
 });
 

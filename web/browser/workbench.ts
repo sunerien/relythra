@@ -195,11 +195,17 @@ for (const width of [1280, 320]) {
       assert.deepEqual(JSON.parse(exported), report);
       await checkWidth(page);
 
-      await button("E01 报告支持证据 " + metric.id).press("Enter");
+      const citation = button("E01 报告支持证据 " + metric.id);
+      const back = button("返回引用处");
+      await citation.press("Enter");
       const retry = button("重试证据");
       await retry.waitFor();
       assert.ok(await page.locator("#evidence-heading:focus").count());
       assert.ok(await button("导出 JSON").isVisible());
+      await page.keyboard.press("Tab");
+      assert.ok(await back.evaluate((el) => el.matches(":focus")));
+      await page.keyboard.press("Enter");
+      assert.ok(await citation.evaluate((el) => el.matches(":focus")));
       const before = reads.length;
       await retry.press("Enter");
       await page.getByRole("img").locator("canvas").first().waitFor();
@@ -214,6 +220,18 @@ for (const width of [1280, 320]) {
       await button("核对查询参数").press("Enter");
       assert.equal(await page.locator(":focus").innerText(), "查询参数");
       await checkWidth(page);
+
+      // The proof and the supporting citation open the same evidence.
+      const proof = page.getByText(/^证明项 /);
+      await proof.press("Enter");
+      const check = button("E01 报告service_latency_observed " + metric.id);
+      await check.press("Enter");
+      await back.press("Enter");
+      assert.ok(await check.evaluate((el) => el.matches(":focus")));
+      await proof.press("Enter");
+      await back.press("Enter");
+      assert.ok(await page.locator("#timeline-heading:focus").count());
+      assert.deepEqual(reads.slice(before), ["/api/v1/evidence/" + metric.id]);
 
       await button("E02 报告反证 " + container.id).press("Enter");
       const filter = button("筛选容器 " + mapped.entity_id);
@@ -243,6 +261,8 @@ for (const width of [1280, 320]) {
       await failed.press("Enter");
       await page.getByText("核对查询时间窗和数据源响应时间。").waitFor();
       await checkWidth(page);
+      await back.press("Enter");
+      assert.ok(await failed.evaluate((el) => el.matches(":focus")));
       await button("查看证据 " + logs.id).press("Enter");
       await page.getByText("此查询没有返回日志。").waitFor();
       assert.equal(await page.getByText("核对查询时间窗和数据源响应时间。").count(), 0);
