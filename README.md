@@ -31,7 +31,7 @@ RELYTHRA_DATASOURCE_ALLOWED_PORTS=9090 \
 
 - Web：<http://127.0.0.1:5173>
 - API readiness：<http://127.0.0.1:8080/health/ready>
-- API 只读领域端点：`/api/v1/reports/{id}`、`/api/v1/evidence/{id}`、`/api/v1/investigations`、`/api/v1/investigations/{id}`、`/api/v1/investigations/{id}/timeline`、`/api/v1/investigations/{id}/diagnosis`、`/api/v1/investigations/{id}/diagnosis/replay`、`/api/v1/investigations/{id}/diagnosis/report`、`/api/v1/deployments/{id}`
+- API 只读领域端点：`/api/v1/reports/{id}`、`/api/v1/evidence/{id}`、`/api/v1/investigations`、`/api/v1/investigations/{id}`、`/api/v1/investigations/{id}/evidence-summary`、`/api/v1/investigations/{id}/timeline`、`/api/v1/investigations/{id}/diagnosis`、`/api/v1/investigations/{id}/diagnosis/replay`、`/api/v1/investigations/{id}/diagnosis/report`、`/api/v1/deployments/{id}`
 
 Web 首页按开始时间从新到旧列出故障调查，每页 20 条。可组合筛选调查状态、Incident 严重度和服务标识（精确匹配，跨项目可能同名）。点击“查看详情”打开调查，返回列表时保留本次会话中的筛选和页码。列表加载失败时，仍可输入已有 Investigation UUID，或打开 `/?investigation=<uuid>`，可查看固定规则候选、定性置信等级、证据缺口及 UTC 时间线；时间线支持来源/完整度筛选和每页 50 条分页。点击候选的支持/反证引用或时间线项目，查看 Evidence 的查询、参数、观测摘要、完整度和原始来源。只有不带 userinfo 的绝对 HTTP(S) 引用可点击，其他引用保留为文本。
 
@@ -54,6 +54,12 @@ Web 首页按开始时间从新到旧列出故障调查，每页 20 条。可组
 GitHub 证据可在提交 Diff 和文件补丁之间切换。文件增删数来自快照，可能包含未完整保留的改动。没有补丁时仍可检查提交 Diff。超过 500 行的文本保留全部已存内容，关闭逐行着色。预览不执行 HTML、脚本或文本中的指令，不请求外部数据。遇到无法识别的摘要，可继续查看下方 JSON 和原始来源。
 
 诊断、时间线与 Evidence 详情独立加载和重试，单次请求最多等待 15 秒；页面筛选不改变诊断输入。各区域是分别读取的快照，不能当作同一时刻的原子结果。空时间线或 `INCONCLUSIVE` 都不代表服务健康。Worker 自动采集的 Prometheus、Loki 与已授权 Runtime Evidence 可在时间线查看；Prometheus Evidence 可查看趋势。没有真实记录时不展示模拟结果。Vite 与 Compose 的 Web 入口转发 `/api/` 到 API，沿用本地/受信网络访问边界，不增加生产认证能力，也不需要在浏览器保存管理 Token。
+
+“证据来源概览”按来源汇总整条调查的已存证据，覆盖时间线所有分页。点击非零数量会应用来源和完整度筛选，回到时间线第一页并保留当前打开的证据。概览可以单独刷新或重试。概览和时间线分开读取，采集进行时计数可能暂时不同。
+
+`GET /api/v1/investigations/{id}/evidence-summary` 仅接受 GET 和有效调查 UUID，不接受查询参数。沿用本机或受信单用户网络的只读访问边界。数据库在一条语句中按来源统计，查询超时为 5 秒。响应包含 `investigation_id` 和按 `source_type` 排序的 `sources` 数组，只列出有记录的来源。不存在的调查返回 404，已有调查尚无证据时返回空数组。
+
+每行的 `complete`、`partial`、`missing` 和 `expired` 分别统计对应完整度的证据条数。`collection_gaps` 只统计 `MISSING` 中明确标记为 `kind=collection_gap` 的记录，不能重复相加。例如一次 Loki 查询返回空结果和一次超时可对应两条缺失记录，其中只有一条采集缺口。这些计数不能用于推断当前数据源健康状态或采集任务的成功率。
 
 `GET /api/v1/investigations/{id}/timeline` 返回该 Investigation 已持久化的 Evidence，支持 `source_type`、`entity_id`、`container_id`、`completeness`、`stance`、`limit` 和 `offset`。`container_id` 按不透明 ID 精确匹配运行时 Evidence `value_summary.measurements` 中 `entity_type=CONTAINER` 的测量项，最多 256 字节；该过滤器不改变顶层 `entity_id` 的筛选语义。`stance=SUPPORTS` 或 `stance=CONTRADICTS` 筛选与该调查中任意假设存在对应立场关联的证据；多次关联仅返回一次，当前不支持指定假设筛选。每个时间线项的 `relations` 返回所有关联假设 ID 与立场，包括筛选条件相反的关系；无关系时为空数组。关联本身不代表根因已确定。完整度包括 `COMPLETE`、`PARTIAL`、`MISSING` 和 `EXPIRED`；Evidence 会分别保留 UTC 事件区间、来源原始时间/时区和采集时间，无法追溯的历史记录 `collected_at` 为空；新采集记录还保存经过脱敏的查询文本、参数快照与来源引用。默认 `limit=50`，最大 `100`，`offset` 最大 `10000`；按事件开始/结束时间及来源、实体、内容摘要和 ID 稳定排序，计数与当前页在同一只读数据库快照中读取。不存在的 Investigation 返回 `404`，存在但没有匹配证据时返回空 `items`。此端点不合成尚未持久化的查询失败或缺口。
 
@@ -417,7 +423,7 @@ docker compose --file deploy/compose/compose.yaml up --build
 - Web：<http://localhost:3000>
 - API liveness：<http://localhost:8080/health/live>
 - API readiness：<http://localhost:8080/health/ready>
-- API 只读领域端点：`/api/v1/reports/{id}`、`/api/v1/evidence/{id}`、`/api/v1/investigations`、`/api/v1/investigations/{id}`、`/api/v1/investigations/{id}/timeline`、`/api/v1/investigations/{id}/diagnosis`、`/api/v1/investigations/{id}/diagnosis/replay`、`/api/v1/investigations/{id}/diagnosis/report`、`/api/v1/deployments/{id}`
+- API 只读领域端点：`/api/v1/reports/{id}`、`/api/v1/evidence/{id}`、`/api/v1/investigations`、`/api/v1/investigations/{id}`、`/api/v1/investigations/{id}/evidence-summary`、`/api/v1/investigations/{id}/timeline`、`/api/v1/investigations/{id}/diagnosis`、`/api/v1/investigations/{id}/diagnosis/replay`、`/api/v1/investigations/{id}/diagnosis/report`、`/api/v1/deployments/{id}`
 - API 数据源映射：<http://localhost:8080/api/v1/data-source-mappings>
 - Worker metrics：<http://localhost:8081/metrics>
 

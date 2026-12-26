@@ -1,0 +1,62 @@
+.evidence-summary {
+  margin-bottom: 1.5rem;
+  border-bottom: 1px solid #dce4df;
+  padding-bottom: 1rem;
+  font-size: 0.82rem;
+}
+.evidence-summary table {
+  width: 100%;
+  table-layout: fixed;
+  border-collapse: collapse;
+  font-variant-numeric: tabular-nums;
+}
+.evidence-summary th,
+.evidence-summary td {
+  border-bottom: 1px solid #dce4df;
+  padding: 0.45rem 0.15rem;
+  text-align: center;
+  overflow-wrap: anywhere;
+}
+.evidence-summary th:first-child {
+  width: 34%;
+  padding-left: 0.35rem;
+  text-align: left;
+}
+.evidence-summary thead {
+  background: #edf2ef;
+  color: #475d54;
+}
+.evidence-summary tbody {
+  color: #65726b;
+  background: white;
+}
+.evidence-summary tbody th {
+  color: #253b33;
+  font-size: 0.76rem;
+}
+.evidence-summary th span {
+  display: block;
+  color: #8b4b12;
+  font-weight: 400;
+  margin-top: 0.25rem;
+}
+.evidence-summary td button {
+  width: 90%;
+  padding: 0.45rem 0;
+  overflow-wrap: anywhere;
+  background: #fff7e4;
+  color: #795314;
+  border-color: #f1dfb7;
+  font-weight: 650;
+}
+.evidence-summary button[data-state="COMPLETE"] {
+  color: #166744;
+  background: #edf6f0;
+  border-color: #c4e1ce;
+}
+.evidence-summary td button:hover,
+.evidence-summary td button[aria-pressed="true"] {
+  background: #275748;
+  border-color: #275748;
+  color: white;
+}
