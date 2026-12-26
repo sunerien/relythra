@@ -302,6 +302,11 @@ func (processor *CollectionProcessor) analyzeInvestigation(
 		EvidenceTruncated:  diagnosissnapshot.Truncated(timeline),
 		InputEvidence:      analysis.InputEvidence,
 	}
+	report := diagnosissnapshot.BuildReport(diagnosissnapshot.Result{
+		InvestigationID: snapshot.InvestigationID, EvidenceTotal: timeline.Total, EvidenceLimit: diagnosissnapshot.EvidenceLimit,
+		EvidenceTruncated: snapshot.EvidenceTruncated, AnalysisResult: analysis,
+	}, timeline.Items)
+	snapshot.Report = &report
 	if analysis.Status == diagnosis.StatusCandidatesFound {
 		return domain.InvestigationCompleted, snapshot, nil
 	}

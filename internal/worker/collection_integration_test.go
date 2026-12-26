@@ -14,6 +14,7 @@ import (
 
 	prometheusconnector "github.com/Weiki886/relythra/internal/connector/prometheus"
 	"github.com/Weiki886/relythra/internal/datasource"
+	"github.com/Weiki886/relythra/internal/diagnosis"
 	"github.com/Weiki886/relythra/internal/diagnosissnapshot"
 	"github.com/Weiki886/relythra/internal/evidence"
 	"github.com/Weiki886/relythra/internal/security/redact"
@@ -117,10 +118,40 @@ func TestCollectionWorkerPersistsPrometheusEvidenceBeforeCompletingPostgresJob(t
 	if err != nil || replayed.Status != snapshot.Status || !slices.Equal(replayed.InputEvidence, snapshot.InputEvidence) {
 		t.Fatalf("Worker inputs did not replay: %v", err)
 	}
+	var reportID string
+	if err := db.QueryRowContext(ctx, "SELECT id FROM reports WHERE investigation_id=$1", alerts[0].InvestigationID).Scan(&reportID); err != nil {
+		t.Fatalf("missing terminal report: %v", err)
+	}
+	report, err := repository.GetReport(ctx, reportID)
+	if err != nil || report.Confidence != "INCONCLUSIVE" || len(report.Evidence) != timeline.Total {
+		t.Fatalf("wrong terminal report: %v, confidence=%s, count=%d", err, report.Confidence, len(report.Evidence))
+	}
+	if report.RuleReport == nil || inputs.ReportID != reportID || inputs.Snapshot.Report == nil {
+		t.Fatal("missing sealed report")
+	}
+	if _, err := diagnosissnapshot.ReplayReport(ctx, alerts[0].InvestigationID, inputs); err != nil {
+		t.Fatal(err)
+	}
+	inputs.Snapshot.Report.Summary = "changed"
+	if _, err := diagnosissnapshot.ReplayReport(ctx, alerts[0].InvestigationID, inputs); err == nil {
+		t.Fatal("accepted result drift")
+	}
+	if err := goose.DownContext(ctx, db, "."); err == nil || !strings.Contains(err.Error(), "immutable rule reports") {
+		t.Fatalf("report downgrade protection: %v", err)
+	}
+	if _, err := diagnosissnapshot.ReplayCollection(ctx, alerts[0].InvestigationID, inputs); err == nil {
+		t.Error("replay accepted result drift")
+	}
+	var audited int
+	if err := db.QueryRowContext(ctx, `SELECT count(*) FROM audit_events WHERE action='report.generated' AND actor='worker' AND object_type='report' AND object_id=$1 AND result='SUCCEEDED' AND request_id=$2 AND parameters='{}'::jsonb`, reportID, claimed[0].ID).Scan(&audited); err != nil || audited != 1 {
+		t.Errorf("report audit count=%d: %v", audited, err)
+	}
 	foundPrometheus := false
 	for _, item := range timeline.Items {
 		if item.Evidence.SourceType == evidence.SourcePrometheus && item.Evidence.Completeness == evidence.CompletenessComplete {
-			foundPrometheus = true
+			foundPrometheus = slices.ContainsFunc(snapshot.InputEvidence, func(ref diagnosis.InputEvidence) bool {
+				return ref.EvidenceID == item.ID && ref.SourceMappingType == "PROMETHEUS" && ref.SourceMappingVersion == mapping.Version
+			})
 		}
 	}
 	if !foundPrometheus {

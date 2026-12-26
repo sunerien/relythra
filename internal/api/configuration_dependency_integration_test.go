@@ -160,6 +160,7 @@ func TestPersistedConfigurationDependencyChecks(t *testing.T) {
 	if config := read(diagnosis.RuleConfigurationErrorSignal); config.Confidence != diagnosis.ConfidenceHigh || !slices.Equal(config.SupportEvidenceIDs, ids) {
 		t.Fatal("configuration proof changed")
 	}
+	defer sealHighReport(t, db, repository, investigationID, diagnosis.ProofFaultConfiguration)()
 	probe.Series[0].Samples[2].Value = 0
 	saveProbe()
 	if corrected := read(diagnosis.RuleConfigurationErrorSignal); corrected.Confidence != diagnosis.ConfidenceMedium || len(corrected.SupportEvidenceIDs) != 3 {

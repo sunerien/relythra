@@ -5,6 +5,7 @@ package diagnosissnapshot
 import (
 	"context"
 	"errors"
+	"reflect"
 	"slices"
 
 	"github.com/Weiki886/relythra/internal/diagnosis"
@@ -75,11 +76,15 @@ func ReplayCollection(ctx context.Context, id string, inputs store.CollectionDia
 		!slices.Equal(analysis.InputEvidence, saved.InputEvidence) {
 		return Result{}, errors.New("recomputed diagnosis does not match the saved inputs or status")
 	}
-	return Result{
+	result := Result{
 		InvestigationID:   id,
 		EvidenceTotal:     saved.EvidenceTotal,
 		EvidenceLimit:     EvidenceLimit,
 		EvidenceTruncated: saved.EvidenceTruncated,
 		AnalysisResult:    analysis,
-	}, nil
+	}
+	if saved.Report != nil && !reflect.DeepEqual(BuildReport(result, inputs.Items), *saved.Report) {
+		return Result{}, errors.New("diagnosis report differs from the sealed result")
+	}
+	return result, nil
 }

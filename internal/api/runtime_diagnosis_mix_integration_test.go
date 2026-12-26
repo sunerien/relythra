@@ -436,6 +436,9 @@ func runMixedRuntimeDiagnosis(t *testing.T, scenario runtimeScenario) {
 	}
 	if completeRuntime {
 		sealDiagnosisFixture(t, db, repository, envelope.Data)
+		if scenario == verifiedRelease {
+			verifyHighReport(t, db, repository, investigationID, diagnosis.ProofFaultMemoryLeak)
+		}
 		response := serve(NewHandler(repository, discardLogger()), http.MethodGet,
 			"/api/v1/investigations/"+investigationID+"/diagnosis/report")
 		var report struct {

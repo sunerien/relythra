@@ -31,7 +31,7 @@ func TestReportRanksProofsWithoutPromotingSignals(t *testing.T) {
 		Status: diagnosis.StatusCandidatesFound, ProofPolicyVersion: diagnosis.ProofPolicyVersion,
 		Candidates: []diagnosis.Candidate{low, second, conflict, high, first, signal},
 	}}
-	report := buildReport(result, nil)
+	report := BuildReport(result, nil)
 	if report.Status != diagnosis.StatusCandidatesFound || report.SignalTotal != 6 || report.EligibleTotal != 4 ||
 		len(report.Candidates) != 3 || report.Candidates[0].EntityID != "z" || report.Candidates[1].EntityID != "a" || report.Candidates[2].EntityID != "b" ||
 		!reflect.DeepEqual(report.Candidates[1].Proof, first.Proof) || report.Candidates[1].Review == "" {
@@ -41,15 +41,15 @@ func TestReportRanksProofsWithoutPromotingSignals(t *testing.T) {
 		t.Fatal("report reordered the replay")
 	}
 	slices.Reverse(result.Candidates)
-	if !reflect.DeepEqual(report, buildReport(result, nil)) {
+	if !reflect.DeepEqual(report, BuildReport(result, nil)) {
 		t.Fatal("ranking depends on input order")
 	}
 	result.Candidates = []diagnosis.Candidate{low}
-	if got := buildReport(result, nil); len(got.Candidates) != 1 || got.Candidates[0].Confidence != diagnosis.ConfidenceLow {
+	if got := BuildReport(result, nil); len(got.Candidates) != 1 || got.Candidates[0].Confidence != diagnosis.ConfidenceLow {
 		t.Fatal("a proof-backed low confidence hypothesis should retain its grade")
 	}
 	result.Candidates = []diagnosis.Candidate{signal, conflict}
-	got := buildReport(result, nil)
+	got := BuildReport(result, nil)
 	if got.Status != diagnosis.StatusInconclusive || got.AnalysisStatus != diagnosis.StatusCandidatesFound ||
 		got.Candidates == nil || len(got.Candidates) != 0 || !slices.Contains(got.ExcludedReasons, "conflicting_candidates") ||
 		!slices.Contains(got.ExcludedReasons, "no_proof_policy") {
@@ -59,11 +59,11 @@ func TestReportRanksProofsWithoutPromotingSignals(t *testing.T) {
 
 func TestReportDistinguishesSkippedAndEmptyAnalysis(t *testing.T) {
 	result := Result{AnalysisResult: diagnosis.IncompleteSnapshot(), EvidenceTotal: 101, EvidenceLimit: 100, EvidenceTruncated: true}
-	skipped := buildReport(result, nil)
+	skipped := BuildReport(result, nil)
 	result.EvidenceTruncated = false
 	result.EvidenceTotal = 0
 	result.MissingRequirements = nil
-	empty := buildReport(result, nil)
+	empty := BuildReport(result, nil)
 	if skipped.Summary == "" || empty.Summary == "" || skipped.Summary == empty.Summary || !skipped.EvidenceTruncated ||
 		empty.EvidenceTruncated || !slices.Contains(skipped.MissingRequirements, "complete_evidence_snapshot") {
 		t.Fatal("skipped analysis is indistinguishable from an empty input")

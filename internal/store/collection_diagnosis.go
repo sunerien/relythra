@@ -17,6 +17,8 @@ const CollectionDiagnosisEvidenceLimit = 100
 // CollectionDiagnosis identifies the exact inputs used at completion. Keep
 // evidence payloads, candidate details and live configuration out of the job.
 type CollectionDiagnosis struct {
+	// Persisted separately from the job manifest. Nil for legacy jobs.
+	Report             *diagnosis.Report         `json:"-"`
 	InvestigationID    string                    `json:"investigation_id"`
 	ProjectID          string                    `json:"project_id"`
 	ProjectSlug        string                    `json:"project_slug"`
@@ -76,6 +78,18 @@ func (d *CollectionDiagnosis) ValidEvidenceList() bool {
 		if !domain.IsID(ref.EvidenceID) || ref.EvidenceID <= previous || ref.RuntimeMappingVersion < 0 {
 			return false
 		}
+		switch ref.SourceMappingType {
+		case "":
+			if ref.SourceMappingVersion != 0 {
+				return false
+			}
+		case "PROMETHEUS", "LOKI", "GITHUB":
+			if ref.SourceMappingVersion < 1 {
+				return false
+			}
+		default:
+			return false
+		}
 		previous = ref.EvidenceID
 	}
 	return true
@@ -85,6 +99,7 @@ var ErrDiagnosisVersionUnavailable = errors.New("saved diagnosis version is unav
 
 // CollectionDiagnosisInputs is internal replay material, never an API response.
 type CollectionDiagnosisInputs struct {
+	ReportID string
 	Snapshot CollectionDiagnosis
 	Items    []InvestigationTimelineItem
 }
@@ -98,13 +113,16 @@ func (repository *Postgres) GetCollectionDiagnosis(ctx context.Context, id strin
 	var raw []byte
 	var status domain.InvestigationStatus
 	var hasBounds bool
+	var report []byte
+	var reportID string
 	err := repository.db.QueryRowContext(ctx, `
-		SELECT j.diagnosis_snapshot, i.status,
+		SELECT j.diagnosis_snapshot, i.status, r.rule_report, COALESCE(r.id::text,''),
 		       jsonb_strip_nulls(j.diagnosis_snapshot) ?& ARRAY['evidence_total','evidence_truncated']
 		FROM investigation_collection_jobs j
 		JOIN investigations i ON i.id=j.investigation_id
+		LEFT JOIN reports r ON r.investigation_id=i.id AND r.rule_report IS NOT NULL
 		WHERE j.investigation_id=$1 AND j.status='COMPLETED' AND j.diagnosis_snapshot IS NOT NULL
-	`, id).Scan(&raw, &status, &hasBounds)
+	`, id).Scan(&raw, &status, &report, &reportID, &hasBounds)
 	if errors.Is(err, sql.ErrNoRows) {
 		return CollectionDiagnosisInputs{}, ErrNotFound
 	}
@@ -124,7 +142,10 @@ func (repository *Postgres) GetCollectionDiagnosis(ctx context.Context, id strin
 	if !saved.validFor(status) {
 		return CollectionDiagnosisInputs{}, errors.New("invalid saved diagnosis inputs")
 	}
-	inputs := CollectionDiagnosisInputs{Snapshot: saved, Items: make([]InvestigationTimelineItem, 0, len(saved.InputEvidence))}
+	if reportID != "" && (json.Unmarshal(report, &saved.Report) != nil || saved.Report == nil) {
+		return CollectionDiagnosisInputs{}, errors.New("invalid stored rule report")
+	}
+	inputs := CollectionDiagnosisInputs{ReportID: reportID, Snapshot: saved, Items: make([]InvestigationTimelineItem, 0, len(saved.InputEvidence))}
 	if len(saved.InputEvidence) == 0 {
 		return inputs, nil
 	}

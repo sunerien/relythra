@@ -59,7 +59,8 @@ func TestDiagnosisFromPersistedConnectorEvidence(t *testing.T) {
 				Series: []prometheus.Series{{Labels: map[string]string{"operation": "SELECT"}, Samples: []prometheus.Sample{{Timestamp: start.Add(time.Minute), Value: 0.25}}}},
 			}
 			metricContext := evidence.PrometheusEvidenceContext{
-				InvestigationID: investigationID, EntityType: "SERVICE", EntityID: serviceID,
+				SourceMappingVersion: 13,
+				InvestigationID:      investigationID, EntityType: "SERVICE", EntityID: serviceID,
 				CollectedAt: start.Add(6 * time.Minute),
 			}
 			metricEvidence, created, err := repository.PersistPrometheusEvidence(ctx, metric, metricContext, filter)
@@ -78,7 +79,8 @@ func TestDiagnosisFromPersistedConnectorEvidence(t *testing.T) {
 				}}},
 			}
 			logEvidence, created, err := repository.PersistLokiEvidence(ctx, logs, evidence.LokiEvidenceContext{
-				InvestigationID: investigationID, EntityType: "SERVICE", EntityID: serviceID,
+				SourceMappingVersion: 4,
+				InvestigationID:      investigationID, EntityType: "SERVICE", EntityID: serviceID,
 				CollectedAt: metricContext.CollectedAt,
 			}, filter)
 			if err != nil || !created {
@@ -170,6 +172,14 @@ func TestDiagnosisFromPersistedConnectorEvidence(t *testing.T) {
 			if err := json.Unmarshal(response.Body.Bytes(), &report); err != nil {
 				t.Fatal(err)
 			}
+			var reportID string
+			if err := db.QueryRowContext(ctx, "SELECT id FROM reports WHERE investigation_id=$1", investigationID).Scan(&reportID); err != nil {
+				t.Fatal(err)
+			}
+			formal, err := repository.GetReport(ctx, reportID)
+			if err != nil || len(formal.Evidence) != 2 || !reflect.DeepEqual(formal.RuleReport, &report.Data) || !strings.Contains(response.Body.String(), reportID) {
+				t.Fatalf("formal report changed after late evidence: %v, count=%d", err, len(formal.Evidence))
+			}
 			data := report.Data
 			if report.RequestID == "" || report.RequestID != response.Header().Get("X-Request-ID") ||
 				data.InvestigationID != investigationID || data.ReportVersion != "v1" || data.Summary == "" ||
@@ -229,6 +239,12 @@ func sealDiagnosisFixture(t *testing.T, db *sql.DB, repository *store.Postgres, 
 		RuleSetVersion: result.RuleSetVersion, ThresholdVersion: result.ThresholdVersion, ProofPolicyVersion: result.ProofPolicyVersion,
 		Status: result.Status, InputEvidence: result.InputEvidence, EvidenceTotal: result.EvidenceTotal, EvidenceTruncated: result.EvidenceTruncated,
 	}
+	page, err := repository.GetInvestigationTimeline(context.Background(), result.InvestigationID, store.InvestigationTimelineFilter{}, 100, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	report := diagnosissnapshot.BuildReport(result, page.Items)
+	snapshot.Report = &report
 	terminal := domain.InvestigationInsufficientEvidence
 	if result.Status == diagnosis.StatusCandidatesFound {
 		terminal = domain.InvestigationCompleted
@@ -236,6 +252,58 @@ func sealDiagnosisFixture(t *testing.T, db *sql.DB, repository *store.Postgres, 
 	if ok, err := repository.FinishInvestigationCollectionJob(context.Background(), job.ID, job.LeaseToken, reg.Version, terminal, snapshot); err != nil || !ok {
 		t.Fatalf("finish diagnosis=%v err=%v", ok, err)
 	}
+}
+
+// Each fixture independently verifies the HIGH witness before we seal it.
+// Re-read both the original and the regenerated report after later evidence.
+func verifyHighReport(t *testing.T, db *sql.DB, repo *store.Postgres, id, fault string) {
+	t.Helper()
+	ctx := context.Background()
+	current, err := repo.GetCollectionDiagnosis(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	report, err := diagnosissnapshot.ReplayReport(ctx, id, current)
+	if err != nil {
+		t.Fatal(err)
+	}
+	original, err := repo.GetReport(ctx, current.ReportID)
+	if err != nil || original.Confidence != diagnosis.ConfidenceHigh || !reflect.DeepEqual(original.RuleReport, &report) {
+		t.Fatalf("persisted report differs from replay for %s: %v", fault, err)
+	}
+	for _, c := range report.Candidates {
+		if c.FaultType != fault {
+			continue
+		}
+		if c.Confidence != diagnosis.ConfidenceHigh || c.Proof == nil || c.Proof.IndependentSourceGroupCount < 2 || len(c.Proof.ContradictEvidenceIDs) != 0 || c.TriggerChange != "" {
+			t.Fatalf("unexpected proof for %s: %+v", fault, c.Proof)
+		}
+		for _, check := range c.Proof.Assessments {
+			if check.Status != diagnosis.ProofStatusSatisfied || len(check.EvidenceIDs) == 0 {
+				t.Fatalf("missing check: %+v", check)
+			}
+			for _, ref := range check.EvidenceIDs {
+				if !slices.Contains(c.Proof.SupportEvidenceIDs, ref) {
+					t.Fatalf("missing support for %s", check.ObligationID)
+				}
+			}
+		}
+		return
+	}
+	t.Fatalf("missing historical %s candidate", fault)
+}
+
+func sealHighReport(t *testing.T, db *sql.DB, repo *store.Postgres, id, fault string) func() {
+	t.Helper()
+	response := serve(NewHandler(repo, discardLogger()), http.MethodGet, "/api/v1/investigations/"+id+"/diagnosis")
+	var envelope struct {
+		Data investigationDiagnosis `json:"data"`
+	}
+	if response.Code != http.StatusOK || json.Unmarshal(response.Body.Bytes(), &envelope) != nil {
+		t.Fatal("cannot read live analysis")
+	}
+	sealDiagnosisFixture(t, db, repo, envelope.Data)
+	return func() { verifyHighReport(t, db, repo, id, fault) }
 }
 
 func TestDiagnosisReplayHistoricalAvailability(t *testing.T) {
@@ -288,6 +356,17 @@ func TestDiagnosisReplayHistoricalAvailability(t *testing.T) {
 			if _, err := db.ExecContext(ctx, `UPDATE investigation_collection_jobs SET status='COMPLETED',lease_token=NULL,
 				locked_until=NULL, diagnosis_snapshot=$2::jsonb WHERE investigation_id=$1`, id, raw); err != nil {
 				t.Fatal(err)
+			}
+			if tc.name == "empty" {
+				if err := goose.DownContext(ctx, db, "."); err != nil {
+					t.Fatal(err)
+				}
+				if err := goose.DownContext(ctx, db, "."); err == nil || !strings.Contains(err.Error(), "immutable collection diagnosis") {
+					t.Fatalf("lost legacy manifest guard: %v", err)
+				}
+				if err := goose.UpContext(ctx, db, "."); err != nil {
+					t.Fatal(err)
+				}
 			}
 			for _, view := range []string{"replay", "report"} {
 				response := serve(handler, http.MethodGet, path+view)

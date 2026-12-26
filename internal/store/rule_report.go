@@ -1,0 +1,91 @@
+package store
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"fmt"
+	"slices"
+
+	"github.com/Weiki886/relythra/internal/diagnosis"
+	"github.com/Weiki886/relythra/internal/domain"
+)
+
+// Insert before releasing the lease. The final lease check and manifest
+// trigger can still roll back the report and the terminal transition.
+func insertRuleReport(ctx context.Context, tx *sql.Tx, jobID string, snapshot *CollectionDiagnosis, status domain.InvestigationStatus) error {
+	r := snapshot.Report
+	if r.InvestigationID != snapshot.InvestigationID || r.AnalysisStatus != snapshot.Status ||
+		r.RuleSetVersion != snapshot.RuleSetVersion || r.ThresholdVersion != snapshot.ThresholdVersion ||
+		r.ProofPolicyVersion != snapshot.ProofPolicyVersion || r.ReportVersion != "v1" ||
+		r.EvidenceLimit != CollectionDiagnosisEvidenceLimit || r.EvidenceTotal != snapshot.EvidenceTotal ||
+		r.EvidenceTruncated != snapshot.EvidenceTruncated || !slices.Equal(r.InputEvidence, snapshot.InputEvidence) ||
+		len(r.Timeline) != len(r.InputEvidence) || r.EligibleTotal < 0 || r.EligibleTotal > r.SignalTotal ||
+		len(r.Candidates) != min(3, r.EligibleTotal) || (r.AnalysisStatus == diagnosis.StatusCandidatesFound) != (r.SignalTotal > 0) ||
+		(r.Status != diagnosis.StatusInconclusive && r.Status != diagnosis.StatusCandidatesFound) ||
+		(r.Status == diagnosis.StatusCandidatesFound) != (len(r.Candidates) > 0) {
+		return ErrInvalidInput
+	}
+	ids := make(map[string]bool, len(r.InputEvidence))
+	for _, ref := range r.InputEvidence {
+		ids[ref.EvidenceID] = false
+	}
+	for _, obs := range r.Timeline {
+		if seen, ok := ids[obs.EvidenceID]; !ok || seen {
+			return ErrInvalidInput
+		}
+		ids[obs.EvidenceID] = true
+	}
+	confidence := diagnosis.ConfidenceInconclusive
+	recommendations := make([]string, 0, len(r.Candidates))
+	gaps := append([]string{}, r.MissingRequirements...)
+	gaps = append(gaps, r.ExcludedReasons...)
+	for i, c := range r.Candidates {
+		switch c.Confidence {
+		case diagnosis.ConfidenceHigh, diagnosis.ConfidenceMedium, diagnosis.ConfidenceLow:
+		default:
+			return ErrInvalidInput
+		}
+		if c.Proof == nil || c.Confidence != c.Proof.Confidence || c.FaultType != c.Proof.FaultType ||
+			c.Proof.PolicyVersion != r.ProofPolicyVersion || len(c.Proof.SupportEvidenceIDs) == 0 {
+			return ErrInvalidInput
+		}
+		for _, refs := range [][]string{c.Proof.SupportEvidenceIDs, c.Proof.ContradictEvidenceIDs} {
+			for _, id := range refs {
+				if !ids[id] {
+					return ErrInvalidInput
+				}
+			}
+		}
+		for _, check := range c.Proof.Assessments {
+			for _, id := range check.EvidenceIDs {
+				if !ids[id] {
+					return ErrInvalidInput
+				}
+			}
+		}
+		if i == 0 {
+			confidence = c.Confidence
+		}
+		recommendations = append(recommendations, c.Review)
+		gaps = append(gaps, c.MissingRequirements...)
+	}
+	slices.Sort(gaps)
+	raw, err := json.Marshal(r)
+	if err != nil {
+		return fmt.Errorf("encode rule report: %w", err)
+	}
+	_, err = tx.ExecContext(ctx, `
+		WITH generated AS (
+			INSERT INTO reports (investigation_id,result_status,confidence,summary,recommendations,data_gaps,timeline,rule_report)
+			VALUES ($1,$2,$3,$4,to_jsonb($5::text[]),to_jsonb($6::text[]),$7::jsonb->'timeline',$7::jsonb)
+			RETURNING id
+		)
+		INSERT INTO audit_events(actor,action,object_type,object_id,result,request_id,occurred_at)
+		SELECT 'worker','report.generated','report',id::text,'SUCCEEDED',$8,clock_timestamp() FROM generated`,
+		snapshot.InvestigationID, status, confidence, r.Summary, recommendations, slices.Compact(gaps), raw, jobID)
+	if err != nil {
+		return fmt.Errorf("insert rule report: %w", err)
+	}
+	return nil
+}
