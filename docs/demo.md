@@ -306,7 +306,7 @@ make slow-sql-e2e
 
 - 脚本逐条点击候选引用，核对时间线、详情 ID、SQL 日志正文所在面板和原始来源链接。再打开宿主机与 raw cgroup 内存、Grafana 告警、成功部署及同一部署事件与 Commit 对应的 GitHub Diff。无需手填时间窗。
 - 浏览器仅向本轮 Web 服务发送 GET 请求，不跟随重定向。原始链接按证据快照核对，部分指向 Compose 内部地址，不会从浏览器访问这些服务。本地部署没有外部记录链接，仍保留部署事件 ID 和 Commit。容器样本不能证明服务归属。
-- 成功时在对应报告目录写入 `slow-sql.png`。发生错误时先看命令输出中的失败阶段和诊断目录的 `README.txt`。浏览器检查失败时，报告目录中的 `slow-sql-browser.error.txt` 记录出错的模板或步骤。若详情、时间线或候选区显示加载错误，另存当时的错误提示 `slow-sql-alert.png`。清理前会尝试重新打开工作台，保存 `slow-sql-failure.png`。截图仅取诊断区域并遮挡触发变化文本，尚无有效调查或无法定位诊断区域时仅截顶栏。截图不含日志、Diff 或原始来源面板。若本项目 Web 未运行、Chrome 不可用或截图超时，改记 `slow-sql-failure.error.txt`，保留原退出码。截图反映重新读取时的状态。分享前请检查图片和诊断文本。
+- 成功时在对应报告目录写入 `slow-sql.png`。发生错误时先看命令输出中的失败阶段和诊断目录的 `README.txt`。Chrome 启动最多等待 30 秒，页面交互仍为 6 秒。报告目录中的 `slow-sql-browser.error.txt` 区分参数校验、启动、创建页面、请求拦截和后续验收步骤，并标记 Playwright 超时或一般错误，不输出原始异常。若详情、时间线或候选区显示加载错误，另存当时的错误提示 `slow-sql-alert.png`。清理前会尝试重新打开工作台，保存 `slow-sql-failure.png`，这一独立诊断进程总限时 55 秒（含启动）。截图仅取诊断区域并遮挡触发变化文本，尚无有效调查或无法定位诊断区域时仅截顶栏。截图不含日志、Diff 或原始来源面板。若本项目 Web 未运行、Chrome 不可用或截图超时，改记 `slow-sql-failure.error.txt`，保留原退出码。截图反映重新读取时的状态。分享前请检查图片和诊断文本。
 - `report.json` 记录浏览器检查前的 API 断言结果。浏览器失败或缺少成功截图会使本轮失败，最终验收以命令退出码或 CI 结果为准。
 
 ## 成功验收报告
@@ -374,3 +374,27 @@ go run ./cmd/relythra-replay "$report_dir" slow-sql
 3. 使用与 API 和 Worker 相同的输入转换和规则执行诊断。按照 API 的脱敏方式处理输出后，比对 `*-diagnosis.json` 的整个 `data` 对象。字段顺序和请求 ID 不影响结果，数组顺序、诊断缺口、置信等级、证明与引用必须一致。
 
 退出码 0 表示重算一致，`INCONCLUSIVE` 也可以复现。非零退出时请核对报告目录、版本和文件完整性，保留原始产物。此检查无法验证产物来源，也不能恢复脱敏前的原文、重建 Worker 终态事务或证明候选就是故障根因。
+
+## 独立故障发布演练
+
+`make fault-smoke` 只在本机 Linux Docker 引擎的独立 `evaluation` profile 中运行。需要干净的已提交夹具及 Go 源码、Go、Python 3.9+、Compose v2.20+、私有 cgroup v2 和 Chrome。首次运行可能需要拉取固定摘要的 PostgreSQL 17 Alpine 镜像和 Go 依赖。只在专用开发机或临时 CI runner 上使用，禁止在生产或共享 Docker 引擎上运行。脚本拒绝非本地 Docker 端点、显式 `DOCKER_HOST`、冲突的 `COMPOSE_PROFILES` 和非演示环境标记。
+
+```bash
+make fault-smoke
+python3 scripts/demo_faults.py --profile evaluation --scenario memory-growth
+python3 scripts/demo_faults.py --profile evaluation --rounds 3
+```
+
+每个场景的每一轮都创建随机项目。PostgreSQL 关闭外部网络，Inventory 共享其回环网络。没有宿主端口、持久卷、控制面服务或 Docker socket 挂载。数据库从空 tmpfs 初始化一条库存。启动时校验所有 TCP 连接（含回环）均要求 SCRAM-SHA-256 认证，Inventory 只获得只读账户。每个容器限制为 0.5 CPU、256 MiB 内存、64 个进程和 2 MiB Docker 日志，根文件系统只读，数据库和业务日志 tmpfs 分别限 192 MiB 和 12 MiB。内存演练在受控上限内模拟泄漏，不耗尽宿主资源。
+
+配置来自 [已提交版本](../test/evaluation/faults/)，同一提交构建一次 Inventory。各阶段重建容器，比对二进制 SHA-256 与实际生效的四个配置项。基线 `release-100` 和恢复期要求数据库就绪、三次串行 `GET /stock` 均返回 200 和库存 42、每次耗时低于 150 ms、累计数据库耗时低于 150 ms，并排除配置错误和异常内存增长。
+
+| 场景 | 发布 | 触发与判据 |
+| --- | --- | --- |
+| `slow-sql` | `release-101` | 启用固定延迟查询。三次请求和对应指纹的成功 SQL 均至少 180 ms，累计数据库耗时至少 540 ms。 |
+| `memory-growth` | `release-102` | 顺序保留八块 4 MiB 内存，工作集至少增加 16 MiB，三次请求正常。主动重启后工作集至少回落 16 MiB。该事件不能作为 OOM 证据。 |
+| `invalid-config` | `release-103` | 将 `DEMO_STOCK_TIMEOUT` 设为非法时长。三次请求均返回 503 并各记录一条只含配置键的错误，数据库仍就绪。该参数只影响 Inventory 业务请求，未设置或空值默认为 2 秒，非空值须为大于 0 且不超过 2 秒的 Go 时长。 |
+
+脚本直接读取 Prometheus 文本、结构化服务日志与 cgroup v2 的 `memory.current - inactive_file`，同时记录 UTC 时间窗、资源、流量、版本摘要、发布差异、查询指纹、重启和清理结果。数据库累计值含就绪探测。案例文件中的时间窗是契约样例，实际窗口见每轮 JSON。按固定顺序执行，不随机化。这里验证故障注入与恢复，不运行 Agent、写入 DeploymentEvent、调用外部数据源或计算诊断评分。
+
+基线失败时不注入。触发超时、症状不足或恢复异常均返回失败。进入故障阶段后即使出错也会尝试重建基线，随后关闭本轮项目并释放临时凭据。查看终端输出的私有 `relythra-faults-*` 目录中的 JSON 和由实测数据生成的 HTML、PNG；中途故障只能保留已取得的数据。CI 在 Backend 中跑每类一轮，单独保留 `inventory-evaluation-*` 工件三天。目录和 [案例](../test/evaluation/cases/) 只供评测进程使用，不挂载到业务或诊断容器，也不送入 Prompt。若进程被强制中断，先确认本轮随机项目名和容器标签，再仅清理对应项目。回退代码无需迁移数据库。

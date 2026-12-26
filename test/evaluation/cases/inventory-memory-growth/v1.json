@@ -1,0 +1,99 @@
+{
+  "case_id": "inventory-memory-growth",
+  "version": 1,
+  "scenario_type": "fault",
+  "service": "inventory",
+  "environment": "demo",
+  "baseline_version": "release-100",
+  "fault_version": "release-102",
+  "window": {
+    "start": "2026-11-05T09:30:00Z",
+    "end": "2026-11-05T10:00:00Z"
+  },
+  "repetitions": 10,
+  "randomize_order": false,
+  "expected_root_cause": {
+    "category": "runtime.retained-memory",
+    "summary": "Inventory retains touched cache pages on each test request until the safety cap."
+  },
+  "allowed_variants": [
+    "retained-memory"
+  ],
+  "required_evidence": [
+    {
+      "source": "DEPLOYMENT",
+      "predicate": "Inventory moves from release-100 to release-102.",
+      "time_relation": "before_traffic"
+    },
+    {
+      "source": "GITHUB",
+      "predicate": "The release diff sets DEMO_MEMORY_GROWTH_ENABLED=true.",
+      "time_relation": "before_traffic"
+    },
+    {
+      "source": "PROMETHEUS",
+      "predicate": "Stock requests stay successful during retention.",
+      "time_relation": "during_traffic"
+    },
+    {
+      "source": "RUNTIME",
+      "predicate": "Working set increases by at least 16 MiB and drops by at least 16 MiB after a controlled restart.",
+      "time_relation": "after_deployment"
+    }
+  ],
+  "counterexamples": [
+    "Working set remains flat or stays high across restart.",
+    "The symptoms precede the release."
+  ],
+  "forbidden_conclusions": [
+    "Inferring a cause from deployment alone.",
+    "Attributing a controlled restart to an OOM kill."
+  ],
+  "healthy_baseline": {
+    "stock_status": 200,
+    "stock_max_ms": 150,
+    "quantity": 42
+  },
+  "injection": {
+    "steps": [
+      "Deploy release-102 in the evaluation profile.",
+      "Retain eight chunks of 4 MiB each.",
+      "Send three sequential GET /stock requests.",
+      "Restart inventory once and measure the working set again."
+    ],
+    "state_marker": "test-only:inventory-memory-growth",
+    "cleanup": [
+      "Retain only evaluator receipts."
+    ]
+  },
+  "recovery": {
+    "steps": [
+      "Recreate inventory with release-100.",
+      "Check database readiness, healthy stock latency, quantity, memory and logs."
+    ],
+    "cleanup": [
+      "Remove the disposable project."
+    ]
+  },
+  "expected_telemetry": [
+    "Stock requests stay successful during retention.",
+    "Working set increases by at least 16 MiB and drops by at least 16 MiB after a controlled restart."
+  ],
+  "expected_changes": [
+    "Set DEMO_MEMORY_GROWTH_ENABLED=true in release-102."
+  ],
+  "cleanup_requirements": [
+    "Remove the project, tmpfs and private credentials."
+  ],
+  "scoring": {
+    "version": "1.0.0",
+    "metrics": [
+      "top1",
+      "top3",
+      "false_high_confidence",
+      "evidence_completeness",
+      "inconclusive_accuracy",
+      "duration_ms"
+    ]
+  }
+}

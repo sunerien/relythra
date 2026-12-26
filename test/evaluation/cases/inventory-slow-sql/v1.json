@@ -1,0 +1,97 @@
+{
+  "case_id": "inventory-slow-sql",
+  "version": 1,
+  "scenario_type": "fault",
+  "service": "inventory",
+  "environment": "demo",
+  "baseline_version": "release-100",
+  "fault_version": "release-101",
+  "window": {
+    "start": "2026-11-05T09:30:00Z",
+    "end": "2026-11-05T10:00:00Z"
+  },
+  "repetitions": 10,
+  "randomize_order": false,
+  "expected_root_cause": {
+    "category": "database.slow-query",
+    "summary": "Enabling the fixed delay query adds one database round trip per stock request."
+  },
+  "allowed_variants": [
+    "slow-query"
+  ],
+  "required_evidence": [
+    {
+      "source": "DEPLOYMENT",
+      "predicate": "Inventory moves from release-100 to release-101.",
+      "time_relation": "before_traffic"
+    },
+    {
+      "source": "GITHUB",
+      "predicate": "The release diff sets DEMO_ENABLE_FAULTS=true.",
+      "time_relation": "before_traffic"
+    },
+    {
+      "source": "PROMETHEUS",
+      "predicate": "Three stock requests each take at least 180 ms.",
+      "time_relation": "during_traffic"
+    },
+    {
+      "source": "LOKI",
+      "predicate": "The delay query fingerprint occurs three times with successful SELECT durations of at least 180 ms.",
+      "time_relation": "after_deployment"
+    }
+  ],
+  "counterexamples": [
+    "Latency rises without the delay query fingerprint.",
+    "The symptoms precede the release."
+  ],
+  "forbidden_conclusions": [
+    "Inferring a cause from deployment alone.",
+    "Attributing a controlled restart to an OOM kill."
+  ],
+  "healthy_baseline": {
+    "stock_status": 200,
+    "stock_max_ms": 150,
+    "quantity": 42
+  },
+  "injection": {
+    "steps": [
+      "Deploy release-101 in the evaluation profile.",
+      "Send three sequential GET /stock requests."
+    ],
+    "state_marker": "test-only:inventory-slow-sql",
+    "cleanup": [
+      "Retain only evaluator receipts."
+    ]
+  },
+  "recovery": {
+    "steps": [
+      "Recreate inventory with release-100.",
+      "Check database readiness, healthy stock latency, quantity, memory and logs."
+    ],
+    "cleanup": [
+      "Remove the disposable project."
+    ]
+  },
+  "expected_telemetry": [
+    "Three stock requests each take at least 180 ms.",
+    "The delay query fingerprint occurs three times with successful SELECT durations of at least 180 ms."
+  ],
+  "expected_changes": [
+    "Set DEMO_ENABLE_FAULTS=true in release-101."
+  ],
+  "cleanup_requirements": [
+    "Remove the project, tmpfs and private credentials."
+  ],
+  "scoring": {
+    "version": "1.0.0",
+    "metrics": [
+      "top1",
+      "top3",
+      "false_high_confidence",
+      "evidence_completeness",
+      "inconclusive_accuracy",
+      "duration_ms"
+    ]
+  }
+}

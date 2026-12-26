@@ -42,6 +42,17 @@ jobs:
         run: make fmt-check vet test build case-check demo-artifact-check
       - name: Verify isolated Compose replicas and persisted Runtime history
         run: make runtime-smoke
+      - name: Exercise isolated inventory releases and recovery
+        id: fault-smoke
+        run: make fault-smoke
+      - name: Preserve evaluation receipts and observation screenshots
+        if: always() && (steps.fault-smoke.outcome == 'success' || steps.fault-smoke.outcome == 'failure')
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: inventory-evaluation-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/relythra-faults-*/
+          if-no-files-found: error
+          retention-days: 3
 
   frontend:
     name: Frontend

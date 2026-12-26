@@ -19,7 +19,7 @@ import (
 
 type Config struct {
 	Service, Project, Environment, Release, Host, Container string
-	InventoryURL                                            string
+	InventoryURL, StockTimeout                              string
 	EnableFaults, MemoryGrowthEnabled                       bool
 }
 
@@ -152,17 +152,29 @@ func NewHandler(cfg Config, store StockStore, client *http.Client, logger *slog.
 		}
 		respond(w, 200, map[string]string{"status": "ready"})
 	})
+	// Keep the database probe independent of the business request deadline.
+	timeout := 2 * time.Second
+	var timeoutErr error
+	if cfg.Service == "inventory" && cfg.StockTimeout != "" {
+		timeout, timeoutErr = time.ParseDuration(cfg.StockTimeout)
+		if timeoutErr != nil || timeout <= 0 || timeout > 2*time.Second {
+			timeoutErr = errors.New("invalid stock timeout")
+			timeout = 2 * time.Second
+		}
+	}
 	route := "/stock"
 	if cfg.Service == "orders" {
 		route = "/orders"
 	}
 	mux.HandleFunc("GET "+route, func(w http.ResponseWriter, r *http.Request) {
 		start := time.Now()
-		ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
+		ctx, cancel := context.WithTimeout(r.Context(), timeout)
 		defer cancel()
 		var quantity int
-		var err error
-		if cfg.Service == "inventory" {
+		err := timeoutErr
+		if err != nil {
+			logger.Error("configuration error: invalid value for key DEMO_STOCK_TIMEOUT")
+		} else if cfg.Service == "inventory" {
 			if cfg.EnableFaults {
 				err = store.SlowQuery(ctx)
 			}

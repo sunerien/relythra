@@ -7,3 +7,5 @@ web/dist
 web/coverage
 secrets
 .env.*
+test/evaluation
+scripts/demo_faults*.py

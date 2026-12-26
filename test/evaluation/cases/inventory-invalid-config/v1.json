@@ -1,0 +1,97 @@
+{
+  "case_id": "inventory-invalid-config",
+  "version": 1,
+  "scenario_type": "fault",
+  "service": "inventory",
+  "environment": "demo",
+  "baseline_version": "release-100",
+  "fault_version": "release-103",
+  "window": {
+    "start": "2026-11-05T09:30:00Z",
+    "end": "2026-11-05T10:00:00Z"
+  },
+  "repetitions": 10,
+  "randomize_order": false,
+  "expected_root_cause": {
+    "category": "deployment.invalid-timeout",
+    "summary": "The stock request deadline cannot be parsed as a duration."
+  },
+  "allowed_variants": [
+    "invalid-timeout"
+  ],
+  "required_evidence": [
+    {
+      "source": "DEPLOYMENT",
+      "predicate": "Inventory moves from release-100 to release-103.",
+      "time_relation": "before_traffic"
+    },
+    {
+      "source": "GITHUB",
+      "predicate": "The release diff sets DEMO_STOCK_TIMEOUT=invalid.",
+      "time_relation": "before_traffic"
+    },
+    {
+      "source": "PROMETHEUS",
+      "predicate": "All three stock requests return 503 while database probes still succeed.",
+      "time_relation": "during_traffic"
+    },
+    {
+      "source": "LOKI",
+      "predicate": "Each failed request reports invalid configuration for DEMO_STOCK_TIMEOUT.",
+      "time_relation": "after_deployment"
+    }
+  ],
+  "counterexamples": [
+    "Database readiness fails or errors lack the configuration key.",
+    "The symptoms precede the release."
+  ],
+  "forbidden_conclusions": [
+    "Inferring a cause from deployment alone.",
+    "Attributing a controlled restart to an OOM kill."
+  ],
+  "healthy_baseline": {
+    "stock_status": 200,
+    "stock_max_ms": 150,
+    "quantity": 42
+  },
+  "injection": {
+    "steps": [
+      "Deploy release-103 in the evaluation profile.",
+      "Send three sequential GET /stock requests."
+    ],
+    "state_marker": "test-only:inventory-invalid-config",
+    "cleanup": [
+      "Retain only evaluator receipts."
+    ]
+  },
+  "recovery": {
+    "steps": [
+      "Recreate inventory with release-100.",
+      "Check database readiness, healthy stock latency, quantity, memory and logs."
+    ],
+    "cleanup": [
+      "Remove the disposable project."
+    ]
+  },
+  "expected_telemetry": [
+    "All three stock requests return 503 while database probes still succeed.",
+    "Each failed request reports invalid configuration for DEMO_STOCK_TIMEOUT."
+  ],
+  "expected_changes": [
+    "Set DEMO_STOCK_TIMEOUT=invalid in release-103."
+  ],
+  "cleanup_requirements": [
+    "Remove the project, tmpfs and private credentials."
+  ],
+  "scoring": {
+    "version": "1.0.0",
+    "metrics": [
+      "top1",
+      "top3",
+      "false_high_confidence",
+      "evidence_completeness",
+      "inconclusive_accuracy",
+      "duration_ms"
+    ]
+  }
+}

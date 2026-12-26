@@ -485,6 +485,8 @@ docker compose --file deploy/compose/compose.yaml down --volumes
 
 访问 orders `http://127.0.0.1:18090/orders` 与 Grafana `http://127.0.0.1:13001/d/relythra-demo`。包含 orders → inventory → 独立业务 PostgreSQL、Prometheus、Loki、Alloy、node_exporter 和 cAdvisor；观测查询使用独立只读 Token，Loki 固定查询支持网关白名单中的 POST `query_range`，请求体上限 16 KiB。`make demo-smoke` 在隔离项目验证告警与恢复通知、Worker 自动采集的指标/日志/Runtime Evidence、DeploymentEvent、受控 GitHub fixture、慢 SQL 固定规则候选及恢复与隔离行为。`make demo-smoke-repeat` 顺序执行干净环境、持久卷初始化与既有卷复跑三轮完整验收，任一次失败即停止并保留诊断产物。CI 并行调度 Backend、Frontend、基础冒烟以及 Runtime、慢 SQL 各自的干净环境和持久卷验收，共七个任务。`Compose smoke` 等待全部结果，仅在全部成功后通过。每个场景的持久卷初始化与复跑保持顺序，默认本地入口继续执行全部场景。使用 `make slow-sql-e2e` 可单独执行三轮慢 SQL 验收，在清理前自动打开报告路径、点击候选证据并保存截图。需 Node.js 24、Chrome 和支持 Linux 观测挂载的 Docker 环境。完整端口、卷、资源限制、cgroup 身份缺口及安全清理见 [docs/demo.md](docs/demo.md)。
 
+在专用本地 Docker 引擎执行 `make fault-smoke`，可以独立验证慢 SQL、受控内存增长及错误配置的发布和恢复。Inventory 的 `DEMO_STOCK_TIMEOUT` 默认 2 秒，非法时长会使库存请求返回 503。前置条件、场景选择和报告见[独立故障发布演练](docs/demo.md#独立故障发布演练)。
+
 ## 数据库迁移
 
 迁移通过独立命令执行，API 启动时不会自动修改 schema：

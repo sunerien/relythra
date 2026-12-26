@@ -1,0 +1,67 @@
+x-limits: &limits
+  image: postgres:17-alpine@sha256:f9cf3e1f0066f0eb0c48707d864f0ac5941e9ff454a072077d97a4d278d07d73
+  profiles: [evaluation]
+  user: "70:70"
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+  cgroup: private
+  cpus: 0.5
+  pids_limit: 64
+  mem_limit: 256m
+  memswap_limit: 256m
+  logging:
+    driver: json-file
+    options: {max-size: "2m", max-file: "1"}
+
+x-health: &health
+  interval: 2s
+  timeout: 2s
+  retries: 12
+
+services:
+  db:
+    <<: *limits
+    network_mode: none
+    command: ["postgres", "-c", "shared_buffers=16MB"]
+    environment:
+      POSTGRES_INITDB_ARGS: --auth-host=scram-sha-256
+      POSTGRES_DB: demo
+      POSTGRES_USER: demo_owner
+      POSTGRES_PASSWORD_FILE: /run/secrets/owner
+    tmpfs:
+      - /var/lib/postgresql/data:uid=70,gid=70,mode=0700,size=192m
+      - /var/run/postgresql:uid=70,gid=70,mode=0700,size=2m
+      - /tmp:size=4m
+    volumes:
+      - ../../../deploy/demo/postgres/001-demo.sh:/docker-entrypoint-initdb.d/001-demo.sh:ro
+      - ${FAULT_DIR:?use make fault-smoke}/owner:/run/secrets/owner:ro
+      - ${FAULT_DIR:?use make fault-smoke}/reader:/run/demo-secrets/reader_password:ro
+    healthcheck:
+      <<: *health
+      test: [CMD, pg_isready, -h, 127.0.0.1, -U, demo_owner, -d, demo]
+
+  inventory:
+    <<: *limits
+    network_mode: service:db
+    depends_on:
+      db: {condition: service_healthy}
+    entrypoint: [/inventory]
+    env_file: ["./${FAULT_RELEASE:?use make fault-smoke}.env"]
+    environment:
+      DEMO_HOST_ID: demo-host
+      RELYTHRA_DATABASE_HOST: 127.0.0.1
+      RELYTHRA_DATABASE_PORT: "5432"
+      RELYTHRA_DATABASE_NAME: demo
+      RELYTHRA_DATABASE_USER: demo_reader
+      RELYTHRA_DATABASE_SSL_MODE: disable
+      RELYTHRA_DATABASE_PASSWORD_REF: file:/run/secrets/postgres_password
+    tmpfs:
+      - /var/lib/postgresql/data:size=1m
+      - /var/log/demo:uid=70,gid=70,mode=0700,size=12m
+    volumes:
+      - ${FAULT_DIR:?use make fault-smoke}/inventory:/inventory:ro
+      - ${FAULT_DIR:?use make fault-smoke}/reader:/run/secrets/postgres_password:ro
+    healthcheck:
+      <<: *health
+      test: [CMD, wget, -qO-, 'http://127.0.0.1:8080/health/ready']
