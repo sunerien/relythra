@@ -122,6 +122,39 @@ def save_report_files(output, report_markdown, report_json, secrets):
         write_capture(output / name, content, secrets)
 
 
+def summarize(investigation_id, context, timeline, diagnosis):
+    items = timeline.get("items")
+    total = timeline.get("total")
+    if not isinstance(items, list) or isinstance(total, bool) or not isinstance(total, int) or total < 0 or total != len(items):
+        raise ValueError("acceptance timeline is incomplete")
+    diagnosis_status = required_text(diagnosis, "status")
+    context_status = required_text(context, "status")
+    if context_status not in {"COMPLETED", "INSUFFICIENT_EVIDENCE"}:
+        raise ValueError("acceptance snapshot contains a non-terminal or failed Investigation")
+    alert = context.get("alert")
+    if not isinstance(alert, dict):
+        raise ValueError("acceptance snapshot is missing alert status")
+    alert_status = required_text(alert, "status")
+    sources = {}
+    for item in items:
+        if not isinstance(item, dict) or item.get("investigation_id") != investigation_id:
+            raise ValueError("acceptance Evidence belongs to another Investigation")
+        source = item.get("source_type", "UNKNOWN")
+        if not isinstance(source, str) or not source.strip():
+            source = "UNKNOWN"
+        sources[source] = sources.get(source, 0) + 1
+    return {
+        "id": investigation_id,
+        "status": context_status,
+        "alert_status": alert_status,
+        "evidence_total": timeline["total"],
+        "source_counts": sources,
+        "diagnosis_status": diagnosis_status,
+        **diagnosis_versions(diagnosis, items),
+        "workbench_path": f"/investigations/{investigation_id}",
+    }
+
+
 def collect_report(project, output_dir, secret_dir, commit, started_at, mode,
                    runtime_id, slow_sql_id, previous_id="", scenario="all"):
     if mode not in VOLUME_EXPECTATIONS or not re.fullmatch(r"[0-9a-f]{40}", commit):
@@ -160,36 +193,7 @@ def collect_report(project, output_dir, secret_dir, commit, started_at, mode,
         context = snapshot(base, output, investigation_id, name + "-context", secrets)
         timeline = snapshot(base + "/timeline?limit=100", output, investigation_id, name + "-timeline", secrets)
         diagnosis = snapshot(base + "/diagnosis", output, investigation_id, name + "-diagnosis", secrets)
-        items = timeline.get("items")
-        total = timeline.get("total")
-        if not isinstance(items, list) or isinstance(total, bool) or not isinstance(total, int) or total < 0 or total != len(items):
-            raise ValueError("acceptance timeline is incomplete")
-        diagnosis_status = required_text(diagnosis, "status")
-        context_status = required_text(context, "status")
-        if context_status not in {"COMPLETED", "INSUFFICIENT_EVIDENCE"}:
-            raise ValueError("acceptance snapshot contains a non-terminal or failed Investigation")
-        alert = context.get("alert")
-        if not isinstance(alert, dict):
-            raise ValueError("acceptance snapshot is missing alert status")
-        alert_status = required_text(alert, "status")
-        sources = {}
-        for item in items:
-            if not isinstance(item, dict) or item.get("investigation_id") != investigation_id:
-                raise ValueError("acceptance Evidence belongs to another Investigation")
-            source = item.get("source_type", "UNKNOWN")
-            if not isinstance(source, str) or not source.strip():
-                source = "UNKNOWN"
-            sources[source] = sources.get(source, 0) + 1
-        investigations[name] = {
-            "id": investigation_id,
-            "status": context_status,
-            "alert_status": alert_status,
-            "evidence_total": timeline["total"],
-            "source_counts": sources,
-            "diagnosis_status": diagnosis_status,
-            **diagnosis_versions(diagnosis, items),
-            "workbench_path": f"/investigations/{investigation_id}",
-        }
+        investigations[name] = summarize(investigation_id, context, timeline, diagnosis)
     report = {
         "schema_version": 2,
         "result": "smoke_assertions_passed",
