@@ -2,7 +2,10 @@ import { parseDiagnosisReport } from "./investigation";
 import { useReadResource } from "./useReadResource";
 
 type Report = ReturnType<typeof parseDiagnosisReport>;
-type Props = { id: string; onSelect: (id: string) => void };
+type Props = {
+  id: string;
+  onSelect: (id: string, opener: HTMLButtonElement) => void;
+};
 
 const faults = new Map([
   ["DATABASE_PERFORMANCE", "慢 SQL"],
@@ -86,7 +89,7 @@ function ReportBody({
         className="report-ref mono"
         title={id}
         aria-label={`${refs.get(id)} 报告${label} ${id}`}
-        onClick={() => onSelect(id)}
+        onClick={(event) => onSelect(id, event.currentTarget)}
       >
         {refs.get(id)}
       </button>
@@ -197,7 +200,7 @@ function ReportBody({
               {report.timeline.map((item) => (
                 <li key={item.evidence_id}>
                   <button
-                    onClick={() => onSelect(item.evidence_id)}
+                    onClick={(event) => onSelect(item.evidence_id, event.currentTarget)}
                     title={item.evidence_id}
                   >
                     <span className="report-ref mono">

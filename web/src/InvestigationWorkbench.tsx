@@ -204,7 +204,7 @@ function EvidenceButtons({
 }: {
   ids: string[];
   label: string;
-  onSelect: (id: string) => void;
+  onSelect: (id: string, opener: HTMLButtonElement) => void;
 }) {
   return (
     <div className="evidence-links">
@@ -215,7 +215,7 @@ function EvidenceButtons({
             className="text-button mono"
             key={id}
             aria-label={`${label} ${id}`}
-            onClick={() => onSelect(id)}
+            onClick={(event) => onSelect(id, event.currentTarget)}
           >
             {id}
           </button>
@@ -232,7 +232,7 @@ function Diagnosis({
   onSelect,
 }: {
   id: string;
-  onSelect: (id: string) => void;
+  onSelect: (id: string, opener: HTMLButtonElement) => void;
 }) {
   const { resource, retry } = useReadResource(
     `/api/v1/investigations/${id}/diagnosis`,
@@ -335,7 +335,7 @@ function Timeline({
 }: {
   id: string;
   selected: string;
-  onSelect: (id: string) => void;
+  onSelect: (id: string, opener: HTMLButtonElement) => void;
   filter: TimelineFilter;
   onFilter: (next: TimelineFilter) => void;
   heading: RefObject<HTMLHeadingElement | null>;
@@ -460,7 +460,7 @@ function Timeline({
                   aria-label={`查看证据 ${item.id}`}
                   aria-description={timelineLabel(item)}
                   aria-pressed={selected === item.id}
-                  onClick={() => onSelect(item.id)}
+                  onClick={(event) => onSelect(item.id, event.currentTarget)}
                 >
                   <span className="item-heading">
                     <strong>{item.source_type}</strong>
@@ -688,6 +688,7 @@ export default function InvestigationWorkbench({ id }: { id: string }) {
   const [revision, setRevision] = useState(0);
   const [selected, setSelected] = useState("");
   const [historical, setHistorical] = useState(false);
+  const opener = useRef<HTMLButtonElement | null>(null);
   const detailHeading = useRef<HTMLHeadingElement>(null);
   const timelineHeading = useRef<HTMLHeadingElement>(null);
   const [filter, setFilter] = useState<TimelineFilter>({
@@ -699,7 +700,16 @@ export default function InvestigationWorkbench({ id }: { id: string }) {
     setFilter({ scope, source: "RUNTIME", completeness: "", offset: 0 });
     timelineHeading.current?.focus();
   }
-  function selectEvidence(evidenceID: string) {
+  function returnToReference() {
+    const button = opener.current;
+    if (button?.isConnected && !button.closest("[hidden], details:not([open])")) {
+      button.focus();
+      if (document.activeElement === button) return;
+    }
+    timelineHeading.current?.focus();
+  }
+  function selectEvidence(evidenceID: string, button: HTMLButtonElement) {
+    opener.current = button;
     setSelected(evidenceID);
     detailHeading.current?.focus();
   }
@@ -754,6 +764,14 @@ export default function InvestigationWorkbench({ id }: { id: string }) {
             <h2 id="evidence-heading" ref={detailHeading} tabIndex={-1}>
               Evidence 详情
             </h2>
+            {selected && (
+              <button
+                onClick={returnToReference}
+                aria-description="若原入口已不可见，将返回证据时间线。"
+              >
+                返回引用处
+              </button>
+            )}
           </div>
           {selected ? (
             <EvidenceDetail

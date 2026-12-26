@@ -17,7 +17,7 @@ export default function DeploymentCandidates({
   selected,
 }: {
   id: string;
-  onSelect: (id: string) => void;
+  onSelect: (id: string, opener: HTMLButtonElement) => void;
   selected: string;
 }) {
   const [offset, setOffset] = useState(0);
@@ -105,7 +105,7 @@ export default function DeploymentCandidates({
                 <button
                   aria-label={`查看部署证据 ${id}`}
                   aria-pressed={selected === id}
-                  onClick={() => onSelect(id)}
+                  onClick={(event) => onSelect(id, event.currentTarget)}
                 >
                   查看部署证据
                 </button>
