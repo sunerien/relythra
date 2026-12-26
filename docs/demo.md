@@ -284,9 +284,9 @@ smoke 失败时，脚本会在系统临时目录（`$TMPDIR`，未设置时为 `
 - `slow-sql-context.json`、`slow-sql-timeline.json`、`slow-sql-diagnosis.json` 保存慢 SQL 场景的快照，包括可核验的 Evidence 引用和原始来源链接。
 - `images.txt` 保存本次 `docker compose images` 输出。镜像 ID 与源 Commit 用于复查本次演示构建。
 
-`report.json` 从 `schema_version=2` 起在每个场景下保存 `rule_set_version`、`proof_policy_version`、`threshold_version` 和按证据 ID 排序的 `input_evidence`。`report.md` 汇总前三个版本及去重后的 Runtime 映射版本。要定位一次映射变更，按清单中每条 `evidence_id` 到对应时间线查 `query_parameters.mapping_version`。旧记录没有正整数版本时，清单省略该字段。不同映射可能具有相同版本号，不能仅凭版本号识别映射。
+`report.json` 从 `schema_version=2` 起在每个场景下保存 `rule_set_version`、`proof_policy_version`、`threshold_version` 和按证据 ID 排序的 `input_evidence`。`report.md` 汇总前三个版本及去重后的 Runtime 映射版本。要定位一次映射变更，按清单中每条 `evidence_id` 到对应时间线查 `query_parameters.mapping_version`。另可从 `input_evidence` 核对 `source_mapping_type` 和 `source_mapping_version`，Runtime 记录的该组字段对应底层 Prometheus 或 Loki。旧记录没有正整数版本时，清单省略相应字段。不同映射可能具有相同版本号，不能仅凭版本号识别映射。
 
-脚本使用同一提交构建的 API。它会逐条核对两个请求返回的证据 ID 和 Runtime 映射版本，并核对证据总数、候选证明策略和随规则集发布的阈值版本。如果两次读取之间新增了证据、清单错配或缺少版本字段，脚本会停止生成成功报告。此检查仅比对清单和版本，无法证明所有字段来自同一数据库事务。复查旧报告时请保留原始快照和源提交，旧版报告不会自动补写版本。
+脚本使用同一提交构建的 API。它会逐条核对两个请求返回的证据 ID、Runtime 映射版本和来源映射版本，并核对证据总数、候选证明策略和随规则集发布的阈值版本。如果两次读取之间新增了证据、清单错配或缺少版本字段，脚本会停止生成成功报告。此检查仅比对清单和版本，无法证明所有字段来自同一数据库事务。复查旧报告时请保留原始快照和源提交，旧版报告不会自动补写版本。
 
 三轮 `make demo-smoke-repeat` 生成三份报告，卷模式依次为 `clean`、`persistent-first`、`existing-volume`。第一轮初始化独立空卷，第二轮初始化持久项目并保留卷，第三轮复用第二轮的项目、卷和凭据，报告附上复跑前已核验的历史 Investigation ID。历史证据和指标保留、容器重建导致的 cgroup 短暂重叠属于已有卷场景的预期差异；每轮继续执行相同的故障、恢复和证据断言。
 
@@ -300,7 +300,7 @@ Backend、Frontend、基础冒烟和四条场景验收链可以同时启动。�
 
 同一 BuildKit 构建器上的 Go 服务共享模块下载层。各二进制的编译步骤依次使用加锁的 Go 编译缓存，避免冷启动时并发编译同一批依赖。缓存只用于提速，空缓存也能构建。不同 GitHub 托管 runner 之间不传递缓存、卷或凭据。
 
-快照通过固定 API 路径限时读取，每个文件最多 1 MiB，复用现有脱敏器，目录权限为 `0700`，文件为 `0600`。API 不可用、非成功响应、JSON 不完整、调查归属不符或时间线被截断时，报告阶段返回失败并触发现有故障诊断采集。上下文、时间线和诊断分别读取，时间线分页快照与诊断证据上限继续生效。报告记录各请求读取时的真实状态，`smoke_assertions_passed` 表示报告生成前的脚本断言通过。当前 Worker 仅完成采集任务，Investigation 终态、Agent、截图和 Issue #16 整体验收继续追踪。
+快照通过固定 API 路径限时读取，每个文件最多 1 MiB，复用现有脱敏器，目录权限为 `0700`，文件为 `0600`。API 不可用、非成功响应、JSON 不完整、调查归属不符或时间线被截断时，报告阶段返回失败并触发现有故障诊断采集。上下文、时间线和诊断分别读取，时间线分页快照与诊断证据上限继续生效。报告记录各请求读取时的真实状态，`smoke_assertions_passed` 表示报告生成前的脚本断言通过。新版 Worker 完成调查时还会保存独立的正式规则报告，见 [ADR 0014](adr/0014-rule-reports.md)。演示产物记录的是脚本请求时的实时诊断，不能据此证明终态报告已入库。Agent、截图和 Issue #16 整体验收继续追踪。
 
 慢 SQL 场景的 GitHub 使用隔离的 API 兼容 fixture。CI 在各场景演示步骤成功或失败后分别上传 `demo-smoke-artifacts-clean-<scenario>-<run_id>-<attempt>` 和 `demo-smoke-artifacts-persistent-<scenario>-<run_id>-<attempt>`，保留三天。每个干净环境产物包含一轮报告，每个持久卷产物包含两轮报告，全部成功时共六份单场景报告。报告只包含所选场景的 ID 与快照，默认 all 报告继续包含两个场景。报告生成失败时目录内可能仅有用于排查的部分快照，只有存在 `report.json` 才表示该轮成功报告已写出。日志及报告按公开数据处理，下载与分享前核对内容。
 
