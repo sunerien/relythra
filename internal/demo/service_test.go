@@ -485,3 +485,32 @@ func TestDatabaseTelemetryMeasuresBothQueryDurations(t *testing.T) {
 	}
 	t.Fatal("database query duration sum is missing")
 }
+
+func TestStockDeadlineConfiguration(t *testing.T) {
+	for _, tc := range []struct {
+		value  string
+		status int
+	}{
+		{"", 200}, {"2s", 200}, {"invalid-private-value", 503}, {"-1ms", 503}, {"0", 503}, {"3s", 503},
+	} {
+		t.Run(tc.value, func(t *testing.T) {
+			var logs bytes.Buffer
+			cfg := demoConfig("inventory")
+			cfg.StockTimeout = tc.value
+			h, err := NewHandler(cfg, stockFake{quantity: 42}, nil, slog.New(slog.NewJSONHandler(&logs, nil)))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if request(h, "/health/ready").Code != 200 {
+				t.Fatal("configuration masked database readiness")
+			}
+			w := request(h, "/stock")
+			if w.Code != tc.status || strings.Contains(logs.String(), "configuration error: invalid value for key DEMO_STOCK_TIMEOUT") != (tc.status == 503) {
+				t.Fatalf("unexpected response %d or diagnostic %s", w.Code, logs.String())
+			}
+			if strings.Contains(w.Body.String()+logs.String(), "invalid-private-value") {
+				t.Fatal("configuration value disclosed")
+			}
+		})
+	}
+}

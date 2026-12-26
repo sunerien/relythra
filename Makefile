@@ -2,7 +2,7 @@ GO_PACKAGES := ./cmd/... ./internal/... ./migrations/...
 GO_FILES := $$(find cmd internal migrations -type f -name '*.go')
 COMPOSE := docker compose --file deploy/compose/compose.yaml
 
-.PHONY: fmt fmt-check vet test build web-install web-check web-browser case-check demo-artifact-check compose-config smoke demo-smoke demo-smoke-repeat slow-sql-e2e runtime-smoke dev-script-check check
+.PHONY: fmt fmt-check vet test build web-install web-check web-browser case-check demo-artifact-check compose-config smoke demo-smoke demo-smoke-repeat slow-sql-e2e runtime-smoke fault-smoke dev-script-check check
 
 fmt:
 	gofmt -w $(GO_FILES)
@@ -53,6 +53,9 @@ demo-smoke:
 
 demo-smoke-repeat:
 	./scripts/demo-repeat-smoke.sh
+
+fault-smoke: case-check
+	python3 scripts/demo_faults.py --profile evaluation
 
 runtime-smoke:
 	bash scripts/runtime-smoke.sh

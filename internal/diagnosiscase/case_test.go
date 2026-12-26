@@ -3,10 +3,28 @@ package diagnosiscase
 import (
 	"encoding/json"
 	"errors"
+	"os"
 	"strings"
 	"testing"
 	"testing/fstest"
 )
+
+func TestInventoryCasesAreEvaluatorOnly(t *testing.T) {
+	files := os.DirFS("../../test/evaluation/cases")
+	for _, scenario := range []string{"slow-sql", "memory-growth", "invalid-config"} {
+		name := "inventory-" + scenario + "/v1.json"
+		denied := false
+		_, err := Read(files, name, Runtime, func(event AccessDenied) {
+			denied = event.Principal == Runtime && event.Path == name
+		})
+		if !errors.Is(err, ErrAccessDenied) || !denied {
+			t.Fatalf("runtime read not denied and audited for %s", name)
+		}
+		if _, err := Read(files, name, Evaluator, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
 
 func TestDecodeValidSlowSQLCase(t *testing.T) {
 	caseFile, err := Decode([]byte(validCaseJSON))
