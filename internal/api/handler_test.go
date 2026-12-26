@@ -456,3 +456,8 @@ func (reader *fakeReader) ListInvestigations(context.Context, store.Investigatio
 	reader.calls++
 	return store.InvestigationPage{}, reader.err
 }
+
+func (reader *fakeReader) GetEvidenceSummary(context.Context, string) (store.EvidenceSummary, error) {
+	reader.calls++
+	return store.EvidenceSummary{}, reader.err
+}

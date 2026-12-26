@@ -10,6 +10,7 @@ import {
   parseMetricTrend,
 } from "./investigation";
 import type { Evidence } from "./investigation";
+import EvidenceSummary from "./EvidenceSummary";
 import DeploymentCandidates from "./DeploymentCandidates";
 import TextEvidence from "./TextEvidence";
 import DiagnosisReport from "./DiagnosisReport";
@@ -301,6 +302,7 @@ function Timeline({
   selected: string;
   onSelect: (id: string) => void;
 }) {
+  const heading = useRef<HTMLHeadingElement>(null);
   const [source, setSource] = useState("");
   const [completeness, setCompleteness] = useState("");
   const [offset, setOffset] = useState(0);
@@ -314,8 +316,28 @@ function Timeline({
   );
   return (
     <section className="timeline-section" aria-labelledby="timeline-heading">
+      <EvidenceSummary
+        id={id}
+        source={source}
+        completeness={completeness}
+        onFilter={(nextSource, nextCompleteness) => {
+          if (
+            nextSource === source &&
+            nextCompleteness === completeness &&
+            offset === 0
+          ) {
+            retry();
+          }
+          setSource(nextSource);
+          setCompleteness(nextCompleteness);
+          setOffset(0);
+          heading.current?.focus();
+        }}
+      />
       <div className="section-heading">
-        <h2 id="timeline-heading">证据时间线</h2>
+        <h2 id="timeline-heading" ref={heading} tabIndex={-1}>
+          证据时间线
+        </h2>
         <span className="muted">UTC</span>
       </div>
       <div className="filters">

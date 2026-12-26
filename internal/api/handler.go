@@ -18,6 +18,7 @@ type Reader interface {
 	GetInvestigationContext(context.Context, string) (store.InvestigationContext, error)
 	GetReport(context.Context, string) (store.Report, error)
 	GetEvidence(context.Context, string) (store.Evidence, error)
+	GetEvidenceSummary(context.Context, string) (store.EvidenceSummary, error)
 	GetInvestigationTimeline(
 		context.Context,
 		string,
@@ -93,6 +94,7 @@ func NewHandlerWithDependencies(
 	mux.HandleFunc("/api/v1/evidence/{id}", apiHandler.getEvidence)
 	mux.HandleFunc("/api/v1/investigations", apiHandler.listInvestigations)
 	mux.HandleFunc("/api/v1/investigations/{id}", apiHandler.getInvestigationContext)
+	mux.HandleFunc("/api/v1/investigations/{id}/evidence-summary", apiHandler.getEvidenceSummary)
 	mux.HandleFunc("/api/v1/investigations/{id}/timeline", apiHandler.getInvestigationTimeline)
 	mux.HandleFunc("/api/v1/investigations/{id}/diagnosis", apiHandler.getInvestigationDiagnosis)
 	mux.HandleFunc("/api/v1/investigations/{id}/diagnosis/report", apiHandler.getDiagnosisReport)

@@ -34,6 +34,10 @@ function mockAPI(overrides: Record<string, () => Promise<Response>> = {}) {
       return Promise.resolve(response({ items: [], limit: 20 }));
     if (input === `/api/v1/investigations/${investigationID}`)
       return Promise.resolve(response(investigationContext));
+    if (input.endsWith("/evidence-summary"))
+      return Promise.resolve(
+        response({ investigation_id: investigationID, sources: [] }),
+      );
     if (input.endsWith("/diagnosis"))
       return Promise.resolve(response(diagnosis));
     if (input.includes("/timeline?source_type=DEPLOYMENT&limit=5&"))
@@ -1093,4 +1097,124 @@ describe("text evidence", () => {
       expect(screen.getByText(evidence.query_text)).toBeVisible();
     },
   );
+});
+
+describe("evidence summary", () => {
+  const url = "/api/v1/investigations/" + investigationID + "/evidence-summary";
+  const row = {
+    source_type: "LOKI",
+    complete: 101,
+    partial: 1,
+    missing: 2,
+    expired: 1,
+    collection_gaps: 1,
+  };
+  const summary = { investigation_id: investigationID, sources: [row] };
+  const timelineURL =
+    "/api/v1/investigations/" + investigationID + "/timeline?limit=50&offset=";
+  it("summarizes all pages and resets the timeline without reloading diagnosis", async () => {
+    const calls = mockAPI({
+      [url]: async () => response(summary),
+      [timelineURL + "0"]: async () =>
+        response({ ...timeline, total: 105, has_more: true }),
+    });
+    render(<App />);
+    openInvestigation();
+    fireEvent.click(await screen.findByRole("button", { name: "下一页" }));
+    await waitFor(() =>
+      expect(calls).toHaveBeenCalledWith(timelineURL + "50", expect.anything()),
+    );
+    expect(screen.getByText("采集缺口 1 条")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "LOKI 缺失 2 条" }));
+    await waitFor(() =>
+      expect(calls).toHaveBeenCalledWith(
+        timelineURL + "0&source_type=LOKI&completeness=MISSING",
+        expect.anything(),
+      ),
+    );
+    expect(screen.getByLabelText("来源")).toHaveValue("LOKI");
+    expect(screen.getByLabelText("完整度")).toHaveValue("MISSING");
+    expect(screen.getByRole("heading", { name: "证据时间线" })).toHaveFocus();
+    fireEvent.click(screen.getByRole("button", { name: "LOKI 完整 101 条" }));
+    await waitFor(() =>
+      expect(calls).toHaveBeenCalledWith(
+        timelineURL + "0&source_type=LOKI&completeness=COMPLETE",
+        expect.anything(),
+      ),
+    );
+    const current = screen.getByRole("button", { name: "LOKI 完整 101 条" });
+    expect(current).toHaveAttribute("aria-pressed", "true");
+    fireEvent.click(current);
+    await waitFor(() =>
+      expect(
+        calls.mock.calls.filter(([path]) =>
+          path.endsWith("completeness=COMPLETE"),
+        ),
+      ).toHaveLength(2),
+    );
+    expect(calls.mock.calls.filter(([path]) => path === url)).toHaveLength(1);
+    expect(
+      calls.mock.calls.filter(([path]) => path.endsWith("/diagnosis")),
+    ).toHaveLength(1);
+  });
+
+  it("retries and refreshes summary without discarding timeline evidence", async () => {
+    let count = 0;
+    const calls = mockAPI({
+      [url]: async () => {
+        count++;
+        if (count === 1) return response({ detail: "private failure" }, 503);
+        return response(count === 2 ? { ...summary, sources: [] } : summary);
+      },
+    });
+    render(<App />);
+    openInvestigation();
+    const retry = await screen.findByRole("button", { name: "重试来源概览" });
+    expect(screen.queryByText("private failure")).not.toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "查看证据 " + evidence.id }),
+    ).toBeEnabled();
+    fireEvent.click(retry);
+    expect(
+      await screen.findByText("本次调查尚无已存证据。"),
+    ).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "刷新概览" }));
+    expect(
+      await screen.findByRole("button", { name: "LOKI 完整 101 条" }),
+    ).toBeEnabled();
+    expect(
+      calls.mock.calls.filter(([path]) => path === timelineURL + "0"),
+    ).toHaveLength(1);
+  });
+
+  it.each([
+    { investigation_id: evidence.id },
+    { sources: null },
+    { sources: [row, row] },
+    {
+      sources: [
+        {
+          ...row,
+          complete: 0,
+          partial: 0,
+          missing: 0,
+          expired: 0,
+          collection_gaps: 0,
+        },
+      ],
+    },
+    { sources: [{ ...row, collection_gaps: 3 }] },
+    { sources: [{ ...row, expired: -1 }] },
+    { sources: [{ ...row, source_type: "UNKNOWN" }] },
+  ])("rejects inconsistent summaries %#", async (change) => {
+    mockAPI({ [url]: async () => response({ ...summary, ...change }) });
+    render(<App />);
+    openInvestigation();
+    expect(
+      await screen.findByRole("button", { name: "重试来源概览" }),
+    ).toBeEnabled();
+    expect(
+      screen.queryByRole("button", { name: "LOKI 完整 101 条" }),
+    ).not.toBeInTheDocument();
+  });
 });

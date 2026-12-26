@@ -385,6 +385,30 @@ export function parseTextEvidence(item: Evidence) {
   }
 }
 
+export function parseEvidenceSummary(value: unknown) {
+  const data = object(value);
+  if (!Array.isArray(data.sources) || data.sources.length > sources.length)
+    return invalid();
+  const seen = new Set<string>();
+  const rows = data.sources.map((value: unknown) => {
+    const row = object(value);
+    const source = choice(row.source_type, sources);
+    if (seen.has(source)) return invalid();
+    seen.add(source);
+    const counts = {
+      COMPLETE: integer(row.complete),
+      PARTIAL: integer(row.partial),
+      MISSING: integer(row.missing),
+      EXPIRED: integer(row.expired),
+    };
+    const gaps = integer(row.collection_gaps);
+    if (gaps > counts.MISSING || !Object.values(counts).some(Boolean))
+      return invalid();
+    return { source, counts, gaps };
+  });
+  return { investigation_id: id(data.investigation_id), rows };
+}
+
 export function parseTimeline(value: unknown) {
   const page = object(value);
   const investigation_id = id(page.investigation_id);
