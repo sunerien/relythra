@@ -40,6 +40,8 @@ jobs:
           cache-dependency-path: go.sum
       - name: Format, vet, test, and build
         run: make fmt-check vet test build case-check demo-artifact-check
+      - name: Verify isolated Compose replicas and persisted Runtime history
+        run: make runtime-smoke
 
   frontend:
     name: Frontend

@@ -569,8 +569,7 @@ func collectContainers(request Request, results map[string]prometheus.Result, re
 			}
 			metricType.set(container, makeMeasurement(series.Samples, metricResult.SourceReference, metricResult.Partial, request))
 			updateLatest(&container.LastObservedAt, series.Samples)
-			container.Stale = container.Stale || measurementStale(series.Samples, request)
-			container.ClockSkew = container.ClockSkew || hasFutureSample(series.Samples, request.End)
+			container.ClockSkew = container.LastObservedAt != nil && container.LastObservedAt.After(request.End)
 		}
 	}
 	startResults := results["prometheus.runtime.container.start_time.v1"]
@@ -596,8 +595,8 @@ func collectContainers(request Request, results map[string]prometheus.Result, re
 		}
 		container.StartEvidence = makeMeasurement(series.Samples, startResults.SourceReference, startResults.Partial, request)
 		updateLatest(&container.LastObservedAt, series.Samples)
-		container.ClockSkew = container.ClockSkew || hasFutureSample(series.Samples, request.End)
-		if hasFutureSample(series.Samples, request.End) {
+		container.ClockSkew = container.LastObservedAt.After(request.End)
+		if container.ClockSkew {
 			continue
 		}
 		value := series.Samples[0].Value
@@ -607,7 +606,9 @@ func collectContainers(request Request, results map[string]prometheus.Result, re
 				ambiguous = true
 			}
 		}
-		if ambiguous {
+		// A sparse start series may describe only the new process. Older
+		// observations in this cgroup must not inherit that identity.
+		if ambiguous || container.observedBefore(value) {
 			result.Gaps = append(result.Gaps, "container_incarnation_ambiguous")
 			result.Partial = true
 			continue
@@ -897,15 +898,6 @@ func updateLatest(target **time.Time, samples []prometheus.Sample) {
 			*target = &timestamp
 		}
 	}
-}
-
-func hasFutureSample(samples []prometheus.Sample, end time.Time) bool {
-	for _, sample := range samples {
-		if sample.Timestamp.After(end.Add(time.Minute)) {
-			return true
-		}
-	}
-	return false
 }
 
 func measurementDelay(samples []prometheus.Sample, end time.Time) time.Duration {

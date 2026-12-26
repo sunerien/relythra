@@ -299,6 +299,8 @@ I/O 等待次数无法定位具体 SQL，也无法证明磁盘饱和。
 
 只有其余证明项也通过，包括已部署 SQL 变更匹配和依赖就绪，且证据完整、时间和范围一致、没有显著反证，候选才可达到 `HIGH`。以上阈值用于演示，采样无法排除间歇性竞争，也不能证明发布导致延迟。
 
+同一 cgroup 在重启前后可能保留相同的容器 ID。若启动时间序列变化，或 CPU、内存、OOM、启动时间中的任一求值点早于唯一可见的启动时间，Runtime 保留容器 ID、各条样本及最后观测时间，标记 `container_incarnation_ambiguous`，不为整段窗口分配单一 `instance_id`。求值点超出窗口结束时间即标记 `clock_skew`，容器状态为 `unknown`。替换容器后可用原 ID 读取历史。用 [`make runtime-smoke`](docs/demo.md#双副本重启与替换验收) 复核两个副本的内存变化、重启及替换。
+
 从 `v0.37.0` 起，Runtime 可单独核验[宿主机采样](docs/demo.md#宿主机与容器观测)。同一宿主机、同一采集实例的三项指标都通过原始采样时效和完整网格检查后，可作为 `COMPLETE` 对照。容器与日志的缺口仍留在各自记录中。`PARTIAL` 宿主机证据仍只能用于发现慢 SQL 反证。测试用受控指标和日志经 Runtime 采集器、PostgreSQL 和 API 验证置信等级，尚未验证真实演示环境能达到 `HIGH`。
 
 从规则集 `v0.26.0` 起，配置错误候选可通过 `dependency_network_alternatives_checked` 检查。只有同时满足以下条件，候选才可达到 `HIGH`。

@@ -7,6 +7,22 @@ import (
 	"github.com/Weiki886/relythra/internal/connector/prometheus"
 )
 
+// Compare evaluation times only. An OOM estimate's five-minute lookback
+// remains scoped to the cgroup, never to a particular incarnation.
+func (c *Container) observedBefore(startSeconds float64) bool {
+	for _, metric := range []Measurement{c.CPU, c.Memory, c.OOMEvents, c.StartEvidence} {
+		for _, sample := range metric.Samples {
+			// Compare in Prometheus seconds. Converting the start value to
+			// nanoseconds first can round it past an equal evaluation time.
+			at := sample.Timestamp
+			if float64(at.Unix())+float64(at.Nanosecond())/1e9 < startSeconds {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // Check exporter identity before collectContainers replaces raw cgroup IDs
 // with opaque IDs. Do not persist the exporter label as a container identity.
 func (r *Result) checkContainerExporter(results map[string]prometheus.Result) {

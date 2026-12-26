@@ -51,13 +51,18 @@ func TestQueryRejectsKubernetesAndMutationBeforeSourceCalls(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, query := range []Request{
-		validRequest(func(request *Request) { request.Runtime = datasource.RuntimeKubernetes }),
-		validRequest(func(request *Request) { request.Action = "restart" }),
-	} {
-		_, err := collector.Query(context.Background(), Target{}, query)
-		if !errors.Is(err, ErrUnsupportedRuntime) && !errors.Is(err, ErrUnsupportedOperation) {
-			t.Fatalf("error = %v", err)
+	for _, action := range []string{"query", "pod", "node_condition", "eviction"} {
+		query := validRequest(nil)
+		query.Runtime, query.Action = datasource.RuntimeKubernetes, action
+		if _, err := collector.Query(t.Context(), Target{}, query); !errors.Is(err, ErrUnsupportedRuntime) {
+			t.Fatalf("Kubernetes %s: %v", action, err)
+		}
+	}
+	for _, action := range []string{"start", "stop", "restart", "remove", "exec", "write"} {
+		query := validRequest(nil)
+		query.Action = action
+		if _, err := collector.Query(t.Context(), Target{}, query); !errors.Is(err, ErrUnsupportedOperation) {
+			t.Fatalf("Docker Compose %s: %v", action, err)
 		}
 	}
 	if metrics.calls != 0 || logs.calls != 0 {
@@ -792,7 +797,7 @@ func TestQueryCancelledBeforeSources(t *testing.T) {
 }
 
 func TestQueryPropagatesStaleAndFutureResourceGaps(t *testing.T) {
-	for _, offset := range []time.Duration{-10 * time.Minute, 2 * time.Minute} {
+	for _, offset := range []time.Duration{-10 * time.Minute, time.Millisecond, 2 * time.Minute} {
 		t.Run(offset.String(), func(t *testing.T) {
 			cpu := metricSeries("a", "host-a", "raw_cgroup_only", 1)
 			cpu.Samples[0].Timestamp = cpu.Samples[0].Timestamp.Add(offset)
@@ -980,6 +985,44 @@ func TestQueryBoundsAggregatePointsAndOutputEntities(t *testing.T) {
 	}
 }
 
+func TestQueryDoesNotAssignPreStartObservationsToNewInstance(t *testing.T) {
+	request := validRequest(nil)
+	started := request.End.Add(-time.Minute + 2*time.Millisecond)
+	const startTemplate = "prometheus.runtime.container.start_time.v1"
+	for _, template := range []string{
+		"prometheus.runtime.container.memory.v1", "prometheus.runtime.container.cpu.v1",
+		"prometheus.runtime.container.oom_events.v1", startTemplate,
+	} {
+		t.Run(template, func(t *testing.T) {
+			for _, offset := range []time.Duration{-time.Millisecond, 0, time.Millisecond} {
+				series := map[string][]prometheus.Series{
+					startTemplate:                            {metricSeries("target", request.HostID, "", float64(started.UnixMilli())/1000)},
+					"prometheus.runtime.container.memory.v1": {metricSeries("target", request.HostID, "", 42)},
+				}
+				if template != startTemplate {
+					series[template] = []prometheus.Series{metricSeries("target", request.HostID, "", 42)}
+				}
+				measurement := &series[template][0]
+				measurement.Samples = append(measurement.Samples, prometheus.Sample{
+					Timestamp: started.Add(offset), Value: measurement.Samples[0].Value,
+				})
+				collector, _ := NewCollector(&fakeMetrics{series: series}, &fakeLogs{})
+				result, err := collector.Query(context.Background(), Target{}, request)
+				if err != nil || len(result.Containers) != 1 {
+					t.Fatalf("query failed: %v", err)
+				}
+				c := result.Containers[0]
+				ambiguous := offset < 0
+				if (c.InstanceID == "") != ambiguous || (c.StartTime == nil) != ambiguous ||
+					containsGap(result.Gaps, "container_incarnation_ambiguous") != ambiguous ||
+					c.ID == "" || len(c.Memory.Samples) == 0 || len(c.StartEvidence.Samples) == 0 {
+					t.Fatalf("offset=%s instance=%q start=%v gaps=%v", offset, c.InstanceID, c.StartTime, result.Gaps)
+				}
+			}
+		})
+	}
+}
+
 func TestQueryDuplicateSeriesNeverSelectsArbitraryValue(t *testing.T) {
 	metrics := &fakeMetrics{series: map[string][]prometheus.Series{"prometheus.runtime.container.cpu.v1": {
 		metricSeries("a", "host-a", "raw_cgroup_only", 1), metricSeries("a", "host-a", "raw_cgroup_only", 9),
@@ -1024,7 +1067,7 @@ func TestQueryDoesNotTreatRootCgroupAsContainer(t *testing.T) {
 func TestQueryRejectsFutureStartEvidenceForInstanceIdentity(t *testing.T) {
 	resource := metricSeries("cgroup-a", "host-a", "raw_cgroup_only", 1)
 	start := metricSeries("cgroup-a", "host-a", "raw_cgroup_only", 1793772000)
-	start.Samples[0].Timestamp = validRequest(nil).End.Add(2 * time.Minute)
+	start.Samples[0].Timestamp = validRequest(nil).End.Add(time.Millisecond)
 	metrics := &fakeMetrics{series: map[string][]prometheus.Series{
 		"prometheus.runtime.container.cpu.v1":        {resource},
 		"prometheus.runtime.container.memory.v1":     {resource},

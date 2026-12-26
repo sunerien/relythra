@@ -221,6 +221,23 @@ node_exporter 只读挂载 `/proc` 与 `/sys`，采集 CPU、内存、负载与�
 
 诊断进程只加入 control/diagnosis 网络，Loki 原始写入只在 observation-backend；读网关允许明确 GET 路径，以及 Loki `/loki/api/v1/query_range` 的 POST 表单查询，POST 请求体上限为 16 KiB。其余方法与路径按白名单拒绝，写入路径返回 403。只读 Token 与控制面管理 Token 分开；部署发送 Token 与通知通道只在 `.env.example` 留独立 SecretRef 占位，当前不消费。
 
+### 双副本重启与替换验收
+
+在仓库根目录设置 `RELYTHRA_TEST_DATABASE_URL` 指向专用 PostgreSQL 17 测试库。测试账号需要创建和删除临时 schema 的权限。使用支持私有 cgroup v2 和 `up --wait` 的 Docker Compose，在本机执行以下命令。
+
+```bash
+make runtime-smoke
+```
+
+脚本创建随机 Compose 项目，启动两个相同的非 root 副本。每个副本限制为 0.5 CPU、96 MiB 内存、16 个进程，禁用网络、移除所有 capability，根文件系统和探测脚本均只读。副本只在自己的 loopback 提供就绪探测，无宿主机端口、Docker Socket、数据库连接或控制面凭据。首次运行需要拉取按多架构摘要固定的 Python 镜像。
+
+1. 两个副本就绪后，各读取一次工作集、启动时刻和主机可用内存。工作集取私有 cgroup 的 `memory.current` 减去 `inactive_file`。
+2. 编排器只向目标副本发送两次 `SIGUSR1`，每次最多分配 12 MiB，总上限 24 MiB。每一步都探测两个副本，要求目标工作集每次至少增长 6 MiB。对照副本必须持续通过各次探测、启动时间不变，工作集相对基线波动不超过 6 MiB。两者都不得出现 OOM kill。
+3. 重启目标，核对进程收到 SIGTERM 的日志时间、再次启动时间和内存回落。再强制重建目标，要求容器 ID 变化，对照副本保持原身份。日志时间只是进程记录的退出信号时间。
+4. 测试将采集值和日志交给受控的 Prometheus、Loki 测试适配器，以副本短 ID 作为本夹具的显式映射键。第一轮刻意只保留重启后的启动时间样本，用完整内存曲线检查跨实例误关联。生产 Runtime 连接器输出经 PostgreSQL 持久化后，测试分别按旧、新容器 ID 从同一调查的时间线读回窗口和来源。测试退出时清理项目、临时样本和本轮数据库 schema。
+
+`make runtime-smoke` 验证真实进程与样本经过连接器、入库及 API 后的行为。适配器使用测试来源地址，不连接线上 Prometheus 或 Loki。实际采集链和网关由 `make demo-smoke` 覆盖。短时探测无法证明五分钟 OOM 窗口完整或实例始终健康，完整采样网格的对照判定由 `TestDiagnosisFromPersistedMemoryControl` 等测试覆盖。CI 在 Backend 任务中使用独立测试库运行双副本验收。
+
 ## 发布、故障与恢复边界
 
 两个程序分别使用 `cmd/demo-orders` 和 `cmd/demo-inventory` 构建，可单独构建/替换镜像并修改 `DEMO_ORDERS_RELEASE` / `DEMO_INVENTORY_RELEASE` 标签。标签不等于已接入 DeploymentEvent，不能作为真实发布事实。更新单个服务示例：
