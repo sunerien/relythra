@@ -74,11 +74,11 @@ class DemoReportTests(unittest.TestCase):
         items = [
             {"id": EVIDENCE_ID, "source_type": "RUNTIME", "entity_type": "HOST", "query_parameters": {"mapping_version": 1}},
             {"id": PRIOR_ID, "source_type": "RUNTIME", "entity_type": "HOST", "query_parameters": {"mapping_version": 0}},
-            {"id": SLOW_ID, "source_type": "PROMETHEUS", "query_parameters": {"mapping_version": 3}},
+            {"id": SLOW_ID, "source_type": "PROMETHEUS", "query_parameters": {"mapping_version": 3, "source_mapping_version": 8}},
             {"id": RUNTIME_ID, "source_type": "RUNTIME", "entity_type": "HOST", "query_parameters": {"mapping_version": 4}},
         ]
         data.update(evidence_total=4, input_evidence=[
-            {"evidence_id": RUNTIME_ID, "runtime_mapping_version": 4}, {"evidence_id": SLOW_ID},
+            {"evidence_id": RUNTIME_ID, "runtime_mapping_version": 4}, {"evidence_id": SLOW_ID, "source_mapping_type":"PROMETHEUS", "source_mapping_version":8},
             {"evidence_id": PRIOR_ID}, {"evidence_id": EVIDENCE_ID, "runtime_mapping_version": 1},
         ])
         self.assertEqual(diagnosis_versions(data, items)["input_evidence"], data["input_evidence"])

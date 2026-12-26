@@ -13,14 +13,16 @@ import (
 
 // PrometheusEvidenceContext supplies investigation ownership omitted by the connector result.
 type PrometheusEvidenceContext struct {
-	InvestigationID string
-	ToolCallID      string
-	EntityType      string
-	EntityID        string
-	CollectedAt     time.Time
+	SourceMappingVersion int
+	InvestigationID      string
+	ToolCallID           string
+	EntityType           string
+	EntityID             string
+	CollectedAt          time.Time
 }
 
 type prometheusQueryParameters struct {
+	SourceMappingVersion         int    `json:"source_mapping_version,omitempty"`
 	TemplateID                   string `json:"template_id"`
 	TemplateVersion              int    `json:"template_version"`
 	Service                      string `json:"service,omitempty"`
@@ -51,7 +53,8 @@ func FromPrometheusResult(
 		return Record{}, ErrInvalidInput
 	}
 	params := prometheusQueryParameters{
-		TemplateID: result.TemplateID, TemplateVersion: result.TemplateVersion,
+		SourceMappingVersion: metadata.SourceMappingVersion,
+		TemplateID:           result.TemplateID, TemplateVersion: result.TemplateVersion,
 		Service: result.Service, Environment: result.Environment,
 		QueryType: result.QueryType, Unit: result.Unit, Step: result.Step.String(),
 		ResponseSHA256: result.ResponseSHA256,

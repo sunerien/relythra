@@ -120,6 +120,7 @@ func (repository *collectionRepositoryFake) PersistRuntimeEvidence(ctx context.C
 		return nil, nil, repository.runtimePersistErr
 	}
 	records, err := evidence.FromRuntimeResult(ctx, result, evidence.RuntimeEvidenceContext{
+		PrometheusMappingVersion: metadata.PrometheusMappingVersion, LokiMappingVersion: metadata.LokiMappingVersion,
 		InvestigationID: metadata.InvestigationID, ToolCallID: metadata.ToolCallID, CollectedAt: metadata.CollectedAt,
 	}, filter)
 	if err != nil {
@@ -529,6 +530,27 @@ func TestCollectionWorkerPersistsConfiguredRuntimeEvidenceBeforeCompletingLease(
 		call.request.HostID != "demo-host" || call.request.MappingVersion != runtimeMapping.Version || call.request.Step != 2*time.Minute ||
 		call.request.MaxSeries != wantSeries || call.request.MaxPoints != wantPoints || call.request.MaxLogLines != 20 {
 		t.Fatalf("runtime request = %+v", call.request)
+	}
+	for _, set := range [][]evidence.Record{repository.persistedPrometheus, repository.persistedLoki, repository.persistedRuntime} {
+		if len(set) == 0 {
+			t.Fatal("missing collected records")
+		}
+		for _, record := range set {
+			var params struct {
+				Version int    `json:"source_mapping_version"`
+				Source  string `json:"underlying_source"`
+			}
+			if err := json.Unmarshal(record.QueryParameters, &params); err != nil {
+				t.Fatal(err)
+			}
+			want := latencyMapping.Version
+			if record.SourceType == "LOKI" || params.Source == "LOKI" {
+				want = lokiMapping.Version
+			}
+			if params.Version != want || want == 0 {
+				t.Errorf("%s/%s mapping version=%d want %d", record.SourceType, params.Source, params.Version, want)
+			}
+		}
 	}
 	for _, record := range repository.persistedRuntime {
 		if record.InvestigationID != collectionInvestigationID || record.SourceType != evidence.SourceRuntime || record.ToolCallID != nil || !record.CollectedAt.Equal(now) {

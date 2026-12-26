@@ -412,6 +412,7 @@ func (processor *CollectionProcessor) collectRuntime(
 		return &collectionFailure{code: "evidence_persist_failed"}
 	}
 	_, _, err = processor.repository.PersistRuntimeEvidence(ctx, result, store.RuntimeEvidencePersistenceContext{
+		PrometheusMappingVersion: prometheusMapping.Version, LokiMappingVersion: lokiMapping.Version,
 		InvestigationID: job.InvestigationID, ServiceID: investigation.Service.ID, CollectedAt: processor.now().UTC(),
 	}, persistenceFilter)
 	if err != nil {
@@ -646,7 +647,8 @@ func (processor *CollectionProcessor) collectPrometheus(
 			continue
 		}
 		if _, _, err := processor.repository.PersistPrometheusEvidence(ctx, result, evidence.PrometheusEvidenceContext{
-			InvestigationID: job.InvestigationID, EntityType: "SERVICE", EntityID: investigation.Service.ID, CollectedAt: processor.now().UTC(),
+			SourceMappingVersion: mapping.Version,
+			InvestigationID:      job.InvestigationID, EntityType: "SERVICE", EntityID: investigation.Service.ID, CollectedAt: processor.now().UTC(),
 		}, queryFilter); err != nil {
 			return &collectionFailure{code: "evidence_persist_failed"}
 		}
@@ -751,7 +753,8 @@ func (processor *CollectionProcessor) collectGitHub(
 			continue
 		}
 		_, _, err = processor.repository.PersistGitHubEvidence(ctx, result, evidence.GitHubEvidenceContext{
-			InvestigationID: job.InvestigationID, EntityType: "SERVICE", EntityID: investigation.Service.ID, CollectedAt: processor.now().UTC(),
+			SourceMappingVersion: mapping.Version,
+			InvestigationID:      job.InvestigationID, EntityType: "SERVICE", EntityID: investigation.Service.ID, CollectedAt: processor.now().UTC(),
 		}, queryFilter)
 		if err != nil {
 			if errors.Is(err, evidence.ErrInvalidInput) {

@@ -13,21 +13,23 @@ import (
 
 // LokiEvidenceContext supplies investigation ownership omitted by the connector result.
 type LokiEvidenceContext struct {
-	InvestigationID string
-	ToolCallID      string
-	EntityType      string
-	EntityID        string
-	CollectedAt     time.Time
+	SourceMappingVersion int
+	InvestigationID      string
+	ToolCallID           string
+	EntityType           string
+	EntityID             string
+	CollectedAt          time.Time
 }
 
 type lokiQueryParameters struct {
-	TemplateID      string `json:"template_id"`
-	TemplateVersion int    `json:"template_version"`
-	FirstPage       bool   `json:"first_page,omitempty"`
-	Direction       string `json:"direction"`
-	Severity        string `json:"severity"`
-	Limit           int    `json:"limit"`
-	ResponseSHA256  string `json:"response_sha256"`
+	SourceMappingVersion int    `json:"source_mapping_version,omitempty"`
+	TemplateID           string `json:"template_id"`
+	TemplateVersion      int    `json:"template_version"`
+	FirstPage            bool   `json:"first_page,omitempty"`
+	Direction            string `json:"direction"`
+	Severity             string `json:"severity"`
+	Limit                int    `json:"limit"`
+	ResponseSHA256       string `json:"response_sha256"`
 }
 
 type lokiValueSummary struct {
@@ -60,7 +62,8 @@ func FromLokiResult(
 		return Record{}, ErrInvalidInput
 	}
 	queryParameters, err := json.Marshal(lokiQueryParameters{
-		TemplateID: result.TemplateID, TemplateVersion: result.TemplateVersion,
+		SourceMappingVersion: metadata.SourceMappingVersion,
+		TemplateID:           result.TemplateID, TemplateVersion: result.TemplateVersion,
 		FirstPage: result.FirstPage, Direction: result.Direction, Severity: result.Severity, Limit: result.Limit,
 		ResponseSHA256: result.ResponseSHA256,
 	})

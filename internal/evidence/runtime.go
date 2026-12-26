@@ -18,12 +18,15 @@ import (
 // RuntimeEvidenceContext supplies ownership and collection time, which are not
 // part of the runtime connector's observation.
 type RuntimeEvidenceContext struct {
-	InvestigationID string
-	ToolCallID      string
-	CollectedAt     time.Time
+	PrometheusMappingVersion int
+	LokiMappingVersion       int
+	InvestigationID          string
+	ToolCallID               string
+	CollectedAt              time.Time
 }
 
 type runtimeQueryParameters struct {
+	SourceMappingVersion         int `json:"source_mapping_version,omitempty"`
 	ContainerScrapeMaxAgeSeconds int `json:"container_scrape_max_age_seconds,omitempty"`
 	HostScrapeMaxAgeSeconds      int `json:"host_scrape_max_age_seconds,omitempty"`
 
@@ -325,6 +328,12 @@ func FromRuntimeResult(ctx context.Context, result runtimeconnector.Result, meta
 		}
 		query := runtimeQueryParameters{Runtime: result.Runtime, Service: result.Service, Environment: result.Environment,
 			HostID: result.HostID, MappingVersion: result.MappingVersion, TemplateID: template, TemplateVersion: 1, UnderlyingSource: origin, TimeBasis: basis}
+		switch origin {
+		case SourcePrometheus:
+			query.SourceMappingVersion = metadata.PrometheusMappingVersion
+		case SourceLoki:
+			query.SourceMappingVersion = metadata.LokiMappingVersion
+		}
 		if verifiedHost && completeness == CompletenessComplete {
 			query.HostScrapeMaxAgeSeconds = prometheus.HostScrapeMaxAgeSeconds
 		}

@@ -85,6 +85,8 @@ type AnalysisInput struct {
 // InputEvidence identifies a snapshot member, including inputs that did
 // not support a candidate. Mapping versions belong to individual records.
 type InputEvidence struct {
+	SourceMappingType     string `json:"source_mapping_type,omitempty"`
+	SourceMappingVersion  int    `json:"source_mapping_version,omitempty"`
 	EvidenceID            string `json:"evidence_id"`
 	RuntimeMappingVersion int    `json:"runtime_mapping_version,omitempty"`
 }
@@ -374,7 +376,29 @@ func Analyze(ctx context.Context, input AnalysisInput) (AnalysisResult, error) {
 			return AnalysisResult{}, ErrInvalidInput
 		}
 		seenIDs[item.ID] = struct{}{}
-		result.InputEvidence[index].EvidenceID = item.ID
+		ref := &result.InputEvidence[index]
+		ref.EvidenceID = item.ID
+		// A Runtime observation also depends on its Prometheus or Loki mapping.
+		// Read provenance separately so it cannot change rule matching or grouping.
+		switch item.SourceType {
+		case "PROMETHEUS", "LOKI", "GITHUB", "RUNTIME":
+			var source struct {
+				Version    int    `json:"source_mapping_version"`
+				Underlying string `json:"underlying_source"`
+			}
+			if len(item.QueryParameters) != 0 && (json.Unmarshal(item.QueryParameters, &source) != nil || source.Version < 0) {
+				return AnalysisResult{}, ErrInvalidInput
+			}
+			if source.Version > 0 {
+				ref.SourceMappingType, ref.SourceMappingVersion = item.SourceType, source.Version
+				if item.SourceType == "RUNTIME" {
+					if item.EntityType != "HOST" || (source.Underlying != "PROMETHEUS" && source.Underlying != "LOKI") {
+						return AnalysisResult{}, ErrInvalidInput
+					}
+					ref.SourceMappingType = source.Underlying
+				}
+			}
+		}
 		if item.ObservedStart.IsZero() || item.ObservedEnd.IsZero() || item.ObservedEnd.Before(item.ObservedStart) {
 			return AnalysisResult{}, ErrInvalidInput
 		}

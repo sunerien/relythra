@@ -16,10 +16,12 @@ import (
 // RuntimeEvidencePersistenceContext binds a runtime result to the service and
 // Investigation that authorized its collection.
 type RuntimeEvidencePersistenceContext struct {
-	InvestigationID string
-	ServiceID       string
-	ToolCallID      string
-	CollectedAt     time.Time
+	PrometheusMappingVersion int
+	LokiMappingVersion       int
+	InvestigationID          string
+	ServiceID                string
+	ToolCallID               string
+	CollectedAt              time.Time
 }
 
 // PersistRuntimeEvidence normalizes and stores one bounded runtime result as an
@@ -62,6 +64,7 @@ func (repository *Postgres) PersistRuntimeEvidence(
 	}
 
 	records, err := evidence.FromRuntimeResult(ctx, result, evidence.RuntimeEvidenceContext{
+		PrometheusMappingVersion: meta.PrometheusMappingVersion, LokiMappingVersion: meta.LokiMappingVersion,
 		InvestigationID: meta.InvestigationID,
 		ToolCallID:      meta.ToolCallID,
 		CollectedAt:     meta.CollectedAt,

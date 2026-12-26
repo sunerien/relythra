@@ -99,7 +99,8 @@ func (processor *CollectionProcessor) collectLoki(
 			return &collectionFailure{code: "evidence_persist_failed"}
 		}
 		if _, _, err := processor.repository.PersistLokiEvidence(ctx, result, evidence.LokiEvidenceContext{
-			InvestigationID: job.InvestigationID, EntityType: "SERVICE", EntityID: investigation.Service.ID, CollectedAt: processor.now().UTC(),
+			SourceMappingVersion: mapping.Version,
+			InvestigationID:      job.InvestigationID, EntityType: "SERVICE", EntityID: investigation.Service.ID, CollectedAt: processor.now().UTC(),
 		}, queryFilter); err != nil {
 			return &collectionFailure{code: "evidence_persist_failed"}
 		}
