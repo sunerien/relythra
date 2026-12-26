@@ -1,6 +1,7 @@
 import { Suspense, lazy, useRef, useState } from "react";
 import {
   completenessStates,
+  investigationStatusLabels,
   parseDiagnosis,
   parseEvidence,
   parseInvestigationContext,
@@ -14,7 +15,7 @@ import EvidenceSummary from "./EvidenceSummary";
 import DeploymentCandidates from "./DeploymentCandidates";
 import TextEvidence from "./TextEvidence";
 import DiagnosisReport from "./DiagnosisReport";
-import { useReadResource } from "./useReadResource";
+import { InvestigationRefresh, useReadResource } from "./useReadResource";
 
 const MetricTrend = lazy(() => import("./MetricTrend"));
 
@@ -76,7 +77,20 @@ function ContextSummary({ id }: { id: string }) {
     <section className="context-section" aria-labelledby="context-heading">
       <div className="section-heading">
         <h2 id="context-heading">调查摘要</h2>
-        {data && <span className="badge">{data.status}</span>}
+        <div role="status">
+          {data && (
+            <span
+              className={
+                data.status === "INSUFFICIENT_EVIDENCE" ? "badge warning" : "badge"
+              }
+              data-level={data.status}
+            >
+              <strong>{investigationStatusLabels[data.status]}</strong>
+              {" · "}
+              <span>{data.status}</span>
+            </span>
+          )}
+        </div>
       </div>
       {resource.state === "loading" && <p role="status">正在读取调查摘要…</p>}
       {resource.state === "error" && (
@@ -565,6 +579,7 @@ function EvidenceDetail({
 }
 
 export default function InvestigationWorkbench({ id }: { id: string }) {
+  const [revision, setRevision] = useState(0);
   const [selected, setSelected] = useState("");
   const [historical, setHistorical] = useState(false);
   const detailHeading = useRef<HTMLHeadingElement>(null);
@@ -574,23 +589,42 @@ export default function InvestigationWorkbench({ id }: { id: string }) {
   }
   return (
     <>
-      <p className="investigation-reference mono">INVESTIGATION · {id}</p>
-      <ContextSummary id={id} />
-      <DeploymentCandidates
-        id={id}
-        onSelect={selectEvidence}
-        selected={selected}
-      />
-      <div className="diagnosis-switch" role="group" aria-label="诊断视图">
-        <button aria-pressed={!historical} onClick={() => setHistorical(false)}>实时诊断</button>
-        <button aria-pressed={historical} onClick={() => setHistorical(true)}>历史规则报告</button>
+      <div className="investigation-reference section-heading">
+        <span className="mono">INVESTIGATION · {id}</span>
+        <button onClick={() => setRevision((value) => value + 1)}>
+          刷新调查
+        </button>
       </div>
-      <div hidden={historical}>
-        <Diagnosis id={id} onSelect={selectEvidence} />
-      </div>
-      {historical && <DiagnosisReport id={id} onSelect={selectEvidence} />}
+      <InvestigationRefresh value={revision}>
+        <ContextSummary id={id} />
+        <DeploymentCandidates
+          id={id}
+          onSelect={selectEvidence}
+          selected={selected}
+        />
+        <div className="diagnosis-switch" role="group" aria-label="诊断视图">
+          <button
+            aria-pressed={!historical}
+            onClick={() => setHistorical(false)}
+          >
+            实时诊断
+          </button>
+          <button
+            aria-pressed={historical}
+            onClick={() => setHistorical(true)}
+          >
+            历史规则报告
+          </button>
+        </div>
+        <div hidden={historical}>
+          <Diagnosis id={id} onSelect={selectEvidence} />
+        </div>
+        {historical && <DiagnosisReport id={id} onSelect={selectEvidence} />}
+      </InvestigationRefresh>
       <div className="evidence-layout">
-        <Timeline id={id} selected={selected} onSelect={selectEvidence} />
+        <InvestigationRefresh value={revision}>
+          <Timeline id={id} selected={selected} onSelect={selectEvidence} />
+        </InvestigationRefresh>
         <section className="evidence-detail" aria-labelledby="evidence-heading">
           <div className="section-heading">
             <h2 id="evidence-heading" ref={detailHeading} tabIndex={-1}>

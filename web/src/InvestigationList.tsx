@@ -1,17 +1,11 @@
 import { useState } from "react";
-import { initialList, investigationStatuses, severities } from "./investigation";
+import {
+  initialList,
+  investigationStatuses,
+  investigationStatusLabels,
+  severities,
+} from "./investigation";
 import { useInvestigationList } from "./useReadResource";
-
-const labels = {
-  RECEIVED: "已接收",
-  MATCHED: "已匹配",
-  COLLECTING: "采集中",
-  HYPOTHESIZING: "生成假设中",
-  VERIFYING: "验证中",
-  COMPLETED: "已完成",
-  INSUFFICIENT_EVIDENCE: "证据不足",
-  FAILED: "失败",
-};
 
 type Query = typeof initialList;
 
@@ -73,7 +67,7 @@ export default function InvestigationList({
             <option value="">全部状态</option>
             {investigationStatuses.map((value) => (
               <option key={value} value={value}>
-                {labels[value]}
+                {investigationStatusLabels[value]}
               </option>
             ))}
           </select>
@@ -174,7 +168,7 @@ export default function InvestigationList({
                     </th>
                     <td data-label="调查状态">
                       <span className="badge" data-level={row.status}>
-                        {labels[row.status]}
+                        {investigationStatusLabels[row.status]}
                       </span>
                     </td>
                     <td data-label="严重度">

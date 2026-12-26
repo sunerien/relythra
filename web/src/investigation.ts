@@ -161,6 +161,17 @@ export const investigationStatuses = [
   "FAILED",
 ] as const;
 
+export const investigationStatusLabels = {
+  RECEIVED: "已接收",
+  MATCHED: "已匹配",
+  COLLECTING: "采集中",
+  HYPOTHESIZING: "生成假设中",
+  VERIFYING: "验证中",
+  COMPLETED: "已完成",
+  INSUFFICIENT_EVIDENCE: "证据不足",
+  FAILED: "失败",
+};
+
 export const severities = [
   "INFO",
   "WARNING",
