@@ -8,6 +8,7 @@ import {
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import App from "./App";
+import { containerEvidence, mapped, unmapped } from "./test/containerFixture";
 import { hostEvidence } from "./test/hostFixture";
 import { deployment } from "./test/deploymentFixture";
 import {
@@ -1331,6 +1332,113 @@ describe("text evidence", () => {
       expect(screen.getByText(evidence.query_text)).toBeVisible();
     },
   );
+});
+
+describe("container timeline", () => {
+  const base = "/api/v1/investigations/" + investigationID;
+  const first = base + "/timeline?limit=50&offset=0";
+  const runtime = first + "&source_type=RUNTIME";
+  const scoped = runtime + "&entity_id=host-1&container_id=" + mapped.entity_id;
+  const page = { ...timeline, items: [{ ...containerEvidence, relations: [] }] };
+  const detail = "/api/v1/evidence/" + evidence.id;
+
+  async function inspect(overrides: Record<string, () => Promise<Response>> = {}) {
+    const calls = mockAPI({
+      [first]: async () => response(page),
+      [detail]: async () => response(containerEvidence),
+      [scoped]: async () => response(page),
+      ...overrides,
+    });
+    render(<App />);
+    openInvestigation();
+    fireEvent.click(await screen.findByText("容器内存"));
+    return calls;
+  }
+
+  it("filters by host and container from page two and keeps the selected evidence", async () => {
+    const calls = await inspect({
+      [first]: async () => response({ ...page, total: 51, has_more: true }),
+      [scoped + "&completeness=PARTIAL"]: async () => response(page),
+    });
+    const select = await screen.findByRole("button", { name: "筛选容器 " + mapped.entity_id });
+    expect(screen.queryByRole("button", { name: "筛选容器 " + unmapped.entity_id })).toBeNull();
+    expect(screen.getByText(/1 条未映射/)).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "下一页" }));
+    await screen.findByText("第 2 页");
+    calls.mockClear();
+    fireEvent.click(select);
+    await screen.findByText("第 1 页");
+    expect(screen.getByRole("heading", { name: "证据时间线" })).toHaveFocus();
+    expect(calls.mock.calls.map(([url]) => url)).toEqual([scoped]);
+    expect(screen.getByLabelText("来源")).toHaveValue("RUNTIME");
+    fireEvent.change(screen.getByLabelText("完整度"), { target: { value: "PARTIAL" } });
+    await screen.findByText("第 1 页");
+    expect(calls).toHaveBeenCalledWith(scoped + "&completeness=PARTIAL", expect.anything());
+    fireEvent.click(screen.getByRole("button", { name: "清除容器筛选" }));
+    await screen.findByText("第 1 页");
+    expect(calls).toHaveBeenCalledWith(runtime + "&completeness=PARTIAL", expect.anything());
+    expect(select).toBeVisible();
+    expect(calls.mock.calls.some(([url]) => url === detail)).toBe(false);
+  });
+
+  it("retains scope on refresh and clears it on source or summary selection", async () => {
+    const calls = await inspect({
+      [base + "/evidence-summary"]: async () => response({
+        investigation_id: investigationID,
+        sources: [{
+          source_type: "RUNTIME", complete: 0, partial: 1, missing: 0,
+          expired: 0, collection_gaps: 0,
+        }],
+      }),
+    });
+    const select = await screen.findByRole("button", { name: "筛选容器 " + mapped.entity_id });
+    fireEvent.click(select);
+    await screen.findByText("第 1 页");
+    fireEvent.click(screen.getByRole("button", { name: "刷新调查" }));
+    await screen.findByText("第 1 页");
+    expect(calls.mock.calls.filter(([url]) => url === scoped)).toHaveLength(2);
+    fireEvent.click(await screen.findByRole("button", { name: "RUNTIME 部分 1 条" }));
+    expect(calls).toHaveBeenCalledWith(runtime + "&completeness=PARTIAL", expect.anything());
+    expect(screen.queryByText("清除容器筛选")).toBeNull();
+    fireEvent.click(select);
+    expect(screen.getByLabelText("完整度")).toHaveValue("");
+    fireEvent.change(screen.getByLabelText("来源"), { target: { value: "LOKI" } });
+    await screen.findByText("第 1 页");
+    expect(calls).toHaveBeenCalledWith(first + "&source_type=LOKI", expect.anything());
+    expect(screen.queryByText("清除容器筛选")).toBeNull();
+  });
+
+  it("rejects a mismatched measurement and retries only the scoped page", async () => {
+    const wrong = {
+      ...containerEvidence,
+      value_summary: { measurements: [{ ...mapped, host_id: "other-host" }] },
+      relations: [],
+    };
+    const calls = await inspect({
+      [scoped]: vi.fn()
+        .mockResolvedValueOnce(response({ ...page, items: [wrong] }))
+        .mockResolvedValueOnce(response(page)),
+    });
+    const select = await screen.findByRole("button", { name: "筛选容器 " + mapped.entity_id });
+    fireEvent.click(select);
+    const retry = await screen.findByRole("button", { name: "重试时间线" });
+    expect(select).toBeVisible();
+    calls.mockClear();
+    fireEvent.click(retry);
+    await screen.findByText("第 1 页");
+    expect(calls.mock.calls.map(([url]) => url)).toEqual([scoped]);
+  });
+
+  it("keeps raw evidence without offering a filter on ambiguous mapping", async () => {
+    await inspect({
+      [detail]: async () => response({
+        ...containerEvidence, value_summary: { measurements: [mapped, mapped] },
+      }),
+    });
+    expect(await screen.findByText(/无法核对容器映射/)).toBeVisible();
+    expect(screen.getByText(/"measurements"/)).toBeVisible();
+    expect(screen.queryByRole("button", { name: /筛选容器/ })).toBeNull();
+  });
 });
 
 describe("evidence summary", () => {
