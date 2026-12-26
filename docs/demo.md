@@ -304,6 +304,26 @@ Backend、Frontend、基础冒烟和四条场景验收链可以同时启动。�
 
 慢 SQL 场景的 GitHub 使用隔离的 API 兼容 fixture。CI 在各场景演示步骤成功或失败后分别上传 `demo-smoke-artifacts-clean-<scenario>-<run_id>-<attempt>` 和 `demo-smoke-artifacts-persistent-<scenario>-<run_id>-<attempt>`，保留三天。每个干净环境产物包含一轮报告，每个持久卷产物包含两轮报告，全部成功时共六份单场景报告。报告只包含所选场景的 ID 与快照，默认 all 报告继续包含两个场景。报告生成失败时目录内可能仅有用于排查的部分快照，只有存在 `report.json` 才表示该轮成功报告已写出。日志及报告按公开数据处理，下载与分享前核对内容。
 
+### 核验并行验收产物
+
+每条场景链在演示成功后执行 `scripts/demo_matrix.py job`。干净环境要求一轮，持久卷要求同一 Compose 项目的两轮，复跑必须引用初始化轮的调查且产生一个新调查。开始时间只精确到秒，同一秒内结束后再开始有效。每轮核对实际检出提交、单一场景、卷模式、报告与镜像清单、三个 HTTP 快照及其状态码。用快照重新生成调查摘要，检查恢复、必要来源、至少八条 Runtime 记录和慢 SQL 候选。Runtime 允许证据不足。
+
+校验失败会让对应矩阵任务失败。上传步骤仍会尝试保留现有文件，空目录也会失败。看到产物不代表任务成功。汇总任务仍检查五组结果，无需额外凭据或下载产物。每一轮的业务断言由演示本身负责。
+
+在仓库根目录用以下命令复核一次完整运行。将 `run_id` 换成未过期的目标运行，`checkout_sha` 换成该运行 Checkout 步骤日志中的完整提交。push 使用主干提交，PR 使用当轮测试的合并提交，不能直接填写分支头。仅从可信运行下载到新的私有目录。
+
+```bash
+run_id=51947080544
+checkout_sha=080e96c4f5c8057e8c0ecc654e65cda6e416e89d
+out="$(mktemp -d)"
+gh run view "$run_id" --json databaseId,attempt,event,headSha,startedAt,updatedAt,status,conclusion,jobs > "$out/run.json"
+attempt="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["attempt"])' "$out/run.json")"
+gh run download "$run_id" --pattern "demo-smoke-artifacts-*-$run_id-$attempt" --dir "$out/artifacts"
+python3 scripts/demo_matrix.py run "$out/artifacts" "$out/run.json" "$checkout_sha"
+```
+
+整轮校验要求同一运行和尝试的四份产物、六个不同调查以及八个成功的任务。只重跑失败任务可能在不同尝试间分散产物，这时无法给出单次完整验收证明。命令不改变 GitHub 上的检查结果，失败时不输出原始快照。耗时取运行的 `startedAt` 至 `updatedAt`，任务起始偏移包含调度和依赖等待。工具不验证产物签名，完整诊断字段可按下节单独复算。
+
 ### 离线重算诊断
 
 从可信的 CI 产物或本地演示中选择一轮成功报告。持久卷产物里有两个运行目录，请分别核对。将 `report_dir` 设为直接包含 `report.json` 的目录，在仓库根目录运行对应场景的命令。`all` 报告可分别执行两次。
