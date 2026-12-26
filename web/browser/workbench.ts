@@ -68,8 +68,34 @@ const scopedTimeline =
   detail +
   `/timeline?container_id=${mapped.entity_id}&entity_id=${mapped.host_id}` +
   "&limit=50&offset=0&source_type=RUNTIME";
+const mappingPath =
+  "/api/v1/data-source-mappings?environment=prod&limit=6&project_id=" +
+  investigationContext.project.id +
+  "&service_id=" +
+  investigationContext.service.id;
+const syntheticToken = "synthetic-mapping-fixture";
 const responses = new Map<string, unknown>([
   ["/health/ready", { status: "ready" }],
+  [
+    mappingPath,
+    {
+      items: [
+        {
+          project_id: investigationContext.project.id,
+          service_id: investigationContext.service.id,
+          environment: "prod",
+          source_type: "PROMETHEUS",
+          version: 3,
+          secret_status: "configured",
+          public_settings: { endpoint: "https://metrics.example.test" },
+          templates: [
+            { id: "prometheus.service.latency.v1", version: 1, source: "PROMETHEUS" },
+          ],
+        },
+      ],
+      next_cursor: "",
+    },
+  ],
   [list + "?limit=20", { items: [], limit: 20 }],
   [
     list + "?limit=20&service=checkout-api",
@@ -129,6 +155,14 @@ async function serveWorkbench(page: Page) {
   await page.context().route("**/*", (route) => {
     const request = route.request();
     const url = new URL(request.url());
+    const auth = request.headers().authorization;
+    if (
+      request.url().includes(syntheticToken) ||
+      (auth && (url.origin !== origin || url.pathname !== "/api/v1/data-source-mappings"))
+    ) {
+      errors.push("Unexpected credential destination");
+      return route.abort();
+    }
     if (url.origin === origin && request.method() === "GET") {
       if (url.pathname === "/") return route.fulfill({ path: "dist/index.html" });
       if (url.pathname.startsWith("/assets/") && assets.has(url.pathname.slice(8)))
@@ -136,6 +170,10 @@ async function serveWorkbench(page: Page) {
       url.searchParams.sort();
       const key = url.pathname + url.search;
       reads.push(key);
+      if (key === mappingPath && auth !== "Bearer " + syntheticToken) {
+        errors.push("Missing management authentication");
+        return route.abort();
+      }
       // Fail just the first evidence read while the rest of the workbench stays usable.
       if (key === "/api/v1/evidence/" + metric.id && failMetric) {
         failMetric = false;
@@ -184,6 +222,18 @@ for (const width of [1280, 320]) {
       await open.press("Enter");
       await page.getByText("MEDIUM · 定性等级").waitFor();
       await page.getByText(/共 4 条 · 本页 4 条/).waitFor();
+      await button("核对数据源映射").press("Enter");
+      assert.ok(!reads.includes(mappingPath));
+      const password = page.getByLabel("管理令牌");
+      await password.fill(syntheticToken);
+      await password.press("Enter");
+      await page.getByText("映射 v3 · 1 个模板 · 已登记凭据引用").waitFor();
+      assert.equal(await password.inputValue(), "");
+      assert.ok(!(await page.content()).includes("metrics.example.test"));
+      assert.equal(await page.evaluate(() => localStorage.length + sessionStorage.length), 0);
+      await checkWidth(page);
+      await button("关闭映射核对").press("Enter");
+      assert.equal(await password.count(), 0);
       await button("实时诊断").press("Tab");
       assert.ok(await button("历史规则报告").evaluate((el) => el.matches(":focus")));
       await page.keyboard.press("Enter");
@@ -269,6 +319,7 @@ for (const width of [1280, 320]) {
       await button("返回列表").press("Enter");
       await open.waitFor();
       assert.equal(await service.inputValue(), "checkout-api");
+      assert.equal(reads.filter((key) => key === mappingPath).length, 1);
     },
   );
 }

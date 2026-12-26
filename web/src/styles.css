@@ -227,6 +227,27 @@ a {
 .context-section {
   border-bottom: 1px solid #dce4df;
 }
+.mapping-inspection {
+  margin-top: 1rem;
+}
+.mapping-inspection .filters {
+  align-items: flex-end;
+  max-width: 38rem;
+}
+.mapping-results {
+  padding: 0;
+  list-style: none;
+}
+.mapping-results li {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.25rem 1rem;
+  padding: 0.5rem 0;
+  border-bottom: 1px solid #dce4df;
+}
+.mapping-results strong {
+  min-width: 8rem;
+}
 .context-layout {
   display: grid;
   grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);

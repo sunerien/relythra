@@ -14,6 +14,7 @@ import {
 import type { Evidence } from "./investigation";
 import { collectionGap } from "./collectionGap";
 import { hostMetric, parseHostTrend } from "./hostTrend";
+import MappingPanel from "./MappingPanel";
 import RuntimeTopology from "./RuntimeTopology";
 import { containerMetric, matchesContainer } from "./containerSnapshot";
 import type { ContainerScope } from "./containerSnapshot";
@@ -191,6 +192,15 @@ function ContextSummary({ id }: { id: string }) {
             当前登记状态 ·
             实体映射不代表数据源就绪；告警恢复不代表根因已确认或调查已结束。
           </p>
+          {data.mapping_status === "MATCHED" && data.service && data.environment && (
+            <MappingPanel
+              scope={{
+                project_id: data.project.id,
+                service_id: data.service.id,
+                environment: data.environment,
+              }}
+            />
+          )}
         </>
       )}
     </section>
