@@ -91,11 +91,11 @@ func TestDiagnosisInputVersions(t *testing.T) {
 		input.Evidence = append(input.Evidence, item)
 	}
 	other := ruleLatencyEvidence(t, latencyEvidenceID, ruleTestInvestigationID, ruleTestServiceID, "COMPLETE", start, end, start.Add(time.Minute))
-	other.QueryParameters = json.RawMessage(`{"template_id":"prometheus.database.query_latency.v1","template_version":1,"mapping_version":99}`)
+	other.QueryParameters = json.RawMessage(`{"template_id":"prometheus.database.query_latency.v1","template_version":1,"mapping_version":99,"source_mapping_version":6}`)
 	input.Evidence = append(input.Evidence, other)
 
 	want := []map[string]any{
-		{"evidence_id": latencyEvidenceID},
+		{"evidence_id": latencyEvidenceID, "source_mapping_type": "PROMETHEUS", "source_mapping_version": float64(6)},
 		{"evidence_id": idForHostTemplate(hostCPUtemplateID), "runtime_mapping_version": float64(4)},
 		{"evidence_id": idForHostTemplate(hostMemoryTemplateID), "runtime_mapping_version": float64(7)},
 		{"evidence_id": idForHostTemplate(hostLoadTemplateID)},

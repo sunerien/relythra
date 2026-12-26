@@ -230,6 +230,9 @@ func runPersistedSlowQueryChange(t *testing.T, ready bool, controls hostControlS
 			withRuntime = true
 			clockID := persistCompetingHost(t, repository, filter, investigationID, serviceID, probe, 2)
 			checkPersistedSQLConflict(t, readCandidates, start, serviceID, changeID, clockID, func() {
+				if ready {
+					defer sealHighReport(t, db, repository, investigationID, diagnosis.ProofFaultSlowSQL)()
+				}
 				save("prometheus.database.io_pressure.v1", "percent", 12)
 			})
 			return

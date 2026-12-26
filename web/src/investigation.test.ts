@@ -298,6 +298,28 @@ describe("rule report contract", () => {
     });
     expect(JSON.parse(JSON.stringify(parsed))).toEqual(report);
   });
+  it("accepts legacy reports and checks versions against the referenced source", () => {
+    const [metrics, runtime] = report.input_evidence;
+    const legacy = {
+      ...report, report_id: undefined,
+      candidates: report.candidates.map((candidate) => ({ ...candidate, mechanism: undefined })),
+      input_evidence: [{ evidence_id: metrics.evidence_id }, { evidence_id: runtime.evidence_id, runtime_mapping_version: 9 }],
+    };
+    expect(parseDiagnosisReport(legacy)).toEqual(legacy);
+    expect(parseDiagnosisReport({ ...report, timeline: [...report.timeline].reverse() }).input_evidence)
+      .toEqual(report.input_evidence);
+    for (const patch of [
+      { report_id: "invalid" },
+      { input_evidence: [metrics, { ...runtime, source_mapping_type: "GITHUB" }] },
+      ...[
+        { source_mapping_type: undefined }, { source_mapping_version: undefined },
+        { source_mapping_version: 0 }, { source_mapping_version: true },
+        { source_mapping_type: "LOKI" }, { runtime_mapping_version: 1 },
+      ].map((change) => ({ input_evidence: [{ ...metrics, ...change }, runtime] })),
+    ]) {
+      expect(() => parseDiagnosisReport({ ...report, ...patch })).toThrow();
+    }
+  });
   it("rejects inconsistent counts, ownership, proof and timeline references", () => {
     const candidate = report.candidates[0];
     for (const patch of [

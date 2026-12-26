@@ -248,6 +248,30 @@ func TestEvaluateProofsExpiredRequiredEvidenceIsInconclusive(t *testing.T) {
 	}
 }
 
+func TestChangeProofRequiresDiffEvenWithinDeploymentFamily(t *testing.T) {
+	const deployed, diff = "10000000-0000-4000-8000-000000000001", "10000000-0000-4000-8000-000000000002"
+	for fault, obligation := range map[string]string{
+		ProofFaultConfiguration: "matching_configuration_change",
+		ProofFaultSlowSQL:       "relevant_deployment_change",
+	} {
+		t.Run(fault, func(t *testing.T) {
+			input := ProofEvaluationInput{
+				InvestigationID: proofTestInvestigationID, FaultType: fault,
+				Evidence:    []ProofEvidence{proofEvidence(deployed, "deployment:release", "COMPLETE"), proofEvidence(diff, "deployment:release", "COMPLETE")},
+				Assessments: []ProofAssessment{proofSatisfied(obligation, deployed)},
+			}
+			input.Evidence[1].SourceType = "GITHUB"
+			if _, err := EvaluateProofs(input); !errors.Is(err, ErrInvalidInput) {
+				t.Error("uncited GitHub evidence allowed deployment alone to establish a change")
+			}
+			input.Assessments[0].EvidenceIDs = []string{deployed, diff}
+			if _, err := EvaluateProofs(input); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
 func TestHostCodeAlternativeRequiresGitHubRecord(t *testing.T) {
 	const id = "10000000-0000-4000-8000-000000000001"
 	item := proofEvidence(id, "deployment:release", "COMPLETE")

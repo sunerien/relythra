@@ -242,6 +242,7 @@ func EvaluateProofs(input ProofEvaluationInput) (ProofEvaluation, error) {
 		if (assessment.Status == ProofStatusMissing) != (len(assessment.EvidenceIDs) == 0) {
 			return ProofEvaluation{}, fmt.Errorf("%w: proof status and Evidence references disagree", ErrInvalidInput)
 		}
+		hasDiff := false
 		seenReferences := make(map[string]struct{}, len(assessment.EvidenceIDs))
 		for _, evidenceID := range assessment.EvidenceIDs {
 			evidence, exists := evidenceByID[evidenceID]
@@ -255,6 +256,7 @@ func EvaluateProofs(input ProofEvaluationInput) (ProofEvaluation, error) {
 			if evidence.Completeness != "COMPLETE" && evidence.Completeness != "PARTIAL" {
 				return ProofEvaluation{}, fmt.Errorf("%w: unavailable proof Evidence cannot be cited", ErrInvalidInput)
 			}
+			hasDiff = hasDiff || evidence.SourceType == "GITHUB"
 			// A deployed GitHub record shares its deployment family. The
 			// deployment record itself cannot establish a code change.
 			if obligation.id == "stronger_code_alternatives_checked" && evidence.SourceType != "GITHUB" {
@@ -269,6 +271,12 @@ func EvaluateProofs(input ProofEvaluationInput) (ProofEvaluation, error) {
 				}
 				evidenceRoles[evidenceID] = assessment.Status
 			}
+		}
+		// Deployment and log records can establish timing and scope, but
+		// a positive change assessment must also cite its own diff.
+		if assessment.Status == ProofStatusSatisfied && !hasDiff &&
+			(obligation.id == "relevant_deployment_change" || obligation.id == "matching_configuration_change") {
+			return ProofEvaluation{}, fmt.Errorf("%w: change requires GitHub Evidence", ErrInvalidInput)
 		}
 		assessment.EvidenceIDs = append([]string(nil), assessment.EvidenceIDs...)
 		sort.Strings(assessment.EvidenceIDs)

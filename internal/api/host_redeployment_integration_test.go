@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -21,7 +22,7 @@ import (
 
 // Start from a persisted MEDIUM candidate with clock and peer checks.
 // Add the two deployments in reverse order, then an ambiguous correction.
-func checkHostRedeployment(t *testing.T, repo *store.Postgres, filter *redact.Filter, id, serviceID string, start, end time.Time, base diagnosis.Candidate, failed, addConfig bool) {
+func checkHostRedeployment(t *testing.T, db *sql.DB, repo *store.Postgres, filter *redact.Filter, id, serviceID string, start, end time.Time, base diagnosis.Candidate, failed, addConfig bool) {
 	t.Helper()
 	ctx := context.Background()
 	scope, err := repo.GetInvestigationContext(ctx, id)
@@ -124,6 +125,9 @@ func checkHostRedeployment(t *testing.T, repo *store.Postgres, filter *redact.Fi
 		changes[i] = saveChange()
 	}
 	check(failed)
+	if failed {
+		defer sealHighReport(t, db, repo, id, diagnosis.ProofFaultRuntimeResource)()
+	}
 	if addConfig {
 		// Even a configuration candidate too weak to contradict the host
 		// proof independently prevents a positive code check.

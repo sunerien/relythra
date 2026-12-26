@@ -89,6 +89,9 @@ func TestCollectionWorkerPersistsGitHubEvidenceForEveryLinkedDeploymentCandidate
 	}
 	for index, expected := range []store.DeploymentEvent{first, second} {
 		call := connector.calls[index]
+		if !strings.Contains(string(repository.persistedGitHubRecords[index].QueryParameters), `"source_mapping_version":3`) {
+			t.Error("GitHub mapping version not recorded")
+		}
 		if call.target.Repository != "acme/orders" || call.target.Endpoint != mapping.PublicSettings.Endpoint ||
 			call.query.Revision.Source != githubconnector.RevisionSourceDeploymentEvent ||
 			call.query.Revision.DeploymentEventID != expected.ID || call.query.Revision.CommitSHA != expected.CommitSHA {

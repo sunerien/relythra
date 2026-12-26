@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Weiki886/relythra/internal/diagnosis"
 	"github.com/Weiki886/relythra/internal/domain"
 	"github.com/Weiki886/relythra/internal/evidence"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -908,6 +909,7 @@ func persistValidatedEvidence(ctx context.Context, queryer evidenceQueryer, reco
 }
 
 type Report struct {
+	RuleReport       *diagnosis.Report `json:"rule_report,omitempty"`
 	ID               string            `json:"id"`
 	InvestigationID  string            `json:"investigation_id"`
 	ResultStatus     string            `json:"result_status"`
@@ -937,6 +939,7 @@ func (repository *Postgres) GetReport(ctx context.Context, id string) (Report, e
 	}()
 
 	var report Report
+	var sealed []byte
 	var recommendations string
 	var dataGaps string
 	var timeline string
@@ -951,7 +954,7 @@ func (repository *Postgres) GetReport(ctx context.Context, id string) (Report, e
 			report.recommendations::text,
 			report.data_gaps::text,
 			report.timeline::text,
-			report.generated_at,
+			report.generated_at,report.rule_report,
 			investigation.incident_id::text
 		FROM reports report
 		JOIN investigations investigation ON investigation.id = report.investigation_id
@@ -965,7 +968,7 @@ func (repository *Postgres) GetReport(ctx context.Context, id string) (Report, e
 		&recommendations,
 		&dataGaps,
 		&timeline,
-		&report.GeneratedAt,
+		&report.GeneratedAt, &sealed,
 		&incidentID,
 	)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -974,6 +977,16 @@ func (repository *Postgres) GetReport(ctx context.Context, id string) (Report, e
 	if err != nil {
 		return Report{}, fmt.Errorf("read report: %w", err)
 	}
+	var memberIDs []string
+	if sealed != nil {
+		if json.Unmarshal(sealed, &report.RuleReport) != nil || report.RuleReport == nil || report.RuleReport.InvestigationID != report.InvestigationID {
+			return Report{}, errors.New("invalid rule report")
+		}
+		memberIDs = make([]string, 0, len(report.RuleReport.InputEvidence))
+		for _, ref := range report.RuleReport.InputEvidence {
+			memberIDs = append(memberIDs, ref.EvidenceID)
+		}
+	}
 	report.Recommendations = json.RawMessage(recommendations)
 	report.DataGaps = json.RawMessage(dataGaps)
 	report.Timeline = json.RawMessage(timeline)
@@ -981,9 +994,9 @@ func (repository *Postgres) GetReport(ctx context.Context, id string) (Report, e
 	evidenceRows, err := tx.QueryContext(ctx, `
 		SELECT `+evidenceColumns+`
 		FROM evidence
-		WHERE investigation_id = $1
+		WHERE investigation_id = $1 AND ($2::uuid[] IS NULL OR id=ANY($2))
 		ORDER BY observed_start, created_at, id
-	`, report.InvestigationID)
+	`, report.InvestigationID, memberIDs)
 	if err != nil {
 		return Report{}, fmt.Errorf("read report evidence: %w", err)
 	}
@@ -1000,15 +1013,20 @@ func (repository *Postgres) GetReport(ctx context.Context, id string) (Report, e
 		return Report{}, fmt.Errorf("iterate report evidence: %w", err)
 	}
 	_ = evidenceRows.Close()
+	if memberIDs != nil && len(memberIDs) != len(report.Evidence) {
+		return Report{}, errors.New("missing rule report evidence")
+	}
 
 	deploymentRows, err := tx.QueryContext(ctx, `
 		SELECT `+prefixedDeploymentColumns("deployment")+`
 		FROM deployment_candidates candidate
 		JOIN deployment_events deployment
 		  ON deployment.id = candidate.deployment_event_id
-		WHERE candidate.incident_id = $1
+		WHERE candidate.incident_id = $1 AND ($2::uuid[] IS NULL OR EXISTS (
+			SELECT 1 FROM evidence e WHERE e.id=ANY($2) AND e.investigation_id=$3 AND e.source_type='DEPLOYMENT'
+			AND e.query_parameters->>'deployment_event_id'=deployment.id::text))
 		ORDER BY deployment.started_at DESC, deployment.id
-	`, incidentID)
+	`, incidentID, memberIDs, report.InvestigationID)
 	if err != nil {
 		return Report{}, fmt.Errorf("read report deployments: %w", err)
 	}
