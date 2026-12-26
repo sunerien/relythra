@@ -404,6 +404,7 @@ a {
 }
 .candidate h3 {
   margin: 0;
+  overflow-wrap: anywhere;
 }
 .gaps {
   margin: 0.5rem 0;
@@ -544,6 +545,15 @@ pre {
 }
 .source-reference {
   color: #65726b;
+}
+.metric-query,
+.metric-trend .section-heading {
+  font-size: 0.85rem;
+}
+.metric-query h3:focus,
+.metric-trend h3:focus {
+  outline: 2px solid #167454;
+  outline-offset: 3px;
 }
 .metric-trend {
   min-width: 0;

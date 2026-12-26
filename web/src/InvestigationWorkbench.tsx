@@ -11,6 +11,7 @@ import {
   parseMetricTrend,
 } from "./investigation";
 import type { Evidence } from "./investigation";
+import { hostMetric, parseHostTrend } from "./hostTrend";
 import EvidenceSummary from "./EvidenceSummary";
 import DeploymentCandidates from "./DeploymentCandidates";
 import TextEvidence from "./TextEvidence";
@@ -410,6 +411,7 @@ function Timeline({
                 <button
                   className={`timeline-item ${selected === item.id ? "selected" : ""}`}
                   aria-label={`查看证据 ${item.id}`}
+                  aria-description={hostMetric(item)?.title}
                   aria-pressed={selected === item.id}
                   onClick={() => onSelect(item.id)}
                 >
@@ -421,6 +423,7 @@ function Timeline({
                       {item.completeness}
                     </span>
                   </span>
+                  {hostMetric(item)?.title}
                   <time className="mono" dateTime={item.observed_start}>
                     {utc(item.observed_start)}
                   </time>
@@ -471,8 +474,20 @@ function utc(value: string) {
 function EvidenceContent({ item }: { item: Evidence }) {
   const href = safeSourceURL(item.raw_reference);
   const templateID = item.query_parameters.template_id;
+  const queryHeading = useRef<HTMLHeadingElement>(null);
+  const trendHeading = useRef<HTMLHeadingElement>(null);
   let trend = null;
-  if (
+  let hostNotice = "";
+  const host = hostMetric(item);
+  if (host) {
+    try {
+      const parsed = parseHostTrend(item);
+      if (parsed.series.some((line) => line.samples.length)) trend = parsed;
+      else hostNotice = "此快照没有宿主机指标样本。";
+    } catch {
+      hostNotice = "无法绘制宿主机趋势，请核对下方观测摘要。";
+    }
+  } else if (
     item.source_type === "PROMETHEUS" &&
     typeof templateID === "string" &&
     metricTemplates.has(templateID)
@@ -535,12 +550,30 @@ function EvidenceContent({ item }: { item: Evidence }) {
       </dl>
       <h3>查询</h3>
       <pre>{item.query_text || "未记录"}</pre>
-      <h3>查询参数</h3>
+      <div className="section-heading metric-query">
+        <h3 ref={queryHeading} tabIndex={-1}>查询参数</h3>
+        {trend && (
+          <button className="text-button" onClick={() => trendHeading.current?.focus()}>
+            查看指标趋势
+          </button>
+        )}
+      </div>
       <pre>{JSON.stringify(item.query_parameters, null, 2)}</pre>
+      {hostNotice && <p className="notice">{hostNotice}</p>}
       {trend && (
-        <Suspense fallback={<p role="status">正在加载指标图表…</p>}>
-          <MetricTrend trend={trend} completeness={item.completeness} />
-        </Suspense>
+        <section className="metric-trend" aria-labelledby="metric-trend-heading">
+          <div className="section-heading">
+            <h3 id="metric-trend-heading" ref={trendHeading} tabIndex={-1}>
+              {host?.title ?? "指标趋势"}
+            </h3>
+            <button className="text-button" onClick={() => queryHeading.current?.focus()}>
+              核对查询参数
+            </button>
+          </div>
+          <Suspense fallback={<p role="status">正在加载指标图表…</p>}>
+            <MetricTrend trend={trend} completeness={item.completeness} />
+          </Suspense>
+        </section>
       )}
       <h3>观测摘要与缺口</h3>
       <pre>{JSON.stringify(item.value_summary, null, 2)}</pre>

@@ -20,7 +20,7 @@ export const isID = (value: string) =>
 function invalid(): never {
   throw new Error("Invalid API response");
 }
-function object(value: unknown): Record<string, unknown> {
+export function object(value: unknown): Record<string, unknown> {
   if (!value || typeof value !== "object" || Array.isArray(value))
     return invalid();
   return value as Record<string, unknown>;
@@ -56,7 +56,7 @@ function timestamp(value: unknown): string {
     : invalid();
 }
 
-const maxMetricSeries = 10;
+export const maxMetricSeries = 10;
 const maxMetricSamples = 240;
 const maxMetricLabels = 16;
 const maxMetricLabelLength = 128;
@@ -68,6 +68,27 @@ export type MetricTrend = {
     samples: { timestamp: number; value: number }[];
   }[];
 };
+
+export function parseMetricSamples(
+  values: unknown[],
+  start: number,
+  end: number,
+) {
+  const samples = values.map((sampleValue) => {
+    const sample = object(sampleValue);
+    const sampleTime = Date.parse(timestamp(sample.timestamp));
+    if (
+      sampleTime < start ||
+      sampleTime > end ||
+      typeof sample.value !== "number" ||
+      !Number.isFinite(sample.value)
+    )
+      return invalid();
+    return { timestamp: sampleTime, value: sample.value };
+  });
+  samples.sort((left, right) => left.timestamp - right.timestamp);
+  return samples;
+}
 
 export function parseMetricTrend(
   value: unknown,
@@ -112,20 +133,7 @@ export function parseMetricTrend(
     usedNames.set(baseName, nameCount);
     const name = nameCount === 1 ? baseName : `${baseName} (${nameCount})`;
 
-    const samples = item.samples.map((sampleValue) => {
-      const sample = object(sampleValue);
-      const sampleTime = Date.parse(timestamp(sample.timestamp));
-      if (
-        sampleTime < start ||
-        sampleTime > end ||
-        typeof sample.value !== "number" ||
-        !Number.isFinite(sample.value)
-      )
-        return invalid();
-      return { timestamp: sampleTime, value: sample.value };
-    });
-    samples.sort((left, right) => left.timestamp - right.timestamp);
-
+    const samples = parseMetricSamples(item.samples, start, end);
     return {
       name,
       samples,

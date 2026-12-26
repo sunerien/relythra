@@ -10,6 +10,8 @@ import {
 } from "echarts/components";
 import { CanvasRenderer } from "echarts/renderers";
 import * as echarts from "echarts/core";
+import { hostLineData } from "./hostTrend";
+import type { HostTrend } from "./hostTrend";
 import type { MetricTrend as MetricTrendData } from "./investigation";
 
 registerEChartsModules([
@@ -24,14 +26,15 @@ registerEChartsModules([
 const palette = ["#147d64", "#246c9c", "#b76727", "#914766", "#667d2c"];
 
 function formatAxis(timestamp: number) {
-  return new Date(timestamp).toISOString().slice(5, 16).replace("T", " ");
+  const iso = new Date(timestamp).toISOString();
+  return iso.slice(5, 10) + "\n" + iso.slice(11, 19);
 }
 
 export default function MetricTrend({
   trend,
   completeness,
 }: {
-  trend: MetricTrendData;
+  trend: MetricTrendData | HostTrend;
   completeness: string;
 }) {
   const chartElement = useRef<HTMLDivElement>(null);
@@ -44,9 +47,10 @@ export default function MetricTrend({
     const chart = echarts.init(element, null, { renderer: "canvas" });
     const option: EChartsOption = {
       animation: false,
+      useUTC: true,
       aria: { enabled: true, decal: { show: true } },
       color: palette,
-      grid: { left: 58, right: 20, top: 26, bottom: 56 },
+      grid: { left: 58, right: 20, top: 26, bottom: 68 },
       legend: { type: "scroll", bottom: 4, left: 56, right: 16 },
       tooltip: {
         trigger: "axis",
@@ -70,9 +74,13 @@ export default function MetricTrend({
       series: trend.series.map((line) => ({
         name: line.name,
         type: "line",
-        showSymbol: line.samples.length < 2,
+        showSymbol: "stepMs" in trend || line.samples.length < 2,
+        showAllSymbol: "stepMs" in trend,
+        symbolSize: 5,
         connectNulls: false,
-        data: line.samples.map((sample) => [sample.timestamp, sample.value]),
+        data: "stepMs" in trend
+          ? hostLineData(line.samples, trend.stepMs)
+          : line.samples.map((sample) => [sample.timestamp, sample.value]),
       })),
     };
     chart.setOption(option);
@@ -99,21 +107,26 @@ export default function MetricTrend({
   );
 
   return (
-    <section className="metric-trend" aria-labelledby="metric-trend-heading">
-      <div className="section-heading">
-        <h3 id="metric-trend-heading">指标趋势</h3>
-        <span className={`badge ${completeness === "COMPLETE" ? "" : "warning"}`}>
-          {completeness}
-        </span>
-      </div>
+    <>
       <p className="muted metric-trend-meta">
+        <span className={completeness === "COMPLETE" ? "badge" : "badge warning"}>
+          {completeness}
+        </span>{" "}
         {trend.series.length} 条序列 · {sampleCount} 个样本 · 单位：{trend.unit} · 横轴：UTC
       </p>
+      {"stepMs" in trend && (
+        <p className="muted">
+          {trend.stepMs === null
+            ? "快照未记录步长，仅显示求值点。"
+            : "求值步长 " + trend.stepMs / 1000 + " 秒，仅连接相邻求值点。"}
+          横轴为查询求值时间，编号对应摘要中的观测顺序。
+        </p>
+      )}
       <div
         ref={chartElement}
         className="metric-chart"
         role="img"
-        aria-label="Prometheus 指标趋势图"
+        aria-label={"title" in trend ? trend.title + "趋势图" : "Prometheus 指标趋势图"}
         aria-describedby="metric-trend-heading"
       />
       <details>
@@ -155,6 +168,6 @@ export default function MetricTrend({
           </table>
         </div>
       </details>
-    </section>
+    </>
   );
 }
