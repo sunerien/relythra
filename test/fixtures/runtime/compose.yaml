@@ -1,0 +1,22 @@
+x-replica: &replica
+  image: python:3.13-alpine@sha256:2dafa4c95926379dcc636436837cce19e084c7c42cf65f141e011529febca06e
+  command: ["python", "-IB", "/probe.py"]
+  user: "65534:65534"
+  network_mode: none
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  cgroup: private
+  mem_limit: 96m
+  cpus: 0.5
+  pids_limit: 16
+  volumes: ["./probe.py:/probe.py:ro"]
+  healthcheck:
+    test: ["CMD", "wget", "-T", "2", "-qO", "/dev/null", "http://127.0.0.1:8080/ready"]
+    interval: 1s
+    timeout: 3s
+    retries: 10
+
+services:
+  target: *replica
+  peer: *replica
