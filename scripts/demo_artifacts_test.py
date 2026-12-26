@@ -1379,6 +1379,29 @@ class DemoArtifactTests(unittest.TestCase):
             self.assertIn("skipped", (output / "prometheus-up.error.txt").read_text(encoding="utf-8"))
             self.assertIn("skipped", (output / "loki-business-logs.error.txt").read_text(encoding="utf-8"))
 
+    @patch.dict(os.environ, {"RELYTHRA_DEMO_BROWSER": "true"})
+    def test_browser_diagnostics_require_owned_web_and_preserve_failure_on_timeout(self):
+        investigation_id = "d29ad40c-17b9-44f5-a09a-52b8c059de78"
+        with tempfile.TemporaryDirectory() as directory, \
+             patch("demo_artifacts.capture_queries"), patch("demo_artifacts.collect_http"), \
+             patch("demo_artifacts.capture_compose") as services, \
+             patch("demo_artifacts.subprocess.run", side_effect=subprocess.TimeoutExpired("node", 35)) as node:
+            root = Path(directory)
+            services.return_value = {"api"}
+            output = collect("demo-test", root / "missing", root, investigation_id=investigation_id)
+            node.assert_not_called()
+            self.assertIn("skipped", (output / "slow-sql-failure.error.txt").read_text())
+            services.return_value = {"api", "web"}
+            output = collect("demo-test", root / "timeout", root, "diagnosis", 29, investigation_id)
+            self.assertEqual(node.call_args.args[0], [
+                "node", "web/browser/slowSql.ts", str(output), investigation_id, "--failure",
+            ])
+            self.assertIn("failed", (output / "slow-sql-failure.error.txt").read_text())
+            self.assertIn("Exit code: 29", (output / "README.txt").read_text())
+            self.assertEqual(investigation_id, (output / "investigation-id.txt").read_text())
+            collect("demo-test", root / "invalid", root, investigation_id="../../other")
+            self.assertEqual(node.call_args.args[0][-2:], ["", "--failure"])
+
     def test_collect_captures_known_investigation_from_owned_api(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

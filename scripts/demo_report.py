@@ -227,11 +227,11 @@ def collect_report(project, output_dir, secret_dir, commit, started_at, mode,
         f"卷模式 `{mode}`。{VOLUME_EXPECTATIONS[mode]}", "",
         f"本轮场景为 `{scenario}`。报告生成前，已执行场景的故障、证据、恢复以及公共权限、隔离和重启断言已通过。",
         "上下文、时间线与规则诊断由独立只读请求采集，文件记录各自读取时的状态。", "",
-        "| 场景 | Investigation | 调查状态 | 告警状态 | Evidence 数量 | 规则诊断 |",
+        "| 场景 | 工作台路径 | 调查状态 | 告警状态 | Evidence 数量 | 规则诊断 |",
         "| --- | --- | --- | --- | --- | --- |",
     ]
     for name, item in investigations.items():
-        lines.append(f"| {name} | `{item['id']}` | {item['status']} | {item['alert_status']} | {item['evidence_total']} | {item['diagnosis_status']} |")
+        lines.append(f"| {name} | `{item['workbench_path']}` | {item['status']} | {item['alert_status']} | {item['evidence_total']} | {item['diagnosis_status']} |")
     lines.extend(["", "| 场景 | 规则集版本 | 证明策略版本 | 阈值版本 | Runtime 映射版本 |",
                   "| --- | --- | --- | --- | --- |"])
     for name, item in investigations.items():
@@ -245,7 +245,7 @@ def collect_report(project, output_dir, secret_dir, commit, started_at, mode,
     lines.extend([
         "", "每个场景附有 `*-context.json`、`*-timeline.json`、`*-diagnosis.json`，原始来源链接和 Evidence 引用保存在这些快照中。`images.txt` 保存实际镜像 ID。", "",
         "慢 SQL 场景的 GitHub 使用隔离的 API 兼容 fixture。代码与故障的因果关系仍需依据证据判断。", "",
-        "Investigation 终态、Agent、截图和 Issue #16 整体验收继续追踪。报告中的规则诊断状态来自 API，镜像 ID 用于复查本次构建。",
+        "工作台路径相对于保留该调查的 Web 实例。清理临时卷后请使用快照复查。浏览器验收启用时，另查 slow-sql.png 和脚本退出码。",
     ])
     save_report_files(output, "\n".join(lines) + "\n",
                       json.dumps(report, ensure_ascii=False, indent=2) + "\n", secrets)

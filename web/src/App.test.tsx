@@ -418,6 +418,28 @@ describe("investigation workbench", () => {
       "/health/ready",
     ]);
   });
+  it("opens the report path and clears it when returning to the list", async () => {
+    mockAPI();
+    const path = `/investigations/${investigationID}`;
+    window.history.replaceState(null, "", path + "?from=demo");
+    render(<App />);
+    expect(await screen.findByText("MEDIUM · 定性等级")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "返回列表" }));
+    expect(window.location.pathname + window.location.search).toBe("/?from=demo");
+    window.history.replaceState(null, "", path);
+    fireEvent.popState(window);
+    expect(await screen.findByText("MEDIUM · 定性等级")).toBeInTheDocument();
+  });
+  it("does not send invalid report paths to the API", async () => {
+    window.history.replaceState(null, "", "/investigations/bad%2Fpath");
+    const fetchMock = mockAPI();
+    render(<App />);
+    expect(await screen.findByRole("alert")).toHaveTextContent("有效的 UUID");
+    expect(fetchMock.mock.calls.map(([url]) => url).sort()).toEqual([
+      "/api/v1/investigations?limit=20",
+      "/health/ready",
+    ]);
+  });
   it("opens a shareable investigation and follows candidate Evidence references", async () => {
     const fetchMock = mockAPI();
     render(<App />);

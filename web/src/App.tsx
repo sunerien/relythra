@@ -36,8 +36,11 @@ function Readiness() {
   );
 }
 
+const reportPath = /^\/investigations\/([^/]+)\/?$/;
+
 function initialID() {
-  return new URLSearchParams(window.location.search).get("investigation") ?? "";
+  const url = new URL(window.location.href);
+  return url.searchParams.get("investigation") ?? url.pathname.match(reportPath)?.[1] ?? "";
 }
 
 export default function App() {
@@ -66,6 +69,7 @@ export default function App() {
     setInput(value);
     setInvestigationID(value);
     const url = new URL(window.location.href);
+    if (reportPath.test(url.pathname)) url.pathname = "/";
     if (value) url.searchParams.set("investigation", value);
     else url.searchParams.delete("investigation");
     window.history.pushState(null, "", url);

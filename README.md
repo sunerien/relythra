@@ -2,7 +2,7 @@
 
 Relythra 是一个面向发布后异常排查的只读诊断系统：关联发布与代码变更、指标、日志和运行状态，组织可追溯的根因假设与处理建议。
 
-当前仓库已完成 Issue #2 的工程骨架、Issue #3 的领域持久化契约、Issue #5 的安全数据边界、Issue #4 的数据源映射管理、Issue #7 的诊断评测案例契约、Issue #8 的部署事件接入，以及 Issue #9 的 Grafana 告警接入：Go API 与 Worker、React 健康状态页、PostgreSQL 领域与不可变审计迁移、受签名保护的部署与告警 Webhook、告警去重/Incident/Investigation 创建、人工告警重映射、部署候选查询、只读追溯 API、SecretRef、脱敏、Prompt allowlist、固定查询模板、受限连接测试、Docker Compose 和 CI。Worker 消费 PostgreSQL 持久化采集任务，并对精确映射的 Prometheus、Loki 固定模板执行有界只读查询。Runtime 采集复用同作用域的 Prometheus/Loki 映射，并要求 Runtime 与底层映射授权完整固定模板包；缺少依赖时记录结构化缺口。GitHub Worker 仅在映射授权完整固定模板包且 Investigation 关联有效 DeploymentEvent 候选时，按候选 Commit SHA 执行有界只读采集并持久化证据；缺候选、查询失败或候选超限时写入结构化 Evidence 缺口。Worker 在调查完成时，按慢 SQL、内存增长、配置错误和宿主机资源压力的证明项评级，保存可复算的规则报告。基于受控 GitHub API fixture 的 Compose 证据校验已加入；完整慢 SQL Compose E2E、重复运行与卷验收、Agent、完整工作台与通知能力尚未完成；本项目不是生产部署方案。
+当前仓库已完成 Issue #2 的工程骨架、Issue #3 的领域持久化契约、Issue #5 的安全数据边界、Issue #4 的数据源映射管理、Issue #7 的诊断评测案例契约、Issue #8 的部署事件接入，以及 Issue #9 的 Grafana 告警接入：Go API 与 Worker、React 健康状态页、PostgreSQL 领域与不可变审计迁移、受签名保护的部署与告警 Webhook、告警去重/Incident/Investigation 创建、人工告警重映射、部署候选查询、只读追溯 API、SecretRef、脱敏、Prompt allowlist、固定查询模板、受限连接测试、Docker Compose 和 CI。Worker 消费 PostgreSQL 持久化采集任务，并对精确映射的 Prometheus、Loki 固定模板执行有界只读查询。Runtime 采集复用同作用域的 Prometheus/Loki 映射，并要求 Runtime 与底层映射授权完整固定模板包；缺少依赖时记录结构化缺口。GitHub Worker 仅在映射授权完整固定模板包且 Investigation 关联有效 DeploymentEvent 候选时，按候选 Commit SHA 执行有界只读采集并持久化证据；缺候选、查询失败或候选超限时写入结构化 Evidence 缺口。Worker 在调查完成时，按慢 SQL、内存增长、配置错误和宿主机资源压力的证明项评级，保存可复算的规则报告。慢 SQL 演示使用受控 GitHub API fixture，可从告警追溯到实际部署、Diff 和候选引用，并用 Chrome 验证空卷及已有卷上的调查页面。Agent、完整工作台与通知能力仍在开发中。本项目用于演示和验证。
 
 ## 工具链
 
@@ -481,7 +481,7 @@ docker compose --file deploy/compose/compose.yaml down --volumes
 ./scripts/demo.sh up
 ```
 
-访问 orders `http://127.0.0.1:18090/orders` 与 Grafana `http://127.0.0.1:13001/d/relythra-demo`。包含 orders → inventory → 独立业务 PostgreSQL、Prometheus、Loki、Alloy、node_exporter 和 cAdvisor；观测查询使用独立只读 Token，Loki 固定查询支持网关白名单中的 POST `query_range`，请求体上限 16 KiB。`make demo-smoke` 在隔离项目验证告警与恢复通知、Worker 自动采集的指标/日志/Runtime Evidence、DeploymentEvent、受控 GitHub fixture、慢 SQL 固定规则候选及恢复与隔离行为。`make demo-smoke-repeat` 顺序执行干净环境、持久卷初始化与既有卷复跑三轮完整验收，任一次失败即停止并保留诊断产物。CI 并行调度 Backend、Frontend、基础冒烟以及 Runtime、慢 SQL 各自的干净环境和持久卷验收，共七个任务。`Compose smoke` 等待全部结果，仅在全部成功后通过。每个场景的持久卷初始化与复跑保持顺序，默认本地入口继续执行全部场景。Issue #16 继续跟踪整体验收。完整端口、卷、资源限制、cgroup 身份缺口及安全清理见 [docs/demo.md](docs/demo.md)。
+访问 orders `http://127.0.0.1:18090/orders` 与 Grafana `http://127.0.0.1:13001/d/relythra-demo`。包含 orders → inventory → 独立业务 PostgreSQL、Prometheus、Loki、Alloy、node_exporter 和 cAdvisor；观测查询使用独立只读 Token，Loki 固定查询支持网关白名单中的 POST `query_range`，请求体上限 16 KiB。`make demo-smoke` 在隔离项目验证告警与恢复通知、Worker 自动采集的指标/日志/Runtime Evidence、DeploymentEvent、受控 GitHub fixture、慢 SQL 固定规则候选及恢复与隔离行为。`make demo-smoke-repeat` 顺序执行干净环境、持久卷初始化与既有卷复跑三轮完整验收，任一次失败即停止并保留诊断产物。CI 并行调度 Backend、Frontend、基础冒烟以及 Runtime、慢 SQL 各自的干净环境和持久卷验收，共七个任务。`Compose smoke` 等待全部结果，仅在全部成功后通过。每个场景的持久卷初始化与复跑保持顺序，默认本地入口继续执行全部场景。使用 `make slow-sql-e2e` 可单独执行三轮慢 SQL 验收，在清理前自动打开报告路径、点击候选证据并保存截图。需 Node.js 24、Chrome 和支持 Linux 观测挂载的 Docker 环境。完整端口、卷、资源限制、cgroup 身份缺口及安全清理见 [docs/demo.md](docs/demo.md)。
 
 ## 数据库迁移
 

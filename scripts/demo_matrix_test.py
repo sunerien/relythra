@@ -128,6 +128,8 @@ class MatrixTests(unittest.TestCase):
             section = workflow.split(f"  compose-smoke-{kind}:\n")[1].split("\n  compose-smoke")[0]
             self.assertIn("fail-fast: false", section)
             self.assertIn("scenario: [runtime, slow-sql]", section)
+            self.assertIn("RELYTHRA_DEMO_BROWSER: ${{ matrix.scenario == 'slow-sql' }}", section)
+            self.assertLess(section.index("make web-install"), section.index("id: demo-smoke"))
             self.assertIn("demo_matrix.py job", section)
             self.assertIn(f' {kind} "$GITHUB_SHA"', section)
             self.assertLess(section.index("demo_matrix.py job"), section.index("actions/upload-artifact@"))

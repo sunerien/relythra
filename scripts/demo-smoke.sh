@@ -8,6 +8,10 @@ case "$scenario" in
   all|runtime|slow-sql) ;;
   *) printf 'RELYTHRA_DEMO_SMOKE_SCENARIO must be all, runtime or slow-sql.\n' >&2; exit 2 ;;
 esac
+if [ "${RELYTHRA_DEMO_BROWSER:-false}" = true ] && [ "$scenario" != slow-sql ]; then
+  printf 'Browser acceptance requires the slow-sql scenario.\n' >&2
+  exit 2
+fi
 runtime_investigation_id=""
 slow_sql_investigation_id=""
 build_commit="$(git rev-parse HEAD)"
@@ -333,4 +337,9 @@ artifact_root="${RELYTHRA_DEMO_ARTIFACT_DIR:-${TMPDIR:-/tmp}/relythra-demo-smoke
 report_dir="$artifact_root/$(date -u +%Y%m%dT%H%M%SZ)-$$-$RANDOM-$volume_mode"
 (umask 077; python3 scripts/demo_report.py "$project" "$report_dir" "$temp_dir" "$build_commit" \
   "$smoke_started_at" "$volume_mode" "$runtime_investigation_id" "$slow_sql_investigation_id" "${persisted_investigation_id:-}" --scenario "$scenario")
+if [ "${RELYTHRA_DEMO_BROWSER:-false}" = true ]; then
+  stage="slow SQL browser evidence navigation"
+  node web/browser/slowSql.ts "$report_dir" "$slow_sql_investigation_id"
+  test -s "$report_dir/slow-sql.png"
+fi
 printf 'Demo smoke passed: real call chain, telemetry, read-only access, isolation, restart and recovery.\n'
