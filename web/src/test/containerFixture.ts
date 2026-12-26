@@ -1,4 +1,4 @@
-import { hostEvidence, samples } from "./hostFixture";
+import { hostEvidence, samples } from "./hostFixture.ts";
 
 export const mapped = {
   entity_type: "CONTAINER",
