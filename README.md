@@ -515,6 +515,9 @@ Token 或 allowlist 缺失时管理路由返回 `503 management_unavailable`。�
 | `POST /api/v1/data-source-mappings/{id}/validate` | 返回结构化配置问题 |
 | `POST /api/v1/data-source-mappings/{id}/queries` | 解析固定模板并返回有界查询计划 |
 | `POST /api/v1/data-source-mappings/{id}/connection-test` | 执行固定路径、只读连接测试 |
+| `POST /api/v1/data-source-mappings/{id}/connection-test-at-version?expected_version=N` | 仅测试指定版本的活动映射，使用空请求体 |
+
+从列表选定目标后，请将该行的 `id` 和 `version` 传给 `connection-test-at-version`。只接受一个正整数 `expected_version`，格式错误、重复或附加参数返回 `422 validation_failed`。版本与当前映射不符时返回 `409 stale_version`，不发起连接。映射已删除或旧服务不支持此操作时返回 `404`。请重新查询并核对目标，不要自动回退到不带版本的 `connection-test`。版本匹配时使用同一次读取的配置快照，不会锁住并发更新，也不固定外部凭据的值。
 
 创建 Prometheus 映射示例：
 

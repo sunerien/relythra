@@ -330,6 +330,68 @@ func TestRemotePermissionDenialIsAuditedAsDenied(t *testing.T) {
 	}
 }
 
+func TestVersionedConnectionTest(t *testing.T) {
+	t.Parallel()
+
+	const path = "/api/v1/data-source-mappings/" + mappingID + "/connection-test-at-version"
+	for _, tc := range []struct {
+		name, query, body     string
+		status                int
+		code                  string
+		reads, probes, events int
+	}{
+		{"current", "?expected_version=3", "", 200, "", 1, 1, 2},
+		{"stale", "?expected_version=2", "", 409, "stale_version", 1, 0, 1},
+		{"future", "?expected_version=4", "", 409, "stale_version", 1, 0, 1},
+		{"missing", "", "", 422, "validation_failed", 0, 0, 1},
+		{"zero", "?expected_version=0", "", 422, "validation_failed", 0, 0, 1},
+		{"overflow", "?expected_version=99999999999999999999", "", 422, "validation_failed", 0, 0, 1},
+		{"ambiguous", "?expected_version=3&expected_version=2", "", 422, "validation_failed", 0, 0, 1},
+		{"bad encoding", "?expected_version=3&bad=%XX", "", 422, "validation_failed", 0, 0, 1},
+		{"extra", "?expected_version=3&target=other", "", 422, "validation_failed", 0, 0, 1},
+		{"body", "?expected_version=3", "  {\"template_id\":\"private-canary\"}", 422, "validation_failed", 0, 0, 1},
+		{"unauthorized", "?expected_version=3", "", 401, "unauthorized", 0, 0, 1},
+		{"audit unavailable", "?expected_version=3", "", 500, "internal_error", 1, 0, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			recorder := &capturingAuditRecorder{}
+			if tc.name == "audit unavailable" {
+				recorder.err = errors.New("audit unavailable")
+			}
+			repo := &fakeMappingStore{mapping: validPrometheusMapping()}
+			tester := &fakeConnectionTester{result: health.Result{
+				Connectivity: health.ConnectivityConnected, Permission: health.PermissionGranted,
+			}}
+			handler := newMappingTestHandlerWithDependencies(t, repo, tester,
+				mustAuthenticator(t, "management-token-canary"), recorder)
+			request := authenticatedJSONRequest(http.MethodPost, path+tc.query, tc.body)
+			if tc.status == http.StatusUnauthorized {
+				request.Header.Del("Authorization")
+			}
+			response := httptest.NewRecorder()
+			handler.ServeHTTP(response, request)
+			if tc.code != "" {
+				assertErrorResponse(t, response, tc.status, tc.code)
+			} else if response.Code != tc.status || tester.target.PublicSettings.Endpoint != repo.mapping.PublicSettings.Endpoint {
+				t.Fatalf("unexpected connection result, status = %d", response.Code)
+			}
+			if repo.calls != tc.reads || tester.calls != tc.probes || recorder.eventCount() != tc.events {
+				t.Fatalf("reads=%d probes=%d events=%d", repo.calls, tester.calls, recorder.eventCount())
+			}
+			event := recorder.lastEvent(t)
+			if event.Action != audit.ActionConnectionTested || event.ObjectID != mappingID ||
+				strings.Contains(eventText(event), "private-canary") {
+				t.Fatalf("unexpected audit event: %#v", event)
+			}
+			if tc.status == http.StatusConflict && (event.Result != audit.ResultFailed ||
+				event.Parameters["error_code"] != "stale_version" || event.Parameters["source_type"] != "PROMETHEUS") {
+				t.Fatalf("stale test was not audited: %#v", event)
+			}
+			assertAuditParametersAreBounded(t, event.Parameters)
+		})
+	}
+}
+
 func TestSuccessfulConnectionTestIsAudited(t *testing.T) {
 	t.Parallel()
 
