@@ -461,3 +461,8 @@ func (reader *fakeReader) GetEvidenceSummary(context.Context, string) (store.Evi
 	reader.calls++
 	return store.EvidenceSummary{}, reader.err
 }
+
+func (reader *fakeReader) GetNotificationStatus(context.Context, string) (store.ReportNotificationStatus, error) {
+	reader.calls++
+	return store.ReportNotificationStatus{}, reader.err
+}

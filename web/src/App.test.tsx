@@ -68,6 +68,105 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
+describe("report notification status", () => {
+  const path =
+    "/api/v1/investigations/" + investigationID + "/notification-status";
+  const sent = {
+    channel: "FEISHU",
+    message_version: 2,
+    attempt: 3,
+    status: "SENT",
+    updated_at: "2026-01-02T08:00:00+08:00",
+    target_ref: "private target",
+  };
+  const empty = {
+    investigation_id: investigationID,
+    has_matching_report: true,
+    channels: [],
+  };
+  function showStatus() {
+    fireEvent.click(screen.getByRole("button", { name: "查看通知状态" }));
+  }
+
+  it("loads on demand, distinguishes missing reports and records, and refreshes only while open", async () => {
+    const read = vi
+      .fn()
+      .mockResolvedValueOnce(response({ ...empty, has_matching_report: false }))
+      .mockResolvedValueOnce(response(empty))
+      .mockResolvedValueOnce(
+        response({
+          ...empty,
+          channels: [sent, { ...sent, channel: "WECHAT_WORK", status: "FAILED" }],
+        }),
+      );
+    mockAPI({ [path]: read });
+    render(<App />);
+    openInvestigation();
+    await screen.findByText("Checkout API");
+    expect(read).not.toHaveBeenCalled();
+    showStatus();
+    await screen.findByText("暂无与当前调查状态匹配的正式报告。");
+    fireEvent.click(screen.getByRole("button", { name: "刷新通知状态" }));
+    await screen.findByText("正式报告尚无通知记录。");
+    fireEvent.click(screen.getByRole("button", { name: "刷新调查" }));
+    expect(await screen.findByText("飞书")).toBeVisible();
+    expect(screen.getByText("已发送")).toBeVisible();
+    expect(screen.getByText("企业微信")).toBeVisible();
+    expect(screen.getByText("发送失败")).toBeVisible();
+    expect(screen.getAllByText("版本 2 · 第 3 次尝试")).toHaveLength(2);
+    expect(screen.getAllByText("2026-01-02T00:00:00.000Z")).toHaveLength(2);
+    expect(screen.queryByText(/private target/)).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "收起通知状态" }));
+    fireEvent.click(screen.getByRole("button", { name: "刷新调查" }));
+    await screen.findByText("Checkout API");
+    expect(read).toHaveBeenCalledTimes(3);
+    expect(screen.queryByText("飞书")).toBeNull();
+  });
+
+  it.each([
+    ["PENDING", "等待发送"],
+    ["SENDING", "发送中"],
+  ])("shows %s without claiming delivery", async (status, label) => {
+    mockAPI({
+      [path]: async () =>
+        response({ ...empty, channels: [{ ...sent, status }] }),
+    });
+    render(<App />);
+    openInvestigation();
+    showStatus();
+    expect(await screen.findByText(label)).toBeVisible();
+    expect(screen.queryByText("已发送")).toBeNull();
+  });
+
+  it.each([
+    { investigation_id: evidence.id },
+    { has_matching_report: false, channels: [sent] },
+    { channels: null },
+    { channels: [sent, sent] },
+    { channels: [{ ...sent, status: "UNKNOWN" }] },
+    { channels: [{ ...sent, channel: "OTHER" }] },
+    { channels: [{ ...sent, attempt: 0 }] },
+    { channels: [{ ...sent, message_version: 1.5 }] },
+    { channels: [{ ...sent, updated_at: "invalid" }] },
+  ])("rejects invalid status %# and retries independently", async (change) => {
+    const fetchMock = mockAPI({
+      [path]: vi.fn()
+        .mockResolvedValueOnce(response({ ...empty, ...change }))
+        .mockResolvedValueOnce(response({ ...empty, channels: [sent] })),
+    });
+    render(<App />);
+    openInvestigation();
+    showStatus();
+    const retry = await screen.findByRole("button", { name: "重试通知状态" });
+    expect(screen.queryByText("飞书")).toBeNull();
+    expect(screen.getByText("Checkout API")).toBeVisible();
+    fetchMock.mockClear();
+    fireEvent.click(retry);
+    expect(await screen.findByText("已发送")).toBeVisible();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe("investigation refresh", () => {
   const path = "/api/v1/investigations/" + investigationID;
 
