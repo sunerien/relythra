@@ -167,7 +167,7 @@ PR 合并后，维护者必须分别回读 PR 的 `merged` 状态、最终合并
 合并门禁：
 
 - PR 基于最新 `main`，且 `Backend`、`Frontend`、`Compose smoke` 三项严格必需检查全部通过。
-- `Compose smoke` 汇总独立基础冒烟和按 Runtime、慢 SQL 场景拆分的四个演示 runner。每个场景分别执行干净环境链和持久卷链，持久卷初始化与既有卷复跑在同一 runner 顺序执行并复用项目、卷和凭据。矩阵使用 `fail-fast: false`，汇总 Job 使用 `always()` 并显式要求 Backend、Frontend、基础冒烟和两个场景矩阵全部成功；任何失败、取消或跳过都不得通过。每种卷模式下两场景的断言并集及真实观测窗口必须保留，默认本地入口继续顺序执行完整场景。
+- `Compose smoke` 汇总独立基础冒烟和按 Runtime、慢 SQL 场景拆分的四个演示 runner。每个场景分别执行干净环境链和持久卷链，持久卷初始化与既有卷复跑在同一 runner 顺序执行并复用项目、卷和凭据。矩阵使用 `fail-fast: false`，汇总 Job 使用 `always()` 并显式要求 Backend、Frontend、基础冒烟和两个场景矩阵全部成功；任何失败、取消或跳过都不得通过。每种卷模式下两场景的断言并集及真实观测窗口必须保留，默认本地入口继续顺序执行完整场景。各场景上传前校验报告与快照，保留失败诊断。主干完整运行的四份产物和六份报告可用 `scripts/demo_matrix.py run` 复核。
 - `Frontend` 在生产构建后使用 runner 的 Chrome 运行 `make web-browser`。浏览器用例必须使用合成数据并阻止意外页面请求，无需真实凭据或外部服务。
 - 本地验证与远程 CI 分开表述；本地通过不能代替远程结果。
 - 至少一名合适的人类 Reviewer 完成评审，所有 `blocking` 意见关闭。AI Review 只作补充，不能冒充人工 Review。

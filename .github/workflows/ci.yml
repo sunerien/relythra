@@ -91,13 +91,18 @@ jobs:
           RELYTHRA_DEMO_SMOKE_SCENARIO: ${{ matrix.scenario }}
           RELYTHRA_DEMO_ARTIFACT_DIR: ${{ runner.temp }}/relythra-demo-smoke-artifacts
         run: make demo-smoke
+      - name: Verify clean acceptance reports before upload
+        env:
+          SCENARIO: ${{ matrix.scenario }}
+          REPORT_DIR: ${{ runner.temp }}/relythra-demo-smoke-artifacts
+        run: python3 scripts/demo_matrix.py job "$REPORT_DIR" "$SCENARIO" clean "$GITHUB_SHA"
       - name: Preserve demo acceptance reports and failure diagnostics
         if: always() && (steps.demo-smoke.outcome == 'success' || steps.demo-smoke.outcome == 'failure')
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: demo-smoke-artifacts-clean-${{ matrix.scenario }}-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/relythra-demo-smoke-artifacts/
-          if-no-files-found: warn
+          if-no-files-found: error
           retention-days: 3
 
   compose-smoke-persistent:
@@ -117,13 +122,18 @@ jobs:
           RELYTHRA_DEMO_SMOKE_SCENARIO: ${{ matrix.scenario }}
           RELYTHRA_DEMO_ARTIFACT_DIR: ${{ runner.temp }}/relythra-demo-smoke-artifacts
         run: ./scripts/demo-repeat-smoke.sh --persistent-only
+      - name: Verify persistent acceptance reports before upload
+        env:
+          SCENARIO: ${{ matrix.scenario }}
+          REPORT_DIR: ${{ runner.temp }}/relythra-demo-smoke-artifacts
+        run: python3 scripts/demo_matrix.py job "$REPORT_DIR" "$SCENARIO" persistent "$GITHUB_SHA"
       - name: Preserve demo acceptance reports and failure diagnostics
         if: always() && (steps.demo-smoke.outcome == 'success' || steps.demo-smoke.outcome == 'failure')
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: demo-smoke-artifacts-persistent-${{ matrix.scenario }}-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/relythra-demo-smoke-artifacts/
-          if-no-files-found: warn
+          if-no-files-found: error
           retention-days: 3
 
   compose-smoke:
