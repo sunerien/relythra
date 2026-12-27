@@ -24,6 +24,7 @@ func NewPostgres(db *sql.DB) *Postgres {
 }
 
 type CreateDeploymentEventInput struct {
+	RegisterRelease bool
 	ProjectID       string
 	ServiceID       string
 	ReleaseID       string
@@ -120,15 +121,42 @@ func (repository *Postgres) CreateDeploymentEvent(
 		_ = tx.Rollback()
 	}()
 
+	if input.RegisterRelease {
+		if input.SourceSystem != "manual" {
+			return DeploymentEvent{}, false, ErrInvalidInput
+		}
+		// Never update an existing release. An idempotency conflict below
+		// also rolls back a newly inserted release.
+		var active bool
+		if err := tx.QueryRowContext(ctx, `SELECT true FROM services s JOIN projects p ON p.id=s.project_id
+ WHERE s.id=$1 AND p.id=$2 AND s.deleted_at IS NULL AND p.deleted_at IS NULL FOR SHARE OF s,p`, input.ServiceID, input.ProjectID).Scan(&active); errors.Is(err, sql.ErrNoRows) {
+			return DeploymentEvent{}, false, ErrInvalidInput
+		} else if err != nil {
+			return DeploymentEvent{}, false, err
+		}
+		_, err := tx.ExecContext(ctx, `INSERT INTO releases (id,project_id,service_id,version,commit_sha,image_digest,metadata)
+ VALUES($1,$2,$3,$4,$5,NULLIF($6,''),'{"origin":"deployment_registration"}') ON CONFLICT DO NOTHING`, input.ReleaseID, input.ProjectID, input.ServiceID, input.Version, input.CommitSHA, input.ImageDigest)
+		if err != nil {
+			return DeploymentEvent{}, false, err
+		}
+	}
 	var releaseVersion, releaseCommit, releaseDigest string
+	// A Release copied from a deployment is not independent corroboration.
+	var fromDeployment bool
 	if err := tx.QueryRowContext(ctx, `
-		SELECT version, commit_sha, COALESCE(image_digest, '')
-		FROM releases
-		WHERE id = $1 AND service_id = $2 AND project_id = $3
-	`, input.ReleaseID, input.ServiceID, input.ProjectID).Scan(&releaseVersion, &releaseCommit, &releaseDigest); errors.Is(err, sql.ErrNoRows) {
+		SELECT version, commit_sha, COALESCE(image_digest, ''), metadata @> '{"origin":"deployment_registration"}'
+ FROM releases
+		WHERE id = $1 AND service_id = $2 AND project_id = $3 AND (NOT $4 OR deleted_at IS NULL) FOR SHARE
+	`, input.ReleaseID, input.ServiceID, input.ProjectID, input.RegisterRelease).Scan(&releaseVersion, &releaseCommit, &releaseDigest, &fromDeployment); errors.Is(err, sql.ErrNoRows) {
+		if input.RegisterRelease {
+			return DeploymentEvent{}, false, ErrConflict
+		}
 		return DeploymentEvent{}, false, ErrInvalidInput
 	} else if err != nil {
 		return DeploymentEvent{}, false, fmt.Errorf("validate deployment release: %w", err)
+	}
+	if input.RegisterRelease && (input.Version != releaseVersion || input.CommitSHA != releaseCommit || input.ImageDigest != releaseDigest) {
+		return DeploymentEvent{}, false, ErrConflict
 	}
 	conflicts := make([]string, 0, 3)
 	if input.Version != releaseVersion {
@@ -147,7 +175,7 @@ func (repository *Postgres) CreateDeploymentEvent(
 	consistency := "MATCHED"
 	if len(conflicts) > 0 {
 		consistency = "SOURCE_CONFLICT"
-	} else if input.ImageDigest == "" || releaseDigest == "" {
+	} else if input.ImageDigest == "" || releaseDigest == "" || fromDeployment {
 		consistency = "UNVERIFIED"
 	}
 
@@ -207,6 +235,9 @@ func (repository *Postgres) CreateDeploymentEvent(
 		if err != nil {
 			return DeploymentEvent{}, false, fmt.Errorf("read existing deployment event: %w", err)
 		}
+		if input.RegisterRelease && (event.Status != input.Status || event.InstanceCount != input.InstanceCount || !sameRegistrationTime(event.FinishedAt, input.FinishedAt)) {
+			return DeploymentEvent{}, false, ErrConflict
+		}
 		if event.ReleaseID != input.ReleaseID || event.Version != input.Version || event.CommitSHA != input.CommitSHA || event.ImageDigest != input.ImageDigest || !event.StartedAt.Equal(domain.NormalizeTime(input.StartedAt)) {
 			return DeploymentEvent{}, false, ErrConflict
 		}
@@ -230,6 +261,13 @@ func (repository *Postgres) CreateDeploymentEvent(
 		return DeploymentEvent{}, false, fmt.Errorf("commit deployment event transaction: %w", err)
 	}
 	return event, created, nil
+}
+
+func sameRegistrationTime(a, b *time.Time) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return a.Equal(domain.NormalizeTime(*b))
 }
 
 type UpdateDeploymentEventInput struct {
@@ -331,11 +369,13 @@ func (repository *Postgres) UpdateDeploymentEvent(
 		return DeploymentEvent{}, fmt.Errorf("%w: corrected deployment facts are invalid", ErrInvalidInput)
 	}
 	var releaseVersion, releaseCommit, releaseDigest string
+	// A Release copied from a deployment is not independent corroboration.
+	var fromDeployment bool
 	if err := tx.QueryRowContext(ctx, `
-		SELECT version, commit_sha, COALESCE(image_digest, '')
-		FROM releases
+		SELECT version, commit_sha, COALESCE(image_digest, ''), metadata @> '{"origin":"deployment_registration"}'
+ FROM releases
 		WHERE id = $1 AND service_id = $2 AND project_id = $3
-	`, releaseID, current.ServiceID, current.ProjectID).Scan(&releaseVersion, &releaseCommit, &releaseDigest); errors.Is(err, sql.ErrNoRows) {
+	`, releaseID, current.ServiceID, current.ProjectID).Scan(&releaseVersion, &releaseCommit, &releaseDigest, &fromDeployment); errors.Is(err, sql.ErrNoRows) {
 		return DeploymentEvent{}, ErrInvalidInput
 	} else if err != nil {
 		return DeploymentEvent{}, fmt.Errorf("validate corrected deployment release: %w", err)
@@ -357,7 +397,7 @@ func (repository *Postgres) UpdateDeploymentEvent(
 	consistency := "MATCHED"
 	if len(conflicts) > 0 {
 		consistency = "SOURCE_CONFLICT"
-	} else if imageDigest == "" || releaseDigest == "" {
+	} else if imageDigest == "" || releaseDigest == "" || fromDeployment {
 		consistency = "UNVERIFIED"
 	}
 

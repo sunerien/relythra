@@ -2,7 +2,7 @@
 
 Relythra 是一个面向发布后异常排查的只读诊断系统：关联发布与代码变更、指标、日志和运行状态，组织可追溯的根因假设与处理建议。
 
-当前仓库已完成 Issue #2 的工程骨架、Issue #3 的领域持久化契约、Issue #5 的安全数据边界、Issue #4 的数据源映射管理、Issue #7 的诊断评测案例契约、Issue #8 的部署事件接入，以及 Issue #9 的 Grafana 告警接入：Go API 与 Worker、React 健康状态页、PostgreSQL 领域与不可变审计迁移、受签名保护的部署与告警 Webhook、告警去重/Incident/Investigation 创建、人工告警重映射、部署候选查询、只读追溯 API、SecretRef、脱敏、Prompt allowlist、固定查询模板、受限连接测试、Docker Compose 和 CI。Worker 消费 PostgreSQL 持久化采集任务，并对精确映射的 Prometheus、Loki 固定模板执行有界只读查询。Runtime 采集复用同作用域的 Prometheus/Loki 映射，并要求 Runtime 与底层映射授权完整固定模板包；缺少依赖时记录结构化缺口。GitHub Worker 仅在映射授权完整固定模板包且 Investigation 关联有效 DeploymentEvent 候选时，按候选 Commit SHA 执行有界只读采集并持久化证据；缺候选、查询失败或候选超限时写入结构化 Evidence 缺口。Worker 在调查完成时，按慢 SQL、内存增长、配置错误和宿主机资源压力的证明项评级，保存可复算的规则报告。慢 SQL 演示使用受控 GitHub API fixture，可从告警追溯到实际部署、Diff 和候选引用，并用 Chrome 验证空卷及已有卷上的调查页面。Worker 已按有界只读 Agent 状态机执行固定采集。可选模型只能在证明约束下参与候选排序，完整工作台与通知能力仍在开发中。本项目用于演示和验证。
+当前仓库已完成 Issue #2 的工程骨架、Issue #3 的领域持久化契约、Issue #5 的安全数据边界、Issue #4 的数据源映射管理、Issue #7 的诊断评测案例契约、Issue #8 的部署事件接入，以及 Issue #9 的 Grafana 告警接入：Go API 与 Worker、React 健康状态页、PostgreSQL 领域与不可变审计迁移、受签名保护的部署与告警 Webhook、告警去重/Incident/Investigation 创建、人工告警重映射、部署候选查询、只读追溯 API、SecretRef、脱敏、Prompt allowlist、固定查询模板、受限连接测试、Docker Compose 和 CI。Worker 消费 PostgreSQL 持久化采集任务，并对精确映射的 Prometheus、Loki 固定模板执行有界只读查询。Runtime 采集复用同作用域的 Prometheus/Loki 映射，并要求 Runtime 与底层映射授权完整固定模板包；缺少依赖时记录结构化缺口。GitHub Worker 仅在映射授权完整固定模板包且 Investigation 关联有效 DeploymentEvent 候选时，按候选 Commit SHA 执行有界只读采集并持久化证据；缺候选、查询失败或候选超限时写入结构化 Evidence 缺口。Worker 在调查完成时，按慢 SQL、内存增长、配置错误和宿主机资源压力的证明项评级，保存可复算的规则报告。慢 SQL 演示使用受控 GitHub API fixture，可从告警追溯到实际部署、Diff 和候选引用，并用 Chrome 验证空卷及已有卷上的调查页面。Worker 已按有界只读 Agent 状态机执行固定采集。可选模型只能在证明约束下参与候选排序，工作台支持执行追溯、映射检查和人工发布登记，通知发送能力仍在开发中。本项目用于演示和验证。
 
 ## 工具链
 
@@ -31,7 +31,7 @@ RELYTHRA_DATASOURCE_ALLOWED_PORTS=9090 \
 
 - Web：<http://127.0.0.1:5173>
 - API readiness：<http://127.0.0.1:8080/health/ready>
-- API 只读领域端点：`/api/v1/reports/{id}`、`/api/v1/evidence/{id}`、`/api/v1/investigations`、`/api/v1/investigations/{id}`、`/api/v1/investigations/{id}/evidence-summary`、`/api/v1/investigations/{id}/notification-status`、`/api/v1/investigations/{id}/timeline`、`/api/v1/investigations/{id}/diagnosis`、`/api/v1/investigations/{id}/diagnosis/replay`、`/api/v1/investigations/{id}/diagnosis/report`、`/api/v1/deployments/{id}`
+- API 只读领域端点：`/api/v1/reports/{id}`、`/api/v1/evidence/{id}`、`/api/v1/investigations`、`/api/v1/investigations/{id}`、`/api/v1/investigations/{id}/evidence-summary`、`/api/v1/investigations/{id}/agent-activity`、`/api/v1/investigations/{id}/notification-status`、`/api/v1/investigations/{id}/timeline`、`/api/v1/investigations/{id}/diagnosis`、`/api/v1/investigations/{id}/diagnosis/replay`、`/api/v1/investigations/{id}/diagnosis/report`、`/api/v1/deployments/{id}`
 
 Web 首页按开始时间从新到旧列出故障调查，每页 20 条。可组合筛选调查状态、Incident 严重度和服务标识（精确匹配，跨项目可能同名）。点击“查看详情”打开调查，返回列表时保留本次会话中的筛选和页码。列表加载失败时，仍可输入已有 Investigation UUID，或打开 `/?investigation=<uuid>`，可查看固定规则候选、定性置信等级、证据缺口及 UTC 时间线；时间线支持来源/完整度筛选和每页 50 条分页。点击候选的支持/反证引用或时间线项目，查看 Evidence 的查询、参数、观测摘要、完整度和原始来源。只有不带 userinfo 的绝对 HTTP(S) 引用可点击，其他引用保留为文本。
 
@@ -40,6 +40,20 @@ Web 首页按开始时间从新到旧列出故障调查，每页 20 条。可组
 列表只显示登记一致的服务与环境。耗时从调查开始算到结束或本次查询时间，时间倒置时显示未知。部署候选数按关联 Incident 统计，候选关系不证明因果。置信度只取结果状态与调查一致的已保存正式 Report，缺少匹配报告时显示“暂无报告”。它与详情页的实时诊断、按留存输入复算的历史规则报告分别读取。
 
 顶部调查摘要展示项目、服务、环境、调查生命周期和可选关联告警（状态、级别、摘要、UTC 时间及来源）。摘要、诊断和时间线各自读取、独立失败与重试，切换调查隐藏旧数据。`GET /api/v1/investigations/{id}` 不接受查询参数；通过一个数据库语句读取当前登记状态，字段只包含展示所需信息，不返回 labels、annotations、Webhook payload、SecretRef 或数据源配置。`mapping_status` 只描述调查/Incident/告警的实体关联：`MATCHED` 表示服务与环境一致，`NEEDS_MAPPING` 表示缺失，`CONFLICT` 表示记录间不一致或服务不属于项目（隐藏服务与环境，返回 `mapping_conflict`）。无告警时 `alert=null` 并标记 `alert_not_linked`，不伪造告警。实体映射不证明数据源就绪；告警恢复不代表调查已结束或根因已确认。摘要是当前状态，Evidence 仍是独立的历史观测快照。待映射 Grafana 告警按 ADR 0008 不会自动创建 Investigation，本摘要仅能读取已存在的调查，不能代替待映射告警管理入口。
+
+### 配置与发布
+
+在首页选择“配置与发布”，填写已登记的项目 UUID、服务 UUID 和环境标识，确认后再核对当前映射或登记发布。也可从已匹配的调查摘要进入，沿用该调查范围。工作台不创建或修改项目、服务、数据源地址、模板和凭据。
+
+每项管理操作均需单独输入管理令牌。先核对范围与来源，再点“测试连接”并确认。页面只使用返回的映射 ID 与版本调用 `connection-test-at-version`，请求体为空。遇到版本冲突、映射删除或接口不兼容时需重新查询，绝不自动改测其他版本。连接正常只表示固定探测路径可读，不证明业务数据完整。
+
+“登记发布记录”用于补录已结束的部署。为新版本生成 Release ID，或填写已登记的 Release ID 与完全一致的版本、Commit、镜像摘要。填写外部部署 ID、部署状态、实例数及 UTC 起止时间。请保留两个 ID，超时或中断后先核对原记录，若需重试应提交同一组事实。关闭页面只能取消浏览器等待，已提交的记录不会撤销。该操作不会发布软件或重写历史调查。没有独立版本依据时，回执提示缺少独立核验。详见 [ADR 0017](docs/adr/0017-workbench.md)。
+
+### 追溯诊断
+
+在“Agent 执行记录”展开工具调用，按发生顺序核对当前步骤、任务领取次数、最近异常和各次调用的结果。点击观测来源与完整度按钮打开相应证据，再用“返回引用处”返回。运行中可刷新调查，某次读取失败可局部重试。没有工具记录可能表示任务尚未开始或历史调查没有这类审计，不能据此判定诊断成功。
+
+`GET /api/v1/investigations/{id}/agent-activity` 沿用内网单用户读取边界，只接受调查 UUID，不接受查询参数。单次快照最多返回 40 次登记调用。未知调查返回 404。数据不包含工具参数、原始错误、完整模型请求或响应。历史规则报告显示模型弃答或降级原因，导出只保留受控状态与原因，不导出模型候选原文。通知区只展示留存状态，不发送消息。
 
 当调查摘要中的实体映射为 `MATCHED` 时，可以展开“核对数据源映射”。使用可信设备和受信的 HTTPS 站点或本机回环地址，输入单管理员令牌并选择“查询当前映射”。工作台按本次调查的项目 ID、服务 ID 和环境查询活动映射，列出来源、版本、模板数量、凭据引用登记状态及未登记来源。查询不会验证凭据或连接，也不能用当前配置推断历史采集时的配置。
 
@@ -459,7 +473,7 @@ docker compose --file deploy/compose/compose.yaml up --build
 - Web：<http://localhost:3000>
 - API liveness：<http://localhost:8080/health/live>
 - API readiness：<http://localhost:8080/health/ready>
-- API 只读领域端点：`/api/v1/reports/{id}`、`/api/v1/evidence/{id}`、`/api/v1/investigations`、`/api/v1/investigations/{id}`、`/api/v1/investigations/{id}/evidence-summary`、`/api/v1/investigations/{id}/notification-status`、`/api/v1/investigations/{id}/timeline`、`/api/v1/investigations/{id}/diagnosis`、`/api/v1/investigations/{id}/diagnosis/replay`、`/api/v1/investigations/{id}/diagnosis/report`、`/api/v1/deployments/{id}`
+- API 只读领域端点：`/api/v1/reports/{id}`、`/api/v1/evidence/{id}`、`/api/v1/investigations`、`/api/v1/investigations/{id}`、`/api/v1/investigations/{id}/evidence-summary`、`/api/v1/investigations/{id}/agent-activity`、`/api/v1/investigations/{id}/notification-status`、`/api/v1/investigations/{id}/timeline`、`/api/v1/investigations/{id}/diagnosis`、`/api/v1/investigations/{id}/diagnosis/replay`、`/api/v1/investigations/{id}/diagnosis/report`、`/api/v1/deployments/{id}`
 - API 数据源映射：<http://localhost:8080/api/v1/data-source-mappings>
 - Worker metrics：<http://localhost:8081/metrics>
 
@@ -594,7 +608,7 @@ API 不接受原始 PromQL、LogQL、SQL、shell、任意 Header 或任意 HTTP 
 | 方法与路径 | 行为 |
 | --- | --- |
 | `POST /api/v1/deployment-events/webhook` | 验证签名与来源后接收 CI/CD 事件；重复签名返回 `409 replayed_signature` |
-| `POST /api/v1/deployment-events` | 使用管理 Bearer Token 人工登记部署事实 |
+| `POST /api/v1/deployment-events` | 使用管理 Bearer Token 人工登记部署事实，可显式设置 `register_release=true` 同时登记版本 |
 | `PATCH /api/v1/deployment-events/{id}` | 使用期望版本和修正理由登记人工修正，并追加变更历史 |
 | `GET /api/v1/deployment-events/candidates` | 在限定时间窗内返回全部匹配部署候选，不会含糊选择“最近一次” |
 
@@ -622,7 +636,7 @@ make web-browser
 
 最后一步需要在标准路径安装 Google Chrome。先运行 `make web-check` 构建 `web/dist`，再用 `make web-browser` 验证该目录中的静态文件。修改前端后请重新构建。CI 的 `Frontend` 任务在构建后复用 runner 的 Chrome。日常 `make check` 保持原有范围，不要求安装浏览器。
 
-浏览器用例在 1280 和 320 像素宽度下验证服务筛选、键盘打开报告、JSON 导出、证据读取失败后的局部重试、ECharts 渲染和按容器筛选时间线。Node.js 自带的测试运行器配合 `playwright-core` 驱动 Chrome。Vitest 的 jsdom 环境无法验证实际排版和浏览器原生表单校验。测试只提供构建文件和固定的模拟响应，拦截其他页面请求，无需运行 API 或数据库。真实采集与跨服务连通性仍由 Compose 冒烟验证。
+浏览器用例在 1280 和 320 像素宽度下验证服务筛选、按版本测试连接、登记合成发布、工具观测跳转、键盘打开报告、JSON 导出、证据读取失败后的局部重试、ECharts 渲染和按容器筛选时间线。Node.js 自带的测试运行器配合 `playwright-core` 驱动 Chrome。Vitest 的 jsdom 环境无法验证实际排版和浏览器原生表单校验。测试只提供构建文件和固定的模拟响应，拦截其他页面请求，无需运行 API 或数据库。真实采集与跨服务连通性仍由 Compose 冒烟验证。
 
 也可以分别使用 `make fmt`、`make test`、`make build` 和 `make web-check`。前端开发服务器通过以下命令启动，默认监听 Vite 输出中的地址，并将 `/health` 代理到本机 `8080`：
 

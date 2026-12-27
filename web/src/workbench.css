@@ -1,0 +1,87 @@
+.configuration {
+  margin-bottom: 1.2rem;
+}
+.scope-picker,
+.admin-action {
+  margin: 0.8rem 0;
+  padding: clamp(0.75rem, 2vw, 1.4rem);
+  background: #fff;
+  border: 1px solid #ccdcd4;
+  border-radius: 6px;
+  overflow-wrap: anywhere;
+}
+.release-registration {
+  margin-top: 0.75rem;
+}
+.config-grid,
+.admin-submit {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 16rem), 1fr));
+  gap: 1rem;
+  align-items: end;
+}
+.admin-action {
+  width: 100%;
+}
+.admin-action fieldset {
+  min-width: 0;
+  padding: 0;
+  border: none;
+  margin: 0;
+}
+.config-grid label,
+.admin-submit label {
+  display: grid;
+  gap: 0.4rem;
+  font-size: 0.85rem;
+  font-weight: 600;
+  min-width: 0;
+}
+.config-grid input,
+.config-grid select {
+  width: 100%;
+  min-width: 0;
+}
+.admin-submit {
+  margin-top: 1rem;
+  max-width: 38rem;
+}
+.action-result {
+  color: #166744;
+}
+.activity-log {
+  margin: 1.2rem 0 0 0.4rem;
+  border-left: 2px solid #ccdcd4;
+  padding-left: 1.2rem;
+  list-style: none;
+}
+.activity-log li {
+  position: relative;
+  padding: 0 0 1.25rem;
+}
+.activity-log li::before {
+  position: absolute;
+  content: "";
+  left: -1.61rem;
+  top: 0.45rem;
+  width: 0.7rem;
+  height: 0.7rem;
+  border-radius: 50%;
+  background: #166744;
+}
+.activity-log li[data-state="FAILED"]::before {
+  background: #b1482d;
+}
+.activity-log li[data-state="STARTED"]::before {
+  background: #346b9f;
+}
+.observation-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  margin-top: 0.5rem;
+}
+.observation-links button {
+  font-size: 0.8rem;
+  overflow-wrap: anywhere;
+}

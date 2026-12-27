@@ -28,7 +28,8 @@ function response(data: unknown, status = 200) {
   });
 }
 function mockAPI(overrides: Record<string, () => Promise<Response>> = {}) {
-  const fetchMock = vi.fn((input: string) => {
+  const fetchMock = vi.fn((input: string, _options?: RequestInit) => {
+    void _options;
     if (overrides[input]) return overrides[input]();
     if (input === "/health/ready")
       return Promise.resolve(response({ status: "ready" }));
@@ -1829,5 +1830,203 @@ describe("evidence summary", () => {
     expect(
       screen.queryByRole("button", { name: "LOKI 完整 101 条" }),
     ).not.toBeInTheDocument();
+  });
+});
+
+describe("diagnosis workspace", () => {
+  const activityPath =
+    "/api/v1/investigations/" + investigationID + "/agent-activity";
+  const activity = {
+    investigation_id: investigationID,
+    status: "COLLECTING",
+    attempts: 2,
+    failure: "timeout",
+    calls: [
+      {
+        id: investigationID,
+        tool: "query_metric_template",
+        status: "FAILED",
+        failure: "timeout",
+        started_at: investigationContext.started_at,
+        duration_ms: 70,
+        arguments: { password: "private-arguments" },
+        observations: [
+          { id: evidence.id, source: "PROMETHEUS", completeness: "PARTIAL" },
+        ],
+      },
+    ],
+  };
+  it("isolates activity retries, checks ownership and links observations", async () => {
+    const read = vi
+      .fn()
+      .mockResolvedValueOnce(
+        response({ ...activity, investigation_id: evidence.id }),
+      )
+      .mockResolvedValue(response(activity));
+    mockAPI({ [activityPath]: read });
+    render(<App />);
+    openInvestigation();
+    fireEvent.click(
+      await screen.findByRole("button", { name: "查看工具调用" }),
+    );
+    fireEvent.click(
+      await screen.findByRole("button", { name: "重试执行记录" }),
+    );
+    const link = await screen.findByRole("button", {
+      name: "PROMETHEUS · PARTIAL",
+    });
+    expect(screen.getByText(/指标查询/)).toBeVisible();
+    expect(document.body).not.toHaveTextContent("private-arguments");
+    fireEvent.click(link);
+    expect(await screen.findByText(evidence.query_text)).toBeVisible();
+    expect(read).toHaveBeenCalledTimes(2);
+  });
+  it("explains model fallback without rendering arbitrary output", async () => {
+    mockAPI({
+      ["/api/v1/investigations/" + investigationID + "/diagnosis/report"]:
+        async () =>
+          response({
+            ...report,
+            model_review: {
+              status: "degraded",
+              reasons: ["rate_limited"],
+              proposals: ["private-proposal"],
+            },
+          }),
+    });
+    render(<App />);
+    openInvestigation();
+    fireEvent.click(
+      await screen.findByRole("button", { name: "历史规则报告" }),
+    );
+    expect(await screen.findByText(/模型限流/)).toBeVisible();
+    expect(document.body).not.toHaveTextContent("private-proposal");
+    expect(screen.getByRole("button", { name: "导出 JSON" })).toBeVisible();
+  });
+  it("requires an explicit scope and clears it on close", async () => {
+    mockAPI();
+    render(<App />);
+    fireEvent.click(screen.getByRole("button", { name: "配置与发布" }));
+    for (const [label, value] of [
+      ["项目 ID", investigationContext.project.id],
+      ["服务 ID", investigationContext.service.id],
+      ["环境标识", "prod"],
+    ]) {
+      fireEvent.change(screen.getByLabelText(label), { target: { value } });
+    }
+    fireEvent.click(screen.getByRole("button", { name: "确认范围" }));
+    expect(
+      screen.getByRole("button", { name: "核对数据源映射" }),
+    ).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "登记发布记录" }));
+    expect(screen.getByLabelText("Release ID")).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "关闭配置" }));
+    expect(screen.queryByLabelText("Release ID")).toBeNull();
+  });
+  it("registers a release with no credential in the body and verifies the receipt", async () => {
+    const calls = mockAPI({
+      "/api/v1/deployment-events": async () =>
+        response(
+          {
+            id: investigationID,
+            release_id: evidence.id,
+            project_id: investigationContext.project.id,
+            service_id: investigationContext.service.id,
+            environment: "prod",
+            source_system: "manual",
+            source_consistency: "UNVERIFIED",
+            status: "SUCCEEDED",
+          },
+          201,
+        ),
+    });
+    render(<App />);
+    openInvestigation();
+    fireEvent.click(
+      await screen.findByRole("button", { name: "登记发布记录" }),
+    );
+    for (const [label, value] of [
+      ["Release ID", evidence.id],
+      ["外部部署 ID", "deploy-1"],
+      ["发布版本", "v1"],
+      ["Commit SHA", "a".repeat(40)],
+      ["开始时间 UTC", "2026-01-02T04:02"],
+      ["结束时间 UTC", "2026-01-02T04:03"],
+      ["发布登记令牌", "one-use"],
+    ])
+      fireEvent.change(screen.getByLabelText(label), { target: { value } });
+    fireEvent.click(screen.getByRole("button", { name: "确认登记" }));
+    expect(await screen.findByText(/已登记部署/)).toHaveTextContent("缺少独立核验");
+    fireEvent.click(screen.getByRole("button",{name:"生成新 Release ID"}));
+    expect(screen.queryByText(/已登记部署/)).toBeNull();
+    expect(screen.getByLabelText("发布登记令牌")).toHaveValue("");
+    expect(calls).toHaveBeenCalledWith(
+      "/api/v1/deployment-events",
+      expect.objectContaining({
+        method: "POST",
+        credentials: "omit",
+        redirect: "error",
+        body: expect.stringContaining('"register_release":true'),
+      }),
+    );
+    const registration = calls.mock.calls.find(([url]) => url.endsWith("/deployment-events"));
+    expect(registration?.[1]?.body).not.toContain("one-use");
+  });
+  it("uses only the selected version for connection checks", async () => {
+    const target =
+      "/api/v1/data-source-mappings/" +
+      evidence.id +
+      "/connection-test-at-version?expected_version=7";
+    const mapping = {
+      id: evidence.id,
+      source_type: "LOKI",
+      version: 7,
+      secret_status: "configured",
+      templates: [],
+      project_id: investigationContext.project.id,
+      service_id: investigationContext.service.id,
+      environment: "prod",
+    };
+    const url =
+      "/api/v1/data-source-mappings?project_id=" +
+      mapping.project_id +
+      "&service_id=" +
+      mapping.service_id +
+      "&environment=prod&limit=6";
+    const calls = mockAPI({
+      [url]: async () => response({ items: [mapping], next_cursor: "" }),
+      [target]: async () => response({ message: "private-error" }, 409),
+    });
+    render(<App />);
+    openInvestigation();
+    fireEvent.click(
+      await screen.findByRole("button", { name: "核对数据源映射" }),
+    );
+    fireEvent.change(screen.getByLabelText("管理令牌"), {
+      target: { value: "one-use" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "查询当前映射" }));
+    fireEvent.click(
+      await screen.findByRole("button", { name: "测试 LOKI 连接" }),
+    );
+    const token = screen.getByLabelText("连接测试令牌");
+    expect(token).toHaveValue("");
+    fireEvent.change(token, { target: { value: "one-use" } });
+    fireEvent.click(screen.getByRole("button", { name: "确认测试" }));
+    expect(await screen.findByText(/映射版本已变化/)).toBeVisible();
+    expect(calls).toHaveBeenCalledWith(
+      target,
+      expect.objectContaining({
+        method: "POST",
+        redirect: "error",
+        credentials: "omit",
+        headers: { Authorization: "Bearer one-use" },
+      }),
+    );
+    expect(document.body).not.toHaveTextContent("private-error");
+    expect(token).toHaveValue("");
+    expect(
+      calls.mock.calls.filter(([url]) => url.includes("connection-test")),
+    ).toHaveLength(1);
   });
 });
