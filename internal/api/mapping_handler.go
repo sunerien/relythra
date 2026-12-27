@@ -62,6 +62,7 @@ type DeploymentRepository interface {
 }
 
 type Dependencies struct {
+	Notifications           NotificationRepository
 	Reader                  Reader
 	Mappings                MappingRepository
 	Deployments             DeploymentRepository
@@ -893,7 +894,7 @@ func (handler *handler) withManagementAudit(
 	state := &managementAuditState{}
 	r = r.WithContext(context.WithValue(r.Context(), managementAuditContextKey{}, state))
 	// Connection tests take their source only from the stored mapping.
-	if managementAuditAction(r) != audit.ActionConnectionTested {
+	if managementAuditAction(r) != audit.ActionConnectionTested && r.Pattern != retryPath {
 		peekManagementAuditMetadata(r, state)
 	}
 

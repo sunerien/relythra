@@ -2,7 +2,7 @@
 
 Relythra 是一个面向发布后异常排查的只读诊断系统：关联发布与代码变更、指标、日志和运行状态，组织可追溯的根因假设与处理建议。
 
-当前仓库已完成 Issue #2 的工程骨架、Issue #3 的领域持久化契约、Issue #5 的安全数据边界、Issue #4 的数据源映射管理、Issue #7 的诊断评测案例契约、Issue #8 的部署事件接入，以及 Issue #9 的 Grafana 告警接入：Go API 与 Worker、React 健康状态页、PostgreSQL 领域与不可变审计迁移、受签名保护的部署与告警 Webhook、告警去重/Incident/Investigation 创建、人工告警重映射、部署候选查询、只读追溯 API、SecretRef、脱敏、Prompt allowlist、固定查询模板、受限连接测试、Docker Compose 和 CI。Worker 消费 PostgreSQL 持久化采集任务，并对精确映射的 Prometheus、Loki 固定模板执行有界只读查询。Runtime 采集复用同作用域的 Prometheus/Loki 映射，并要求 Runtime 与底层映射授权完整固定模板包；缺少依赖时记录结构化缺口。GitHub Worker 仅在映射授权完整固定模板包且 Investigation 关联有效 DeploymentEvent 候选时，按候选 Commit SHA 执行有界只读采集并持久化证据；缺候选、查询失败或候选超限时写入结构化 Evidence 缺口。Worker 在调查完成时，按慢 SQL、内存增长、配置错误和宿主机资源压力的证明项评级，保存可复算的规则报告。慢 SQL 演示使用受控 GitHub API fixture，可从告警追溯到实际部署、Diff 和候选引用，并用 Chrome 验证空卷及已有卷上的调查页面。Worker 已按有界只读 Agent 状态机执行固定采集。可选模型只能在证明约束下参与候选排序，工作台支持执行追溯、映射检查和人工发布登记，通知发送能力仍在开发中。本项目用于演示和验证。
+当前仓库已完成 Issue #2 的工程骨架、Issue #3 的领域持久化契约、Issue #5 的安全数据边界、Issue #4 的数据源映射管理、Issue #7 的诊断评测案例契约、Issue #8 的部署事件接入，以及 Issue #9 的 Grafana 告警接入：Go API 与 Worker、React 健康状态页、PostgreSQL 领域与不可变审计迁移、受签名保护的部署与告警 Webhook、告警去重/Incident/Investigation 创建、人工告警重映射、部署候选查询、只读追溯 API、SecretRef、脱敏、Prompt allowlist、固定查询模板、受限连接测试、Docker Compose 和 CI。Worker 消费 PostgreSQL 持久化采集任务，并对精确映射的 Prometheus、Loki 固定模板执行有界只读查询。Runtime 采集复用同作用域的 Prometheus/Loki 映射，并要求 Runtime 与底层映射授权完整固定模板包；缺少依赖时记录结构化缺口。GitHub Worker 仅在映射授权完整固定模板包且 Investigation 关联有效 DeploymentEvent 候选时，按候选 Commit SHA 执行有界只读采集并持久化证据；缺候选、查询失败或候选超限时写入结构化 Evidence 缺口。Worker 在调查完成时，按慢 SQL、内存增长、配置错误和宿主机资源压力的证明项评级，保存可复算的规则报告。慢 SQL 演示使用受控 GitHub API fixture，可从告警追溯到实际部署、Diff 和候选引用，并用 Chrome 验证空卷及已有卷上的调查页面。Worker 已按有界只读 Agent 状态机执行固定采集。可选模型只能在证明约束下参与候选排序，工作台支持执行追溯、映射检查和人工发布登记，飞书和企业微信报告通知可单独或同时启用，默认关闭。本项目用于演示和验证。
 
 ## 工具链
 
@@ -53,7 +53,7 @@ Web 首页按开始时间从新到旧列出故障调查，每页 20 条。可组
 
 在“Agent 执行记录”展开工具调用，按发生顺序核对当前步骤、任务领取次数、最近异常和各次调用的结果。点击观测来源与完整度按钮打开相应证据，再用“返回引用处”返回。运行中可刷新调查，某次读取失败可局部重试。没有工具记录可能表示任务尚未开始或历史调查没有这类审计，不能据此判定诊断成功。
 
-`GET /api/v1/investigations/{id}/agent-activity` 沿用内网单用户读取边界，只接受调查 UUID，不接受查询参数。单次快照最多返回 40 次登记调用。未知调查返回 404。数据不包含工具参数、原始错误、完整模型请求或响应。历史规则报告显示模型弃答或降级原因，导出只保留受控状态与原因，不导出模型候选原文。通知区只展示留存状态，不发送消息。
+`GET /api/v1/investigations/{id}/agent-activity` 沿用内网单用户读取边界，只接受调查 UUID，不接受查询参数。单次快照最多返回 40 次登记调用。未知调查返回 404。数据不包含工具参数、原始错误、完整模型请求或响应。历史规则报告显示模型弃答或降级原因，导出只保留受控状态与原因，不导出模型候选原文。读取通知状态不会触发投递。
 
 当调查摘要中的实体映射为 `MATCHED` 时，可以展开“核对数据源映射”。使用可信设备和受信的 HTTPS 站点或本机回环地址，输入单管理员令牌并选择“查询当前映射”。工作台按本次调查的项目 ID、服务 ID 和环境查询活动映射，列出来源、版本、模板数量、凭据引用登记状态及未登记来源。查询不会验证凭据或连接，也不能用当前配置推断历史采集时的配置。
 
@@ -73,9 +73,11 @@ Web 首页按开始时间从新到旧列出故障调查，每页 20 条。可组
 
 在诊断下方展开“正式报告通知”，可查看飞书、企业微信已有的通知记录。每个渠道只展示最高消息版本中尝试次数最大的一条，显示发送状态、版本、尝试序号和记录更新时间（UTC）。已发送不代表已读。页面区分暂无匹配的正式报告、报告尚无通知记录和读取失败。历史规则报告由留存输入复算，无法用它推断通知状态。
 
-通知区默认收起。展开后可单独刷新或重试读取，也会随“刷新调查”更新。所有操作只读，不会发送或重发消息。此功能只展示已存记录，通知投递仍待实现。
+通知区默认收起。展开后可单独刷新或重试读取，也会随“刷新调查”更新。刷新只读取状态。最新一次投递失败且允许重试时，可在本机或 HTTPS 工作台选择对应渠道，输入管理令牌并点击“确认重发”。
 
-`GET /api/v1/investigations/{id}/notification-status` 仅用于本机或可信单用户网络，无需登录。只接受有效调查 UUID，不接受查询参数。未知调查返回 404。响应包含 `investigation_id`、`has_matching_report` 和 `channels`。与列表一致，仅匹配结果状态与调查一致的已保存报告。没有匹配报告时返回 `false` 和空数组，有报告但无记录时返回 `true` 和空数组。渠道记录只含 `channel`、`message_version`、`attempt`、`status` 和 `updated_at`，不返回接收目标、消息、错误详情或幂等键。
+`GET /api/v1/investigations/{id}/notification-status` 仅用于本机或可信单用户网络，无需登录。只接受有效调查 UUID，不接受查询参数。未知调查返回 404。响应包含 `investigation_id`、`has_matching_report` 和 `channels`。与列表一致，仅匹配结果状态与调查一致的已保存报告。没有匹配报告时返回 `false` 和空数组，有报告但无记录时返回 `true` 和空数组。渠道记录默认只含 `channel`、`message_version`、`attempt`、`status` 和 `updated_at`，不返回接收目标、消息、错误详情或幂等键。允许重试的失败记录另含 `can_retry: true`。
+
+管理员用 Bearer 令牌向 `POST /api/v1/investigations/{id}/notification-status/retry` 提交刚读取的渠道、版本和尝试序号，例如 `{"channel":"FEISHU","message_version":1,"attempt":3}`。企业微信使用 `WECHAT_WORK`。202 表示已排队，409 表示记录已变化或不可重试，请刷新核对。无法通过请求指定接收群或修改内容。
 
 在调查摘要下方，“部署候选”按时间线顺序展示本次调查留存的部署快照，每页 5 份。页面显示部署版本、环境、Commit 前缀、部署状态、UTC 起止时间、事件版本与证据完整度。来源冲突时标出与 Release 不一致的字段。点击“查看部署证据”可核对完整事件 ID、Commit、采集时间和原始来源。
 
@@ -131,7 +133,7 @@ GitHub 证据可在提交 Diff 和文件补丁之间切换。文件增删数来�
 | 规则集、阈值或证明策略版本与当前程序不符 | `409 diagnosis_version_unavailable`，不自动加载旧代码 |
 | 清单损坏、证据缺失，或复算的输入引用、映射版本或状态与记录不符 | `500 internal_error`，不返回部分结果 |
 
-从迁移 `000014` 起，新版 Worker 把排名报告、生成审计、输入清单和调查终态放在同一事务内提交。首位候选决定正式报告的置信等级，无合格候选时为 `INCONCLUSIVE`。调查即使因发现信号进入 `COMPLETED`，也可能没有合格的根因假设。报告生成不会发送通知。
+从迁移 `000014` 起，新版 Worker 把排名报告、生成审计、输入清单和调查终态放在同一事务内提交。首位候选决定正式报告的置信等级，无合格候选时为 `INCONCLUSIVE`。调查即使因发现信号进入 `COMPLETED`，也可能没有合格的根因假设。默认不投递通知，启用后仅为新保存的正式报告排队。
 
 复算会逐字段核对保存的排名报告，发现差异返回 `500 internal_error`。这项比较覆盖前三名、证明、引用、缺口、计数与时间线，不验证所有原始信号的历史正文或 JSON 字节排列。仅留存清单的旧调查仍检查输入与分析状态，无法比较历史报告内容。
 
@@ -468,7 +470,7 @@ cp .env.example .env
 docker compose --file deploy/compose/compose.yaml up --build
 ```
 
-`.env.example` 只保存 PostgreSQL 密码文件、管理 Token 文件和演示数据源策略，不包含凭据值。Compose 把两个 Secret 只读挂载给需要的进程；API 入口再以 UID 10001 可读的权限复制到运行时目录。Compose 会等待 PostgreSQL 健康、执行迁移，再启动 API、Worker 和 Web。API 与 Worker 使用同一数据源 allowlist；Worker 需要 PostgreSQL 读写连接以保存采集任务和 Evidence，以及 Prometheus、Loki 的只读数据源凭据。使用 `file:` SecretRef 时须将对应文件只读挂载到 Worker，并在数据源 allowlist 中配置实际主机和端口。首次启动需要拉取镜像并安装依赖，耗时会随网络变化。
+`.env.example` 提供基础配置和可选服务的密钥文件路径示例，不包含凭据值。Compose 把两个 Secret 只读挂载给需要的进程；API 入口再以 UID 10001 可读的权限复制到运行时目录。Compose 会等待 PostgreSQL 健康、执行迁移，再启动 API、Worker 和 Web。API 与 Worker 使用同一数据源 allowlist；Worker 需要 PostgreSQL 读写连接以保存采集任务和 Evidence，以及 Prometheus、Loki 的只读数据源凭据。使用 `file:` SecretRef 时须将对应文件只读挂载到 Worker，并在数据源 allowlist 中配置实际主机和端口。首次启动需要拉取镜像并安装依赖，耗时会随网络变化。
 
 - Web：<http://localhost:3000>
 - API liveness：<http://localhost:8080/health/live>
@@ -488,6 +490,20 @@ docker compose --file deploy/compose/compose.yaml down
 ```bash
 docker compose --file deploy/compose/compose.yaml down --volumes
 ```
+
+### 可选的正式报告通知
+
+默认关闭。启用后，Worker 为新生成的正式报告按渠道排队，独立进程将服务、严重度、置信等级、首要候选类别、调查和事件标识及工作台链接发往指定群。启用前请确认群成员有权接收这些信息。
+
+1. 按上文准备数据库密码和管理令牌。参考 `.env.example`，在 `.env` 设置 `RELYTHRA_NOTIFICATION_ORIGIN`。本机默认端口可用 `http://127.0.0.1:3000`，链接仅能在运行工作台的设备上打开。可信内网需自行提供有访问控制的 HTTPS 入口，使用私有 IP 字面量和可选端口。不要加路径、末尾斜线、查询参数或凭据。从收件设备验证 `/investigations/<调查 UUID>` 可打开。
+2. 飞书设置 `RELYTHRA_FEISHU_TARGET`、`RELYTHRA_FEISHU_KEY_FILE` 和 `RELYTHRA_FEISHU_SIGNING_FILE`。开启机器人签名校验。两个文件分别只放 hook 地址最后一段和独立签名密钥。企业微信设置 `RELYTHRA_WECHAT_WORK_TARGET` 和 `RELYTHRA_WECHAT_WORK_KEY_FILE`，文件只放 URL 中 key 参数的值。密钥文件限制为所有者可读，路径相对于 `deploy/compose/` 或使用绝对路径。不要把完整 URL 或密钥写进环境配置。
+3. 每个 TARGET 用固定群别名，例如 `ops-feishu` 和 `ops-wecom`。切换群必须更换别名，防止积压消息误投。以下命令同时启用两个渠道，单渠道只保留对应的覆盖文件。
+
+```bash
+docker compose -f deploy/compose/compose.yaml -f deploy/compose/feishu.yaml -f deploy/compose/wechat-work.yaml up -d --build
+```
+
+在“正式报告通知”核对各渠道状态。单轮最多尝试三次。超时后群内可能已收到消息，先按消息 ID 核对再重试。关闭渠道时先用启动时的文件组合停止对应通知服务，再移除该渠道覆盖文件重建 Worker。保留队列和历史，详见 [ADR 0018](docs/adr/0018-dual-channel-notifications.md)。
 
 ## 示例业务与观测环境
 
@@ -725,8 +741,8 @@ Worker 的 Loki 自动采集每个模板最多读取一页、20 条日志，固�
 
 ## 配置与数据边界
 
-`.env.example` 只包含本地端口、未跟踪 Secret 文件路径和演示 allowlist，`.env`、`secrets/` 被 Git 忽略。数据库、管理 API 和后续连接器通过 SecretRef 或 Secret 文件注入；不得提交真实密码、Token、私钥或含凭据的连接串。日志、API、审计和模型 Prompt 使用统一脱敏，无法安全处理时拒绝外发。
+`.env.example` 只包含非敏感配置和 Secret 引用示例，`.env`、`secrets/` 被 Git 忽略。数据库、管理 API 和后续连接器通过 SecretRef 或 Secret 文件注入；不得提交真实密码、Token、私钥或含凭据的连接串。日志、API、审计和模型 Prompt 使用统一脱敏，无法安全处理时拒绝外发。
 
 凭据轮换时先撤销旧值，再替换 Secret 文件或环境变量并重启使用它的进程；仅替换文件但保留旧凭据有效不构成完成处置。安全问题请按 [SECURITY.md](SECURITY.md) 的私密流程报告。
 
-诊断系统不自动回滚、重启或扩容。当前已实现单管理员 Token、部署与 Grafana Webhook 签名/重放防护、数据源 allowlist、DNS/IP 锁定、零重定向、固定路径连接测试、以及 Worker 对已映射 Prometheus、Loki 固定模板的真实只读查询和 Evidence 持久化；完整 Runtime 映射授权后 Worker 可执行有界只读 Runtime 采集并持久化 Evidence；GitHub Worker 可按关联 DeploymentEvent 采集代码证据，Compose smoke 通过受控 API fixture 验证 Commit/PR/Diff/依赖 Evidence，不访问公网 GitHub。尚未实现多租户 RBAC、Kubernetes 诊断、通知和公网访问控制。生产数据库角色隔离、通用数据保留期和外部审计留存仍需后续设计。健康检查只反映进程与数据库连通性，不代表业务诊断已经可用。
+诊断系统不自动回滚、重启或扩容。当前已实现单管理员 Token、部署与 Grafana Webhook 签名/重放防护、数据源 allowlist、DNS/IP 锁定、零重定向、固定路径连接测试、以及 Worker 对已映射 Prometheus、Loki 固定模板的真实只读查询和 Evidence 持久化；完整 Runtime 映射授权后 Worker 可执行有界只读 Runtime 采集并持久化 Evidence；GitHub Worker 可按关联 DeploymentEvent 采集代码证据，Compose smoke 通过受控 API fixture 验证 Commit/PR/Diff/依赖 Evidence，不访问公网 GitHub。尚未实现多租户 RBAC、Kubernetes 诊断和公网访问控制。生产数据库角色隔离、通用数据保留期和外部审计留存仍需后续设计。健康检查只反映进程与数据库连通性，不代表业务诊断已经可用。

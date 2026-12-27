@@ -261,6 +261,9 @@ func (repository *Postgres) FinishInvestigationCollectionJob(
 		if err := insertRuleReport(ctx, tx, jobID, snapshot, terminalStatus); err != nil {
 			return false, err
 		}
+		if err := repository.enqueueNotifications(ctx, tx, investigationID); err != nil {
+			return false, err
+		}
 	}
 	result, err := tx.ExecContext(ctx, `
 		UPDATE investigation_collection_jobs

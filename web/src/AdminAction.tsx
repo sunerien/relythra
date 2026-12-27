@@ -6,10 +6,10 @@ import {
   type ReactNode,
 } from "react";
 import { isID, object } from "./investigation";
-import { canInspect, type MappingScope } from "./mappingInspection";
+import { canInspect, secureAdminOrigin, type MappingScope } from "./mappingInspection";
 
 type Action = {
-  scope: MappingScope;
+  scope: MappingScope | "notification";
   path: string;
   credentialLabel: string;
   submitLabel: string;
@@ -21,7 +21,7 @@ type Action = {
   ) => string;
 };
 
-function AdminAction({
+export function AdminAction({
   scope,
   path,
   credentialLabel,
@@ -47,7 +47,9 @@ function AdminAction({
     if (
       !password.current ||
       active.current ||
-      !canInspect(scope, window.location)
+      (scope === "notification"
+        ? !secureAdminOrigin(window.location) || result.ok
+        : !canInspect(scope, window.location))
     )
       return;
     const token = password.current.value;
@@ -65,7 +67,9 @@ function AdminAction({
     active.current = controller;
     setBusy(true);
     setResult({ ok: false, message: "" });
-    const uncertain = payload
+    const uncertain = scope === "notification"
+      ? "无法确认是否已排队，请先刷新通知状态，避免重复投递。"
+      : payload
       ? "无法确认登记结果。请核对记录，重试时沿用相同的发布与部署 ID。"
       : "未能完成连接测试，请核对配置后重试。";
     const timeout = window.setTimeout(() => controller.abort(), 15000);
@@ -86,6 +90,8 @@ function AdminAction({
       });
       if (active.current !== controller) return;
       if (res.status === 401) return fail("管理令牌未通过验证，请重新输入。");
+      if (scope === "notification" && res.status === 409)
+        return fail("通知状态已变化或不可重试，请刷新通知状态。");
       if (res.status === 409)
         return fail(
           payload
@@ -122,7 +128,7 @@ function AdminAction({
         if (result.message) setResult({ ok: false, message: "" });
       }}
     >
-      <fieldset disabled={busy}>
+      <fieldset disabled={busy || (scope === "notification" && result.ok)}>
         {children}
         <div className="admin-submit">
           <label>

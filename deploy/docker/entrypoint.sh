@@ -16,10 +16,24 @@ if [ "${RELYTHRA_DATABASE_PASSWORD_REF:-}" = "file:${source_database_secret}" ] 
    [ "${RELYTHRA_ADMIN_TOKEN_REF:-}" = "file:${source_management_secret}" ] ||
    [ "${RELYTHRA_GRAFANA_WEBHOOK_SECRET_REF:-}" = "file:${source_grafana_secret}" ] ||
    [ "${RELYTHRA_MODEL_TOKEN_REF:-}" = "file:${source_model_secret}" ] ||
+   [ "${RELYTHRA_NOTIFICATION_KEY_REF:-}" = "file:/run/secrets/notification_key" ] ||
    [ -f "${source_observability_secret}" ]; then
   mkdir -p /run/relythra-secrets
   chown root:relythra /run/relythra-secrets
   chmod 0710 /run/relythra-secrets
+fi
+
+if [ "${RELYTHRA_NOTIFICATION_KEY_REF:-}" = "file:/run/secrets/notification_key" ]; then
+  cp /run/secrets/notification_key /run/relythra-secrets/notification_key
+  chown relythra:relythra /run/relythra-secrets/notification_key
+  chmod 0400 /run/relythra-secrets/notification_key
+  export RELYTHRA_NOTIFICATION_KEY_REF=file:/run/relythra-secrets/notification_key
+  if [ "${RELYTHRA_FEISHU_SIGNING_REF:-}" = "file:/run/secrets/notification_signing" ]; then
+    cp /run/secrets/notification_signing /run/relythra-secrets/notification_signing
+    chown relythra:relythra /run/relythra-secrets/notification_signing
+    chmod 0400 /run/relythra-secrets/notification_signing
+    export RELYTHRA_FEISHU_SIGNING_REF=file:/run/relythra-secrets/notification_signing
+  fi
 fi
 
 if [ "${RELYTHRA_MODEL_TOKEN_REF:-}" = "file:${source_model_secret}" ]; then

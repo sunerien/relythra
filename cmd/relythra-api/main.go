@@ -150,6 +150,7 @@ func newConfiguredHandlerWithAuditRecorderFactory(
 	}
 	repository := store.NewPostgres(db)
 	dependencies := api.Dependencies{
+		Notifications:           repository,
 		Reader:                  repository,
 		Deployments:             repository,
 		AdminAuthenticator:      api.ManagementUnavailableAuthenticator{},

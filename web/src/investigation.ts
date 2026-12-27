@@ -424,6 +424,7 @@ export function parseNotificationStatus(value: unknown) {
       channel,
       version,
       attempt,
+      canRetry: row.can_retry === true,
       status: choice(row.status, [
         "PENDING",
         "SENDING",

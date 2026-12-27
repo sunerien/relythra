@@ -91,6 +91,30 @@ describe("report notification status", () => {
     fireEvent.click(screen.getByRole("button", { name: "查看通知状态" }));
   }
 
+  it("requires a separate token and retries only the failed channel and attempt", async () => {
+    const send = path + "/retry";
+    const fetchMock = mockAPI({
+      [path]: async () => response({ ...empty, channels: [
+        sent, { ...sent, channel: "WECHAT_WORK", status: "FAILED", can_retry: true },
+      ] }),
+      [send]: async () => response({ channel: "WECHAT_WORK", message_version: 2, attempt: 4, status: "PENDING" }, 202),
+    });
+    render(<App />);
+    openInvestigation();
+    showStatus();
+    fireEvent.click(await screen.findByRole("button", { name: "重试企业微信通知" }));
+    expect(screen.queryByText("重试飞书通知")).toBeNull();
+    const input = screen.getByLabelText("企业微信重试令牌");
+    fireEvent.change(input, { target: { value: "ephemeral" } });
+    fireEvent.click(screen.getByRole("button", { name: "确认重发" }));
+    await screen.findByText(/已排队/);
+    expect(input).toHaveValue("");
+    const calls = fetchMock.mock.calls.filter(([url]) => url === send);
+    expect(calls).toHaveLength(1);
+    expect(calls[0][1]).toMatchObject({ method: "POST", redirect: "error", headers: { Authorization: "Bearer ephemeral" } });
+    expect(JSON.parse(String(calls[0][1]?.body))).toEqual({ channel: "WECHAT_WORK", message_version: 2, attempt: 3 });
+  });
+
   it("loads on demand, distinguishes missing reports and records, and refreshes only while open", async () => {
     const read = vi
       .fn()

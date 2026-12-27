@@ -12,11 +12,13 @@ import (
 	"github.com/Weiki886/relythra/internal/diagnosis"
 	"github.com/Weiki886/relythra/internal/domain"
 	"github.com/Weiki886/relythra/internal/evidence"
+	"github.com/Weiki886/relythra/internal/notify"
 	"github.com/jackc/pgx/v5/pgconn"
 )
 
 type Postgres struct {
-	db *sql.DB
+	db      *sql.DB
+	targets []notify.Target
 }
 
 func NewPostgres(db *sql.DB) *Postgres {

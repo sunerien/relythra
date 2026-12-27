@@ -51,6 +51,17 @@ jobs:
           path: ${{ runner.temp }}/relythra-pairs-*/
           if-no-files-found: error
           retention-days: 3
+      - name: Validate opt-in notification channels
+        env:
+          RELYTHRA_POSTGRES_PASSWORD_FILE: /dev/null
+          RELYTHRA_MANAGEMENT_TOKEN_FILE: /dev/null
+          RELYTHRA_NOTIFICATION_ORIGIN: http://127.0.0.1:3000
+          RELYTHRA_FEISHU_TARGET: ops-feishu
+          RELYTHRA_FEISHU_KEY_FILE: /dev/null
+          RELYTHRA_FEISHU_SIGNING_FILE: /dev/null
+          RELYTHRA_WECHAT_WORK_TARGET: ops-wecom
+          RELYTHRA_WECHAT_WORK_KEY_FILE: /dev/null
+        run: docker compose -f deploy/compose/compose.yaml -f deploy/compose/feishu.yaml -f deploy/compose/wechat-work.yaml config --quiet
       - name: Validate optional model configuration
         env:
           RELYTHRA_POSTGRES_PASSWORD_FILE: /dev/null

@@ -8,13 +8,17 @@ export type MappingScope = {
 
 export const mappingSources = ["GITHUB", "GRAFANA", "PROMETHEUS", "LOKI", "RUNTIME"];
 
+export function secureAdminOrigin(location: Pick<Location, "protocol" | "hostname">) {
+  const local = ["localhost", "127.0.0.1", "[::1]"].includes(location.hostname);
+  return location.protocol === "https:" || (location.protocol === "http:" && local);
+}
+
 export function canInspect(
   scope: MappingScope,
   location: Pick<Location, "protocol" | "hostname">,
 ) {
-  const local = ["localhost", "127.0.0.1", "[::1]"].includes(location.hostname);
   return (
-    (location.protocol === "https:" || (location.protocol === "http:" && local)) &&
+    secureAdminOrigin(location) &&
     isID(scope.project_id) &&
     isID(scope.service_id) &&
     /^[a-z0-9][a-z0-9-]{0,31}$/.test(scope.environment)
