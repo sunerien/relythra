@@ -439,6 +439,115 @@ func fixtureAlertInput(fixture storeFixture, fingerprint string) GrafanaAlertInp
 	}
 }
 
+func TestIngestGrafanaAlertStableWindow(t *testing.T) {
+	db := openStoreTestDB(t)
+	ctx := t.Context()
+	fixture := insertStoreFixture(t, ctx, db, "grafana-unmapped")
+	other := insertStoreFixture(t, ctx, db, "another-project")
+	repo := NewPostgres(db)
+	filter := mustGrafanaEvidenceFilter(t)
+	// The deployment is in range of T but not of the four-minute-earlier retry.
+	deployment := fixture.deploymentInput("window-edge")
+	deployment.StartedAt = fixture.startedAt.Add(30 * time.Minute)
+	deployment.FinishedAt = pointerTo(deployment.StartedAt.Add(time.Minute))
+	if _, _, err := repo.CreateDeploymentEvent(ctx, deployment); err != nil {
+		t.Fatal(err)
+	}
+	input := fixtureAlertInput(fixture, "stable-window")
+	at := func(offset time.Duration) GrafanaAlertInput {
+		in := input
+		in.StartsAt = fixture.startedAt.Add(offset)
+		in.SourceTimezone = "Z"
+		in.SourceTimeText = in.StartsAt.Format(time.RFC3339Nano)
+		return in
+	}
+	first := at(0)
+	first.SourceTimezone = "+08:00"
+	first.SourceTimeText = first.StartsAt.In(time.FixedZone("", 8*3600)).Format(time.RFC3339Nano)
+	isolated := at(0)
+	isolated.ProjectSlug = "another-project"
+	batch := []GrafanaAlertInput{first, at(-4 * time.Minute), at(-8 * time.Minute), at(0), isolated}
+	got, err := repo.IngestGrafanaAlerts(ctx, batch, "out-of-order", filter)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != len(batch) {
+		t.Fatalf("got %d results, want %d", len(got), len(batch))
+	}
+	for _, i := range []int{0, 2, 4} {
+		if !got[i].Created || got[i].InvestigationID == "" {
+			t.Fatalf("expected new investigation at index %d", i)
+		}
+	}
+	if got[4].Alert.ProjectID != other.projectID || got[2].Alert.ID == got[0].Alert.ID {
+		t.Fatal("distinct occurrences or projects shared an alert")
+	}
+	if got[0].DeploymentCount != 1 || got[1].DeploymentCount != 1 || got[2].DeploymentCount != 0 {
+		t.Fatal("deployment window moved with a duplicate")
+	}
+	for _, i := range []int{1, 3} {
+		if !got[i].Duplicate || got[i].Alert.ID != got[0].Alert.ID || got[i].IncidentID != got[0].IncidentID || got[i].InvestigationID != got[0].InvestigationID {
+			t.Fatalf("delivery %d did not reuse the original occurrence", i)
+		}
+	}
+	var start time.Time
+	var zone, source string
+	var deliveries int
+	if err := db.QueryRowContext(ctx, `
+		SELECT starts_at, source_timezone, source_time_text,
+		       (SELECT count(*) FROM alert_deliveries WHERE alert_id = alerts.id)
+		FROM alerts WHERE id = $1`, got[0].Alert.ID).Scan(&start, &zone, &source, &deliveries); err != nil {
+		t.Fatal(err)
+	}
+	if !start.Equal(first.StartsAt) || zone != first.SourceTimezone || source != first.SourceTimeText || deliveries != 3 {
+		t.Fatalf("anchor %v %s %s, deliveries %d", start, zone, source, deliveries)
+	}
+
+	// At equal distance prefer the earlier start. Otherwise prefer the closest.
+	overlap := []GrafanaAlertInput{at(-4 * time.Minute), at(-3 * time.Minute), at(5 * time.Minute), at(5*time.Minute + time.Microsecond)}
+	matches, err := repo.IngestGrafanaAlerts(ctx, overlap, "overlap", filter)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if matches[0].Alert.ID != got[2].Alert.ID || matches[1].Alert.ID != got[0].Alert.ID ||
+		matches[2].Alert.ID != got[0].Alert.ID || !matches[3].Created {
+		t.Fatal("overlap or upper boundary selected the wrong occurrence")
+	}
+}
+
+func TestIngestGrafanaAlertLegacyShiftedStart(t *testing.T) {
+	db := openStoreTestDB(t)
+	ctx := t.Context()
+	fixture := insertStoreFixture(t, ctx, db, "grafana-unmapped")
+	repo := NewPostgres(db)
+	filter := mustGrafanaEvidenceFilter(t)
+	in := fixtureAlertInput(fixture, "legacy-window")
+	first, err := repo.IngestGrafanaAlerts(ctx, []GrafanaAlertInput{in}, "legacy", filter)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Older versions moved starts_at without changing the original idempotency key.
+	if _, err := db.ExecContext(ctx, `UPDATE alerts SET starts_at = starts_at - interval '8 minutes' WHERE id = $1`, first[0].Alert.ID); err != nil {
+		t.Fatal(err)
+	}
+	earlier := in
+	earlier.StartsAt = in.StartsAt.Add(-13 * time.Minute)
+	outside := earlier
+	outside.StartsAt = earlier.StartsAt.Add(-time.Microsecond)
+	// The original key must also win against a closer, newer occurrence.
+	newer := in
+	newer.StartsAt = in.StartsAt.Add(time.Minute)
+	replay, err := repo.IngestGrafanaAlerts(ctx, []GrafanaAlertInput{in, earlier, outside, newer, in}, "legacy-retry", filter)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !replay[0].Duplicate || replay[0].InvestigationID != first[0].InvestigationID ||
+		replay[1].Alert.ID != first[0].Alert.ID || !replay[2].Created ||
+		!replay[3].Created || replay[4].Alert.ID != first[0].Alert.ID {
+		t.Fatal("legacy key or lower window boundary failed")
+	}
+}
+
 func TestIngestGrafanaAlertDeduplicatesConcurrentFingerprints(t *testing.T) {
 	db := openStoreTestDB(t)
 	ctx := context.Background()
