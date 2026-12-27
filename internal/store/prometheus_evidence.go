@@ -37,6 +37,9 @@ func (repository *Postgres) PersistPrometheusEvidence(
 		return Evidence{}, false, fmt.Errorf("begin Prometheus evidence: %w", err)
 	}
 	defer tx.Rollback()
+	if err := guardAgent(ctx, tx, meta.InvestigationID); err != nil {
+		return Evidence{}, false, err
+	}
 
 	var serviceID sql.NullString
 	err = tx.QueryRowContext(ctx, `
@@ -65,7 +68,7 @@ func (repository *Postgres) PersistPrometheusEvidence(
 	if err != nil {
 		return Evidence{}, false, err
 	}
-	if err := tx.Commit(); err != nil {
+	if err := commitGuarded(ctx, tx, meta.InvestigationID); err != nil {
 		return Evidence{}, false, fmt.Errorf("commit Prometheus Evidence: %w", err)
 	}
 	return item, created, nil

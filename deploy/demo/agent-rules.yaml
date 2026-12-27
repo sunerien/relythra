@@ -1,0 +1,24 @@
+groups:
+  - name: relythra-agent
+    rules:
+      - alert: RelythraAgentTransitionFailed
+        expr: relythra_agent_transitions_5m{to="FAILED"} > 0
+        labels: {severity: warning}
+        annotations:
+          summary: "An investigation entered FAILED from {{ $labels.from }}"
+      - alert: RelythraAgentToolFailed
+        expr: relythra_agent_tool_calls_5m{status="FAILED"} > 0
+        labels: {severity: warning}
+        annotations:
+          summary: "A {{ $labels.tool }} call failed in the last five minutes"
+      - alert: RelythraAgentLeaseStalled
+        expr: relythra_agent_expired_leases > 0
+        labels: {severity: warning}
+        annotations:
+          summary: "Collection has not reclaimed an expired lease"
+      - alert: RelythraAgentAuditUnavailable
+        expr: relythra_agent_audit_available == 0 or up{job="relythra-worker"} == 0
+        for: 1m
+        labels: {severity: warning}
+        annotations:
+          summary: "Worker or agent audit metrics unavailable"

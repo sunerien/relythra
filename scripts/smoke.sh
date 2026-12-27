@@ -279,6 +279,8 @@ grep --fixed-strings '"field":"runtime_labels.project"' "${runtime_validation_re
 
 curl --fail --silent --show-error "http://localhost:${RELYTHRA_WORKER_PORT}/metrics" \
   | grep --fixed-strings 'relythra_worker_heartbeat_timestamp_seconds'
+curl --fail --silent --show-error "http://localhost:${RELYTHRA_WORKER_PORT}/metrics" \
+  | grep --fixed-strings 'relythra_agent_audit_available 1'
 curl --fail --silent --show-error "http://localhost:${RELYTHRA_WEB_PORT}/" \
   | grep --fixed-strings '<title>Relythra</title>'
 

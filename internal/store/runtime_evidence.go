@@ -45,6 +45,9 @@ func (repository *Postgres) PersistRuntimeEvidence(
 		return nil, nil, fmt.Errorf("begin runtime Evidence batch: %w", err)
 	}
 	defer tx.Rollback()
+	if err := guardAgent(ctx, tx, meta.InvestigationID); err != nil {
+		return nil, nil, err
+	}
 
 	var serviceID sql.NullString
 	err = tx.QueryRowContext(ctx, `
@@ -89,7 +92,7 @@ func (repository *Postgres) PersistRuntimeEvidence(
 		items = append(items, item)
 		created = append(created, inserted)
 	}
-	if err := tx.Commit(); err != nil {
+	if err := commitGuarded(ctx, tx, meta.InvestigationID); err != nil {
 		return nil, nil, fmt.Errorf("commit runtime Evidence batch: %w", err)
 	}
 	return items, created, nil

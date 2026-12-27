@@ -94,7 +94,14 @@ func TestCollectionWorkerLokiPostgresRetryPreservesEvidenceAndCompletesLease(t *
 			t.Fatalf("attempt=%d Loki evidence=%d, want one immutable snapshot across retries", attempt, lokiEvidence)
 		}
 	}
-	if len(lokiConnector.calls) != 2 {
-		t.Fatalf("Loki calls=%d, want both collection attempts", len(lokiConnector.calls))
+	var succeeded, failed, linked int
+	if err := db.QueryRow(`SELECT count(*) FILTER (WHERE status='SUCCEEDED'),count(*) FILTER (WHERE status='FAILED' AND error_code='prometheus_timeout'),
+ count(*) FILTER (WHERE completed_at IS NOT NULL AND duration_ms>=0 AND raw_reference='evidence:'||(result_summary->'evidence_ids'->>0)
+ AND EXISTS(SELECT 1 FROM evidence e WHERE e.tool_call_id=t.id AND e.investigation_id=t.investigation_id))
+ FROM tool_calls t WHERE investigation_id=$1 AND query_text IS NULL AND error_message IS NULL`, alerts[0].InvestigationID).Scan(&succeeded, &failed, &linked); err != nil || succeeded != 2 || failed != 1 || linked != 3 {
+		t.Fatalf("tool audit success=%d failed=%d linked=%d err=%v", succeeded, failed, linked, err)
+	}
+	if len(lokiConnector.calls) != 1 {
+		t.Fatalf("Loki calls=%d, want only one successful read across retries", len(lokiConnector.calls))
 	}
 }

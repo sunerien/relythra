@@ -129,6 +129,7 @@ services:
     command: [--config.file=/etc/prometheus/prometheus.yaml, --storage.tsdb.path=/prometheus, --storage.tsdb.retention.time=24h, --storage.tsdb.retention.size=256MB, --query.timeout=10s, --query.max-samples=100000]
     volumes:
       - ../demo/prometheus.yaml:/etc/prometheus/prometheus.yaml:ro
+      - ../demo/agent-rules.yaml:/etc/prometheus/agent-rules.yaml:ro
       - prometheus-data:/prometheus
     networks: [telemetry, observation-backend]
     healthcheck:

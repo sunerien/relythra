@@ -350,8 +350,8 @@ func TestCollectionWorkerHonorsGitHubRateLimitRetryMetadata(t *testing.T) {
 	repository := &githubCollectionRepositoryFake{collectionRepositoryFake: &collectionRepositoryFake{
 		context: investigation, mappings: []store.DataSourceMapping{validCollectionGitHubMapping()},
 	}, candidates: []store.DeploymentEvent{candidate}}
-	reset := time.Now().UTC().Add(3 * time.Hour).Truncate(time.Second)
-	connector := &githubCollectionFake{err: &githubconnector.QueryError{Category: githubconnector.ErrorRateLimited, RetryAfter: 2 * time.Hour, RateLimitReset: reset}}
+	reset := time.Now().UTC().Add(3 * time.Minute).Truncate(time.Second)
+	connector := &githubCollectionFake{err: &githubconnector.QueryError{Category: githubconnector.ErrorRateLimited, RetryAfter: 2 * time.Minute, RateLimitReset: reset}}
 	filter, _ := redact.NewFilter()
 	processor, err := worker.NewCollectionProcessor(repository, &collectionPrometheusFake{result: validCollectionPrometheusResult()}, collectionSecretResolverFake{}, filter, worker.CollectionOptions{GitHubConnector: connector})
 	if err != nil {
@@ -363,6 +363,10 @@ func TestCollectionWorkerHonorsGitHubRateLimitRetryMetadata(t *testing.T) {
 	wantDelay := reset.Sub(time.Now().UTC())
 	if repository.retryDelay < wantDelay-time.Second || repository.retryDelay > wantDelay+time.Second {
 		t.Fatalf("retry delay=%s, want near Retry-After/RateLimitReset %s", repository.retryDelay, wantDelay)
+	}
+	connector.err = &githubconnector.QueryError{Category: githubconnector.ErrorRateLimited, RetryAfter: 2 * time.Hour}
+	if err := processor.Process(context.Background(), validCollectionJob()); err == nil || repository.retryCalls != 1 || repository.retryCode != "agent_budget_exhausted" {
+		t.Fatal("retry would outlive the investigation")
 	}
 }
 

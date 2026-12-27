@@ -85,6 +85,9 @@ func TestDomainSchemaMigratesAndRollsBack(t *testing.T) {
 	`, failureFixture.incidentID, failureFixture.serviceID).Scan(&rollbackInvestigationID); err != nil {
 		t.Fatalf("insert investigation for failure-transition rollback check: %v", err)
 	}
+	if err := goose.DownToContext(ctx, db, ".", 14); err != nil {
+		t.Fatal(err)
+	}
 	if err := goose.DownContext(ctx, db, "."); err != nil {
 		t.Fatalf("roll back rule report migration: %v", err)
 	}
@@ -107,6 +110,9 @@ func TestDomainSchemaMigratesAndRollsBack(t *testing.T) {
 		WHERE investigation_id=$1 AND status='COMPLETED'
 	`, rollbackInvestigationID).Scan(&unknown); err != nil || !unknown {
 		t.Fatalf("legacy completion lost or backfilled: unknown=%v err=%v", unknown, err)
+	}
+	if err := goose.DownToContext(ctx, db, ".", 14); err != nil {
+		t.Fatal(err)
 	}
 	if err := goose.DownContext(ctx, db, "."); err != nil {
 		t.Fatalf("roll back rule report migration: %v", err)
@@ -241,6 +247,9 @@ func TestDomainSchemaMigratesAndRollsBack(t *testing.T) {
 	var count int
 
 	assertGrafanaEvidenceSource(t, ctx, db, true)
+	if err := goose.DownToContext(ctx, db, ".", 14); err != nil {
+		t.Fatal(err)
+	}
 	if err := goose.DownContext(ctx, db, "."); err != nil {
 		t.Fatalf("roll back rule report migration: %v", err)
 	}

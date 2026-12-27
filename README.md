@@ -2,7 +2,7 @@
 
 Relythra 是一个面向发布后异常排查的只读诊断系统：关联发布与代码变更、指标、日志和运行状态，组织可追溯的根因假设与处理建议。
 
-当前仓库已完成 Issue #2 的工程骨架、Issue #3 的领域持久化契约、Issue #5 的安全数据边界、Issue #4 的数据源映射管理、Issue #7 的诊断评测案例契约、Issue #8 的部署事件接入，以及 Issue #9 的 Grafana 告警接入：Go API 与 Worker、React 健康状态页、PostgreSQL 领域与不可变审计迁移、受签名保护的部署与告警 Webhook、告警去重/Incident/Investigation 创建、人工告警重映射、部署候选查询、只读追溯 API、SecretRef、脱敏、Prompt allowlist、固定查询模板、受限连接测试、Docker Compose 和 CI。Worker 消费 PostgreSQL 持久化采集任务，并对精确映射的 Prometheus、Loki 固定模板执行有界只读查询。Runtime 采集复用同作用域的 Prometheus/Loki 映射，并要求 Runtime 与底层映射授权完整固定模板包；缺少依赖时记录结构化缺口。GitHub Worker 仅在映射授权完整固定模板包且 Investigation 关联有效 DeploymentEvent 候选时，按候选 Commit SHA 执行有界只读采集并持久化证据；缺候选、查询失败或候选超限时写入结构化 Evidence 缺口。Worker 在调查完成时，按慢 SQL、内存增长、配置错误和宿主机资源压力的证明项评级，保存可复算的规则报告。慢 SQL 演示使用受控 GitHub API fixture，可从告警追溯到实际部署、Diff 和候选引用，并用 Chrome 验证空卷及已有卷上的调查页面。Agent、完整工作台与通知能力仍在开发中。本项目用于演示和验证。
+当前仓库已完成 Issue #2 的工程骨架、Issue #3 的领域持久化契约、Issue #5 的安全数据边界、Issue #4 的数据源映射管理、Issue #7 的诊断评测案例契约、Issue #8 的部署事件接入，以及 Issue #9 的 Grafana 告警接入：Go API 与 Worker、React 健康状态页、PostgreSQL 领域与不可变审计迁移、受签名保护的部署与告警 Webhook、告警去重/Incident/Investigation 创建、人工告警重映射、部署候选查询、只读追溯 API、SecretRef、脱敏、Prompt allowlist、固定查询模板、受限连接测试、Docker Compose 和 CI。Worker 消费 PostgreSQL 持久化采集任务，并对精确映射的 Prometheus、Loki 固定模板执行有界只读查询。Runtime 采集复用同作用域的 Prometheus/Loki 映射，并要求 Runtime 与底层映射授权完整固定模板包；缺少依赖时记录结构化缺口。GitHub Worker 仅在映射授权完整固定模板包且 Investigation 关联有效 DeploymentEvent 候选时，按候选 Commit SHA 执行有界只读采集并持久化证据；缺候选、查询失败或候选超限时写入结构化 Evidence 缺口。Worker 在调查完成时，按慢 SQL、内存增长、配置错误和宿主机资源压力的证明项评级，保存可复算的规则报告。慢 SQL 演示使用受控 GitHub API fixture，可从告警追溯到实际部署、Diff 和候选引用，并用 Chrome 验证空卷及已有卷上的调查页面。Worker 已按有界只读 Agent 状态机执行固定采集。模型候选、完整工作台与通知能力仍在开发中。本项目用于演示和验证。
 
 ## 工具链
 
@@ -506,6 +506,14 @@ docker compose --file deploy/compose/compose.yaml run --rm migrate down
 `down` 会回滚一个版本，执行前应确认影响。领域迁移的 `down` 会删除领域表和其中的数据，只允许用于隔离的本地或测试环境。API 启动不会自动迁移。
 
 上述领域读取端点返回统一请求 ID 和错误包络。数据库为空或资源不存在时返回 `404`，路径 ID 非法时在查询数据库前返回 `400`。资源接入仍使用专用部署与告警入口，读取不会创建资源或触发采集。
+
+## 只读 Agent 执行与审计
+
+首次部署这一版时先排空旧 Worker，执行迁移 `000015_agent_execution.sql`，再更新 API 与 Worker。调查使用 60 秒租约，每 20 秒续租，首次领取后最多运行 15 分钟。一次调查最多领取 5 次、执行 40 次只读工具调用，采集上限为 100 条证据。拒绝任意查询和付费模型调用。终态不重开。
+
+按 [ADR 0015](docs/adr/0015-agent-execution.md) 检查工具参数、调用耗时、失败码、证据归属和回退条件。Worker 的 `/metrics` 提供五分钟状态转换和调用结果统计。演示环境中使用 `promtool check config deploy/demo/prometheus.yaml` 校验告警规则。审计不可用时先检查数据库和迁移版本，避免反复重放告警。
+
+配置独立的 `RELYTHRA_TEST_DATABASE_URL` 后运行 `go test -race -count=1 ./internal/worker ./internal/store ./migrations`，覆盖过期重领、旧租约隔离、取消、审计、预算和迁移。该命令会在临时 schema 中写入夹具和验证回退，禁止指向共享库。
 
 ## 数据源映射管理 API
 

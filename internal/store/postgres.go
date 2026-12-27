@@ -714,11 +714,14 @@ func (repository *Postgres) TransitionInvestigation(
 		_ = tx.Rollback()
 	}()
 
+	if err := guardAgent(ctx, tx, id); err != nil {
+		return Investigation{}, err
+	}
 	var currentStatus string
 	var currentVersion int64
 	if err := tx.QueryRowContext(ctx, `
-		SELECT status, version
-		FROM investigations
+ SELECT status, version
+ FROM investigations
 		WHERE id = $1
 		FOR UPDATE
 	`, id).Scan(&currentStatus, &currentVersion); errors.Is(err, sql.ErrNoRows) {
@@ -768,7 +771,7 @@ func (repository *Postgres) TransitionInvestigation(
 		}
 		return Investigation{}, fmt.Errorf("persist investigation transition: %w", err)
 	}
-	if err := tx.Commit(); err != nil {
+	if err := commitGuarded(ctx, tx, id); err != nil {
 		return Investigation{}, fmt.Errorf("commit investigation transition: %w", err)
 	}
 	return updated, nil
@@ -807,6 +810,13 @@ func (repository *Postgres) PersistEvidence(ctx context.Context, record evidence
 	if err := evidence.Validate(record); err != nil {
 		return Evidence{}, false, fmt.Errorf("%w: invalid normalized evidence", ErrInvalidInput)
 	}
+	if _, ok := ctx.Value(agentClaimKey{}).(InvestigationCollectionJob); ok {
+		items, created, err := repository.PersistEvidenceBatch(ctx, []evidence.Record{record})
+		if err != nil {
+			return Evidence{}, false, err
+		}
+		return items[0], created[0], nil
+	}
 	return persistValidatedEvidence(ctx, repository.db, record)
 }
 
@@ -836,7 +846,9 @@ func (repository *Postgres) PersistEvidenceBatch(
 		return nil, nil, fmt.Errorf("begin evidence batch: %w", err)
 	}
 	defer tx.Rollback()
-
+	if err := guardAgent(ctx, tx, investigationID); err != nil {
+		return nil, nil, err
+	}
 	items := make([]Evidence, 0, len(records))
 	created := make([]bool, 0, len(records))
 	for _, record := range records {
@@ -847,13 +859,49 @@ func (repository *Postgres) PersistEvidenceBatch(
 		items = append(items, item)
 		created = append(created, inserted)
 	}
-	if err := tx.Commit(); err != nil {
+	if err := commitGuarded(ctx, tx, investigationID); err != nil {
 		return nil, nil, fmt.Errorf("commit evidence batch: %w", err)
 	}
 	return items, created, nil
 }
 
 func persistValidatedEvidence(ctx context.Context, queryer evidenceQueryer, record evidence.Record) (Evidence, bool, error) {
+	_, agent := ctx.Value(agentClaimKey{}).(InvestigationCollectionJob)
+	if !agent {
+		return insertEvidence(ctx, queryer, record)
+	}
+	id, tool := ctx.Value(agentToolKey{}).(string)
+	if tool {
+		record.ToolCallID = &id
+	}
+	item, created, err := insertEvidence(ctx, queryer, record)
+	if err != nil {
+		return Evidence{}, false, err
+	}
+	if created {
+		var count int
+		if err := queryer.QueryRowContext(ctx, `SELECT count(*) FROM evidence WHERE investigation_id=$1`, record.InvestigationID).Scan(&count); err != nil {
+			return Evidence{}, false, err
+		}
+		if count > AgentEvidenceLimit {
+			return Evidence{}, false, ErrAgentBudget
+		}
+	}
+	if tool {
+		// Resolve references even when the immutable row was deduplicated.
+		var updated string
+		err = queryer.QueryRowContext(ctx, `UPDATE tool_calls
+ SET raw_reference=coalesce(raw_reference,'evidence:'||$3::text),
+ result_summary=jsonb_build_object('evidence_ids',coalesce(result_summary->'evidence_ids','[]'::jsonb)||jsonb_build_array($3::text))
+ WHERE id=$1 AND investigation_id=$2 AND status='STARTED' AND tool_version='agent-v1' RETURNING id::text`, id, record.InvestigationID, item.ID).Scan(&updated)
+		if err != nil {
+			return Evidence{}, false, err
+		}
+	}
+	return item, created, nil
+}
+
+func insertEvidence(ctx context.Context, queryer evidenceQueryer, record evidence.Record) (Evidence, bool, error) {
 	if record.ToolCallID != nil {
 		var belongsToInvestigation bool
 		if err := queryer.QueryRowContext(ctx, `

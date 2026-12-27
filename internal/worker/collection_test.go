@@ -611,10 +611,11 @@ func TestCollectionWorkerValidatesRuntimeWindowAndStep(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := processor.Process(context.Background(), validCollectionJob()); err != nil {
-				t.Fatal(err)
+			err = processor.Process(context.Background(), validCollectionJob())
+			if (err != nil) != test.wantInvalid || test.wantInvalid && (repository.retryCalls != 0 || repository.finishedStatus != domain.InvestigationFailed || repository.completeCalls != 0) || !test.wantInvalid && repository.completeCalls != 1 {
+				t.Fatalf("unexpected result: %v", err)
 			}
-			if len(runtime.calls) != 1 || repository.completeCalls != 1 || repository.completedBeforeSave {
+			if len(runtime.calls) != 1 || repository.completedBeforeSave {
 				t.Fatalf("runtime calls=%d completed=%d completedBeforeSave=%v", len(runtime.calls), repository.completeCalls, repository.completedBeforeSave)
 			}
 			if test.wantInvalid {
@@ -771,7 +772,7 @@ func TestCollectionWorkerRetriesRuntimePartialResultsWithTransientFailures(t *te
 		Runtime: datasource.RuntimeDockerCompose, Service: "orders-api", Environment: "prod", HostID: "demo-host", MappingVersion: runtimeMapping.Version,
 		Hosts: []runtimeconnector.Host{}, Containers: []runtimeconnector.Container{}, Events: []runtimeconnector.Event{}, Gaps: []string{},
 		Failures: []runtimeconnector.CollectionFailure{
-			{SourceType: "PROMETHEUS", TemplateID: "prometheus.runtime.host.memory_available.v1", TemplateVersion: 1, ReasonCode: runtimeconnector.CollectionFailurePermissionDenied},
+			{SourceType: "PROMETHEUS", TemplateID: "prometheus.runtime.host.memory_available.v1", TemplateVersion: 1, ReasonCode: runtimeconnector.CollectionFailureTimeout},
 			{SourceType: "PROMETHEUS", TemplateID: "prometheus.runtime.host.cpu.v1", TemplateVersion: 1, ReasonCode: runtimeconnector.CollectionFailureTimeout},
 		},
 	}}
@@ -788,6 +789,11 @@ func TestCollectionWorkerRetriesRuntimePartialResultsWithTransientFailures(t *te
 	}
 	if len(repository.persistedRuntime) != 8 || repository.retryCalls != 1 || repository.retryCode != "runtime_prometheus_timeout" || repository.completeCalls != 0 {
 		t.Fatalf("persisted=%d retry=%d code=%q complete=%d", len(repository.persistedRuntime), repository.retryCalls, repository.retryCode, repository.completeCalls)
+	}
+	// Never repeat a denied subquery while retrying another part of the bundle.
+	runtime.result.Failures[1].ReasonCode = runtimeconnector.CollectionFailurePermissionDenied
+	if err := processor.Process(context.Background(), validCollectionJob()); err == nil || repository.retryCalls != 1 || repository.finishedStatus != domain.InvestigationFailed {
+		t.Fatalf("mixed failures: %v, retries=%d", err, repository.retryCalls)
 	}
 }
 
@@ -809,10 +815,10 @@ func TestCollectionWorkerDoesNotRetryUnknownRuntimeFailureCodes(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewCollectionProcessor: %v", err)
 	}
-	if err := processor.Process(context.Background(), validCollectionJob()); err != nil {
+	if err := processor.Process(context.Background(), validCollectionJob()); err == nil || repository.finishedStatus != domain.InvestigationFailed {
 		t.Fatalf("Process: %v", err)
 	}
-	if repository.retryCalls != 0 || repository.completeCalls != 1 {
+	if repository.retryCalls != 0 || repository.completeCalls != 0 {
 		t.Fatalf("retry=%d complete=%d", repository.retryCalls, repository.completeCalls)
 	}
 }
@@ -957,10 +963,10 @@ func TestCollectionWorkerPersistsRuntimeCollectionFailureGaps(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewCollectionProcessor: %v", err)
 	}
-	if err := processor.Process(context.Background(), validCollectionJob()); err != nil {
-		t.Fatalf("Process: %v", err)
+	if err := processor.Process(context.Background(), validCollectionJob()); err == nil || repository.finishedStatus != domain.InvestigationFailed || repository.retryCalls != 0 {
+		t.Fatal("unexpected runtime failure must stop without retry")
 	}
-	if len(runtime.calls) != 1 || len(repository.persistedRuntime) != 0 || len(repository.persistedGaps) != 3 || repository.completeCalls != 1 {
+	if len(runtime.calls) != 1 || len(repository.persistedRuntime) != 0 || len(repository.persistedGaps) != 3 || repository.completeCalls != 0 {
 		t.Fatalf("runtime calls=%d runtime evidence=%d gaps=%d completion=%d", len(runtime.calls), len(repository.persistedRuntime), len(repository.persistedGaps), repository.completeCalls)
 	}
 	for _, record := range repository.persistedGaps {
@@ -988,7 +994,7 @@ func TestCollectionWorkerRetriesWhenRuntimeEvidenceCannotBePersisted(t *testing.
 		Runtime: datasource.RuntimeDockerCompose, Service: "orders-api", Environment: "prod", HostID: "demo-host", MappingVersion: runtimeMapping.Version,
 	}}
 	filter, _ := redact.NewFilter()
-	processor, err := worker.NewCollectionProcessor(repository, &collectionPrometheusFake{}, collectionSecretResolverFake{}, filter, worker.CollectionOptions{
+	processor, err := worker.NewCollectionProcessor(repository, &collectionPrometheusFake{result: validCollectionPrometheusResult()}, collectionSecretResolverFake{}, filter, worker.CollectionOptions{
 		LokiConnector: &collectionLokiFake{result: validCollectionLokiResult(t)}, RuntimeConnector: runtime,
 		Now: func() time.Time { return now }, RetryDelay: func(int) time.Duration { return 0 },
 	})
@@ -1102,3 +1108,16 @@ func collectionOptions() worker.CollectionOptions {
 func jsonUnmarshal(raw []byte, target any) error {
 	return json.Unmarshal(raw, target)
 }
+
+func (r *collectionRepositoryFake) RenewCollection(context.Context, store.InvestigationCollectionJob, time.Duration) (time.Duration, error) {
+	return 15 * time.Minute, nil
+}
+func (r *collectionRepositoryFake) FailCollection(_ context.Context, _ store.InvestigationCollectionJob, code string) error {
+	r.finishedStatus = domain.InvestigationFailed
+	r.retryCode = code
+	return nil
+}
+func (r *collectionRepositoryFake) StartAgentTool(context.Context, string, store.ToolArguments) (string, error) {
+	return "test-call", nil
+}
+func (r *collectionRepositoryFake) EndAgentTool(context.Context, string, string) error { return nil }

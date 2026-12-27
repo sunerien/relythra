@@ -24,7 +24,7 @@ import (
 )
 
 const (
-	collectionLease                 = 10 * time.Minute
+	collectionLease                 = time.Minute
 	collectionRetryBase             = 5 * time.Second
 	collectionLookback              = 5 * time.Minute
 	collectionLookahead             = 5 * time.Minute
@@ -33,7 +33,7 @@ const (
 	collectionMaxPoints             = int(datasource.MaxQueryWindow/collectionQueryStep) + 1
 	collectionRuntimeLines          = 20
 	collectionRuntimeBytes          = 32 * 1024
-	collectionGitHubCandidates      = 4 // Four candidates × seven 10s-bounded requests stays below the 10m lease.
+	collectionGitHubCandidates      = 4
 	collectionGitHubMaxFiles        = 4
 	collectionGitHubDiffBytes       = 8 << 10
 	collectionGitHubPatchBytes      = 2 << 10
@@ -47,6 +47,10 @@ var (
 )
 
 type collectionRepository interface {
+	RenewCollection(context.Context, store.InvestigationCollectionJob, time.Duration) (time.Duration, error)
+	FailCollection(context.Context, store.InvestigationCollectionJob, string) error
+	StartAgentTool(context.Context, string, store.ToolArguments) (string, error)
+	EndAgentTool(context.Context, string, string) error
 	ClaimInvestigationCollectionJobs(context.Context, int, time.Duration) ([]store.InvestigationCollectionJob, error)
 	GetInvestigationContext(context.Context, string) (store.InvestigationContext, error)
 	ListDataSourceMappings(context.Context, string, string, string) ([]store.DataSourceMapping, error)
@@ -131,91 +135,39 @@ func NewCollectionProcessor(
 	}, nil
 }
 
-// Process claims no work itself; it handles exactly one previously claimed job.
-// It persists a result or explicit gap before acknowledging the lease.
-func (processor *CollectionProcessor) Process(ctx context.Context, job store.InvestigationCollectionJob) error {
-	if processor == nil || ctx == nil || job.ID == "" || job.InvestigationID == "" || job.LeaseToken == "" || job.AttemptCount < 1 {
-		return errors.New("collection task claim is invalid")
-	}
+func (processor *CollectionProcessor) process(ctx context.Context, job store.InvestigationCollectionJob) error {
 	investigation, err := processor.repository.GetInvestigationContext(ctx, job.InvestigationID)
-	if err != nil || investigation.InvestigationID != job.InvestigationID || investigation.MappingStatus != "MATCHED" ||
+	if err != nil {
+		return processor.retry(ctx, job, "investigation_read_failed")
+	}
+	if investigation.InvestigationID != job.InvestigationID || investigation.MappingStatus != "MATCHED" ||
 		investigation.Service == nil || investigation.Environment == nil || investigation.Alert == nil {
 		return processor.retry(ctx, job, "investigation_context_unavailable")
 	}
-	windowStart, windowEnd, ok := collectionWindow(investigation.Alert, processor.now())
-	if !ok {
-		return processor.retry(ctx, job, "investigation_context_unavailable")
-	}
-	mappings, err := processor.repository.ListDataSourceMappings(ctx, investigation.Project.ID, investigation.Service.ID, *investigation.Environment)
-	if err != nil {
-		return processor.retry(ctx, job, "mapping_read_failed")
-	}
-	for _, mapping := range mappings {
-		if mapping.ProjectID != investigation.Project.ID || mapping.ServiceID != investigation.Service.ID || mapping.Environment != *investigation.Environment {
-			return processor.retry(ctx, job, "mapping_scope_conflict")
-		}
+	if investigation.Version > 5 {
+		return processor.fail(ctx, job, "agent_budget_exhausted")
 	}
 	if err := processor.advanceInvestigationToCollection(ctx, &investigation); err != nil {
 		return processor.retry(ctx, job, "investigation_state_transition_failed")
 	}
 
-	prometheusMappings := 0
-	retryCode := ""
-	retryAfter := time.Duration(0)
-	for _, mapping := range mappings {
-		var collectErr error
-		switch mapping.SourceType {
-		case datasource.SourcePrometheus:
-			prometheusMappings++
-			collectErr = processor.collectPrometheus(ctx, job, investigation, mapping, windowStart, windowEnd)
-		case datasource.SourceLoki:
-			if processor.lokiConnector != nil {
-				collectErr = processor.collectLoki(ctx, job, investigation, mapping, windowStart, windowEnd)
-			} else if err := processor.persistUnsupportedGaps(ctx, job, investigation, mapping, windowStart, windowEnd); err != nil {
-				return processor.retry(ctx, job, "gap_persist_failed")
-			}
-		case datasource.SourceRuntime:
-			if processor.runtimeConnector == nil {
-				if err := processor.persistUnsupportedGaps(ctx, job, investigation, mapping, windowStart, windowEnd); err != nil {
-					return processor.retry(ctx, job, "gap_persist_failed")
-				}
-			} else {
-				collectErr = processor.collectRuntime(ctx, job, investigation, mapping, mappings, windowStart, windowEnd)
-			}
-		case datasource.SourceGitHub:
-			if processor.githubConnector == nil {
-				if err := processor.persistUnsupportedGaps(ctx, job, investigation, mapping, windowStart, windowEnd); err != nil {
-					return processor.retry(ctx, job, "gap_persist_failed")
-				}
-			} else {
-				collectErr = processor.collectGitHub(ctx, job, investigation, mapping, windowStart, windowEnd)
-			}
-		case datasource.SourceGrafana:
-			// Grafana mappings describe alert metadata; alert context is already persisted.
-		default:
-			return processor.retry(ctx, job, "mapping_source_unsupported")
+	if investigation.Status == domain.InvestigationCollecting {
+		windowStart, windowEnd, ok := collectionWindow(investigation.Alert, processor.now())
+		if !ok {
+			return processor.retry(ctx, job, "investigation_context_unavailable")
 		}
-		if collectErr != nil {
-			var failure *collectionFailure
-			if !errors.As(collectErr, &failure) {
-				return processor.retry(ctx, job, "evidence_persist_failed")
-			}
-			if failure.code == "evidence_persist_failed" || failure.code == "gap_persist_failed" {
-				return processor.retry(ctx, job, failure.code)
-			}
-			if retryCode == "" {
-				retryCode = failure.code
-			}
-			retryAfter = max(retryAfter, failure.retryAfter)
+		mappings, err := processor.repository.ListDataSourceMappings(ctx, investigation.Project.ID, investigation.Service.ID, *investigation.Environment)
+		if err != nil {
+			return processor.retry(ctx, job, "mapping_read_failed")
 		}
-	}
-	if prometheusMappings == 0 {
-		if err := processor.persistMissingPrometheusGap(ctx, job, investigation, windowStart, windowEnd); err != nil {
-			return processor.retry(ctx, job, "gap_persist_failed")
+		for _, mapping := range mappings {
+			if mapping.ProjectID != investigation.Project.ID || mapping.ServiceID != investigation.Service.ID || mapping.Environment != *investigation.Environment {
+				return processor.retry(ctx, job, "mapping_scope_conflict")
+			}
 		}
-	}
-	if retryCode != "" {
-		return processor.retryAfter(ctx, job, retryCode, retryAfter)
+		if err := processor.collect(ctx, job, investigation, mappings, windowStart, windowEnd); err != nil {
+			return err
+		}
 	}
 	terminalStatus, snapshot, err := processor.analyzeInvestigation(ctx, &investigation)
 	if err != nil {
@@ -400,13 +352,19 @@ func (processor *CollectionProcessor) collectRuntime(
 		if ctx.Err() != nil {
 			return &collectionFailure{code: "runtime_collection_cancelled"}
 		}
-		return processor.persistRuntimeGaps(ctx, job, investigation, mapping, start, end, evidence.CollectionFailureUnavailable)
+		if err := processor.persistRuntimeGaps(ctx, job, investigation, mapping, start, end, evidence.CollectionFailureUnavailable); err != nil {
+			return err
+		}
+		return &collectionFailure{code: "runtime_unknown"}
 	}
 	if result.Runtime != request.Runtime || result.Service != request.Service || result.Environment != request.Environment ||
 		result.HostID != request.HostID || result.MappingVersion != request.MappingVersion ||
 		result.Step != 0 && result.Step != request.Step ||
 		!result.Start.Equal(request.Start) || !result.End.Equal(request.End) || result.Duration < 0 {
-		return processor.persistRuntimeGaps(ctx, job, investigation, mapping, start, end, evidence.CollectionFailureInvalidResponse)
+		if err := processor.persistRuntimeGaps(ctx, job, investigation, mapping, start, end, evidence.CollectionFailureInvalidResponse); err != nil {
+			return err
+		}
+		return &collectionFailure{code: "runtime_invalid_response"}
 	}
 	if windowClipped {
 		result.Partial = true
@@ -421,12 +379,22 @@ func (processor *CollectionProcessor) collectRuntime(
 		InvestigationID: job.InvestigationID, ServiceID: investigation.Service.ID, CollectedAt: processor.now().UTC(),
 	}, persistenceFilter)
 	if err != nil {
-		return &collectionFailure{code: "evidence_persist_failed"}
+		return persistenceFailure(err)
 	}
+	// Runtime is one authorized bundle: retrying it would also repeat any
+	// permanent denial. A permanent failure takes priority over timeouts.
+	var pending *collectionFailure
 	for _, failure := range result.Failures {
-		if code, retryable := runtimeFailureRetryCode(failure); retryable {
-			return &collectionFailure{code: code}
+		code, transient := runtimeFailureRetryCode(failure)
+		if !transient {
+			return &collectionFailure{code: "runtime_permanent_failure"}
 		}
+		if pending == nil {
+			pending = &collectionFailure{code: code}
+		}
+	}
+	if pending != nil {
+		return pending
 	}
 	return nil
 }
@@ -567,118 +535,77 @@ func (processor *CollectionProcessor) collectPrometheus(
 	ctx context.Context,
 	job store.InvestigationCollectionJob,
 	investigation store.InvestigationContext,
-	mapping store.DataSourceMapping,
-	start time.Time,
-	end time.Time,
+	mapping store.DataSourceMapping, template datasource.Template, start, end time.Time,
 ) error {
-	if len(mapping.Templates) == 0 {
-		return &collectionFailure{code: "prometheus_template_missing"}
-	}
-	ids := make([]string, 0, len(mapping.Templates))
-	for _, template := range mapping.Templates {
-		ids = append(ids, template.ID)
-	}
-	templates, issues := datasource.ResolveTemplates(datasource.SourcePrometheus, ids)
-	if len(issues) > 0 || len(templates) != len(mapping.Templates) {
-		return &collectionFailure{code: "prometheus_template_invalid"}
-	}
 	secretReference, err := parseSecretReference(mapping.SecretRef)
 	if err != nil {
 		return &collectionFailure{code: "prometheus_secret_reference_invalid"}
 	}
-	retryCode := ""
-	for index, template := range templates {
-		if template.Version != mapping.Templates[index].Version {
-			if err := processor.persistGap(ctx, job, investigation, string(datasource.SourcePrometheus), template.ID, template.Version, evidence.CollectionFailureRequestRejected, start, end); err != nil {
-				return &collectionFailure{code: "gap_persist_failed"}
-			}
-			continue
+	query, issues := datasource.ValidateQuery(template, datasource.QueryParameters{
+		Service: investigation.Service.Slug, Environment: *investigation.Environment,
+		QueryType: datasource.QueryTypeRange, Start: start.Format(time.RFC3339Nano), End: end.Format(time.RFC3339Nano),
+		Step: collectionQueryStep.String(), MaxSeries: collectionMaxSeries, MaxPoints: collectionMaxPoints,
+	})
+	if len(issues) > 0 {
+		if err := processor.persistGap(ctx, job, investigation, string(datasource.SourcePrometheus), template.ID, template.Version, evidence.CollectionFailureRequestRejected, start, end); err != nil {
+			return &collectionFailure{code: "gap_persist_failed"}
 		}
-		query, issues := datasource.ValidateQuery(template, datasource.QueryParameters{
-			Service: investigation.Service.Slug, Environment: *investigation.Environment,
-			QueryType: datasource.QueryTypeRange, Start: start.Format(time.RFC3339Nano), End: end.Format(time.RFC3339Nano),
-			Step: collectionQueryStep.String(), MaxSeries: collectionMaxSeries, MaxPoints: collectionMaxPoints,
-		})
-		if len(issues) > 0 {
-			if err := processor.persistGap(ctx, job, investigation, string(datasource.SourcePrometheus), template.ID, template.Version, evidence.CollectionFailureRequestRejected, start, end); err != nil {
-				return &collectionFailure{code: "gap_persist_failed"}
-			}
-			if retryCode == "" {
-				retryCode = "prometheus_query_invalid"
-			}
-			continue
-		}
-		var resolvedSecret *secrets.Secret
-		queryFilter := processor.filter
-		if secretReference != nil {
-			secret, err := processor.resolver.Resolve(ctx, *secretReference)
-			if err != nil {
-				if gapErr := processor.persistGap(ctx, job, investigation, string(datasource.SourcePrometheus), template.ID, template.Version, evidence.CollectionFailurePermissionDenied, start, end); gapErr != nil {
-					return &collectionFailure{code: "gap_persist_failed"}
-				}
-				if retryCode == "" {
-					retryCode = "prometheus_secret_unavailable"
-				}
-				continue
-			}
-			resolvedSecret = &secret
-			queryFilter, err = processor.filter.WithAdditionalSecrets(secret.Reveal())
-			if err != nil {
-				return &collectionFailure{code: "evidence_persist_failed"}
-			}
-		}
-		result, err := processor.connector.Query(ctx, prometheusconnector.Target{
-			Endpoint: mapping.PublicSettings.Endpoint, SecretReference: secretReference, ResolvedSecret: resolvedSecret,
-		}, query)
+		return &collectionFailure{code: "prometheus_query_invalid"}
+	}
+	var resolvedSecret *secrets.Secret
+	queryFilter := processor.filter
+	if secretReference != nil {
+		secret, err := processor.resolver.Resolve(ctx, *secretReference)
 		if err != nil {
-			code := collectionErrorCode(err)
-			reason := collectionReasonCode(err)
-			if gapErr := processor.persistGap(ctx, job, investigation, string(datasource.SourcePrometheus), template.ID, template.Version, reason, start, end); gapErr != nil {
+			if gapErr := processor.persistGap(ctx, job, investigation, string(datasource.SourcePrometheus), template.ID, template.Version, evidence.CollectionFailurePermissionDenied, start, end); gapErr != nil {
 				return &collectionFailure{code: "gap_persist_failed"}
 			}
-			if retryCode == "" {
-				retryCode = code
-			}
-			continue
+			return &collectionFailure{code: "prometheus_secret_unavailable"}
 		}
-		if result.TemplateID != template.ID || result.TemplateVersion != template.Version || result.QueryType != datasource.QueryTypeRange ||
-			!result.End.After(result.Start) || result.End.Sub(result.Start) > datasource.MaxQueryWindow {
-			if err := processor.persistGap(ctx, job, investigation, string(datasource.SourcePrometheus), template.ID, template.Version, evidence.CollectionFailureInvalidResponse, start, end); err != nil {
-				return &collectionFailure{code: "gap_persist_failed"}
-			}
-			if retryCode == "" {
-				retryCode = "prometheus_result_invalid"
-			}
-			continue
-		}
-		if _, _, err := processor.repository.PersistPrometheusEvidence(ctx, result, evidence.PrometheusEvidenceContext{
-			SourceMappingVersion: mapping.Version,
-			InvestigationID:      job.InvestigationID, EntityType: "SERVICE", EntityID: investigation.Service.ID, CollectedAt: processor.now().UTC(),
-		}, queryFilter); err != nil {
+		resolvedSecret = &secret
+		queryFilter, err = processor.filter.WithAdditionalSecrets(secret.Reveal())
+		if err != nil {
 			return &collectionFailure{code: "evidence_persist_failed"}
 		}
 	}
-	if retryCode != "" {
-		return &collectionFailure{code: retryCode}
+	result, err := processor.connector.Query(ctx, prometheusconnector.Target{
+		Endpoint: mapping.PublicSettings.Endpoint, SecretReference: secretReference, ResolvedSecret: resolvedSecret,
+	}, query)
+	if err != nil {
+		code := collectionErrorCode(err)
+		reason := collectionReasonCode(err)
+		if gapErr := processor.persistGap(ctx, job, investigation, string(datasource.SourcePrometheus), template.ID, template.Version, reason, start, end); gapErr != nil {
+			return &collectionFailure{code: "gap_persist_failed"}
+		}
+		return &collectionFailure{code: code}
+	}
+	tooMany := false
+	for _, series := range result.Series {
+		if len(series.Samples) > query.MaxPoints {
+			tooMany = true
+			break
+		}
+	}
+	if tooMany || result.TemplateID != template.ID || result.TemplateVersion != template.Version || result.QueryType != datasource.QueryTypeRange ||
+		!result.Start.Equal(query.Start) || !result.End.Equal(query.End) || result.Step != query.Step ||
+		result.Service != query.Service || result.Environment != query.Environment || result.Duration < 0 || len(result.Series) > query.MaxSeries {
+		if err := processor.persistGap(ctx, job, investigation, string(datasource.SourcePrometheus), template.ID, template.Version, evidence.CollectionFailureInvalidResponse, start, end); err != nil {
+			return &collectionFailure{code: "gap_persist_failed"}
+		}
+		return &collectionFailure{code: "prometheus_result_invalid"}
+	}
+	if _, _, err := processor.repository.PersistPrometheusEvidence(ctx, result, evidence.PrometheusEvidenceContext{
+		SourceMappingVersion: mapping.Version,
+		InvestigationID:      job.InvestigationID, EntityType: "SERVICE", EntityID: investigation.Service.ID, CollectedAt: processor.now().UTC(),
+	}, queryFilter); err != nil {
+		return persistenceFailure(err)
 	}
 	return nil
 }
 
 var githubBundleTemplates = []string{"github.commits.v1", "github.pull_requests.v1", "github.diff.v1"}
 
-func (processor *CollectionProcessor) collectGitHub(
-	ctx context.Context,
-	job store.InvestigationCollectionJob,
-	investigation store.InvestigationContext,
-	mapping store.DataSourceMapping,
-	start, end time.Time,
-) error {
-	if !hasTemplateBundle(mapping.Templates, datasource.SourceGitHub, githubBundleTemplates) {
-		if err := processor.persistGitHubGaps(ctx, job, investigation, start, end, evidence.CollectionFailureRequestRejected); err != nil {
-			return &collectionFailure{code: "gap_persist_failed"}
-		}
-		return nil
-	}
+func (processor *CollectionProcessor) collectGitHub(ctx context.Context, job store.InvestigationCollectionJob, investigation store.InvestigationContext, mapping store.DataSourceMapping, candidate store.DeploymentEvent, start, end time.Time) error {
 	secretReference, err := parseSecretReference(mapping.SecretRef)
 	if err != nil {
 		if gapErr := processor.persistGitHubGaps(ctx, job, investigation, start, end, evidence.CollectionFailureRequestRejected); gapErr != nil {
@@ -702,77 +629,40 @@ func (processor *CollectionProcessor) collectGitHub(
 			return &collectionFailure{code: "evidence_persist_failed"}
 		}
 	}
-	candidates, err := processor.repository.ListInvestigationDeploymentCandidates(ctx, job.InvestigationID)
+	result, queryErr := processor.githubConnector.Query(ctx, githubconnector.Target{
+		Endpoint: mapping.PublicSettings.Endpoint, Repository: mapping.PublicSettings.Repository, SecretReference: secretReference, ResolvedSecret: resolvedSecret,
+	}, githubconnector.Query{
+		Revision: githubconnector.Revision{
+			CommitSHA: candidate.CommitSHA, DeploymentEventID: candidate.ID, Source: githubconnector.RevisionSourceDeploymentEvent,
+		},
+		MaxFiles: collectionGitHubMaxFiles, MaxDiffBytes: collectionGitHubDiffBytes,
+		MaxPatchBytes: collectionGitHubPatchBytes, MaxDependencyFileBytes: collectionGitHubDependencyBytes,
+	})
+	if queryErr != nil {
+		retry, reason, retryAfter := githubCollectionFailure(queryErr)
+		if err := processor.persistGitHubGaps(ctx, job, investigation, start, end, reason); err != nil {
+			return &collectionFailure{code: "gap_persist_failed"}
+		}
+		return &collectionFailure{code: retry, retryAfter: retryAfter}
+	}
+	if result.DeploymentEventID != candidate.ID || !strings.EqualFold(result.CommitSHA, candidate.CommitSHA) {
+		if err := processor.persistGitHubGaps(ctx, job, investigation, start, end, evidence.CollectionFailureInvalidResponse); err != nil {
+			return &collectionFailure{code: "gap_persist_failed"}
+		}
+		return &collectionFailure{code: "github_invalid_response"}
+	}
+	_, _, err = processor.repository.PersistGitHubEvidence(ctx, result, evidence.GitHubEvidenceContext{
+		SourceMappingVersion: mapping.Version,
+		InvestigationID:      job.InvestigationID, EntityType: "SERVICE", EntityID: investigation.Service.ID, CollectedAt: processor.now().UTC(),
+	}, queryFilter)
 	if err != nil {
-		return &collectionFailure{code: "deployment_candidate_read_failed"}
-	}
-	if len(candidates) == 0 {
-		if err := processor.persistGitHubGaps(ctx, job, investigation, start, end, evidence.CollectionFailureMissingRevision); err != nil {
-			return &collectionFailure{code: "gap_persist_failed"}
-		}
-		return nil
-	}
-	retryCode := ""
-	if len(candidates) > collectionGitHubCandidates {
-		if err := processor.persistGitHubGaps(ctx, job, investigation, start, end, evidence.CollectionFailureResultLimit); err != nil {
-			return &collectionFailure{code: "gap_persist_failed"}
-		}
-		candidates = candidates[:collectionGitHubCandidates]
-	}
-	for _, candidate := range candidates {
-		if !domain.IsID(candidate.ID) || !commitSHAValid(candidate.CommitSHA) {
-			if err := processor.persistGitHubGaps(ctx, job, investigation, start, end, evidence.CollectionFailureMissingRevision); err != nil {
+		if errors.Is(err, evidence.ErrInvalidInput) {
+			if gapErr := processor.persistGitHubGaps(ctx, job, investigation, start, end, evidence.CollectionFailureResultLimit); gapErr != nil {
 				return &collectionFailure{code: "gap_persist_failed"}
 			}
-			continue
+			return nil
 		}
-		result, queryErr := processor.githubConnector.Query(ctx, githubconnector.Target{
-			Endpoint: mapping.PublicSettings.Endpoint, Repository: mapping.PublicSettings.Repository, SecretReference: secretReference, ResolvedSecret: resolvedSecret,
-		}, githubconnector.Query{
-			Revision: githubconnector.Revision{
-				CommitSHA: candidate.CommitSHA, DeploymentEventID: candidate.ID, Source: githubconnector.RevisionSourceDeploymentEvent,
-			},
-			MaxFiles: collectionGitHubMaxFiles, MaxDiffBytes: collectionGitHubDiffBytes,
-			MaxPatchBytes: collectionGitHubPatchBytes, MaxDependencyFileBytes: collectionGitHubDependencyBytes,
-		})
-		if queryErr != nil {
-			retry, reason, retryAfter := githubCollectionFailure(queryErr)
-			if err := processor.persistGitHubGaps(ctx, job, investigation, start, end, reason); err != nil {
-				return &collectionFailure{code: "gap_persist_failed"}
-			}
-			if retryCode == "" {
-				retryCode = retry
-			}
-			if retryAfter > 0 {
-				return &collectionFailure{code: retry, retryAfter: retryAfter}
-			}
-			continue
-		}
-		if result.DeploymentEventID != candidate.ID || !strings.EqualFold(result.CommitSHA, candidate.CommitSHA) {
-			if err := processor.persistGitHubGaps(ctx, job, investigation, start, end, evidence.CollectionFailureInvalidResponse); err != nil {
-				return &collectionFailure{code: "gap_persist_failed"}
-			}
-			if retryCode == "" {
-				retryCode = "github_invalid_response"
-			}
-			continue
-		}
-		_, _, err = processor.repository.PersistGitHubEvidence(ctx, result, evidence.GitHubEvidenceContext{
-			SourceMappingVersion: mapping.Version,
-			InvestigationID:      job.InvestigationID, EntityType: "SERVICE", EntityID: investigation.Service.ID, CollectedAt: processor.now().UTC(),
-		}, queryFilter)
-		if err != nil {
-			if errors.Is(err, evidence.ErrInvalidInput) {
-				if gapErr := processor.persistGitHubGaps(ctx, job, investigation, start, end, evidence.CollectionFailureResultLimit); gapErr != nil {
-					return &collectionFailure{code: "gap_persist_failed"}
-				}
-				continue
-			}
-			return &collectionFailure{code: "evidence_persist_failed"}
-		}
-	}
-	if retryCode != "" {
-		return &collectionFailure{code: retryCode}
+		return persistenceFailure(err)
 	}
 	return nil
 }
@@ -899,8 +789,19 @@ func (processor *CollectionProcessor) retryAfter(ctx context.Context, job store.
 	if delay < 0 || delay > 24*time.Hour {
 		delay = 24 * time.Hour
 	}
-	if _, err := processor.repository.RetryInvestigationCollectionJob(ctx, job.ID, job.LeaseToken, code, delay); err != nil {
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	if !retryable(code) {
+		return processor.fail(ctx, job, code)
+	}
+	if deadline, ok := ctx.Deadline(); ok && time.Until(deadline) <= delay {
+		return processor.fail(ctx, job, "agent_budget_exhausted")
+	}
+	if failed, err := processor.repository.RetryInvestigationCollectionJob(ctx, job.ID, job.LeaseToken, code, delay); err != nil {
 		return errCollectionRetryFailed
+	} else if failed {
+		return fmt.Errorf("attempt limit reached: %s", code)
 	}
 	return fmt.Errorf("%w: %s", errCollectionRetryScheduled, code)
 }
@@ -952,7 +853,9 @@ func templateIDs(templates []datasource.Template) []string {
 func collectionErrorCode(err error) string {
 	var queryError *prometheusconnector.QueryError
 	if errors.As(err, &queryError) {
-		return "prometheus_" + string(queryError.Category)
+		if collectionReasonCode(err) != evidence.CollectionFailureUnknown {
+			return "prometheus_" + string(queryError.Category)
+		}
 	}
 	return "prometheus_unknown"
 }

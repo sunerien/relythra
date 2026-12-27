@@ -361,6 +361,9 @@ func TestDiagnosisReplayHistoricalAvailability(t *testing.T) {
 				t.Fatal(err)
 			}
 			if tc.name == "empty" {
+				if err := goose.DownToContext(ctx, db, ".", 14); err != nil {
+					t.Fatal(err)
+				}
 				if err := goose.DownContext(ctx, db, "."); err != nil {
 					t.Fatal(err)
 				}
