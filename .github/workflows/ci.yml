@@ -40,6 +40,17 @@ jobs:
           cache-dependency-path: go.sum
       - name: Format, vet, test, and build
         run: make fmt-check vet test build case-check demo-artifact-check
+      - name: Compare paired diagnosis results
+        id: paired-eval
+        run: make evaluation
+      - name: Preserve paired results and failed samples
+        if: always() && (steps.paired-eval.outcome == 'success' || steps.paired-eval.outcome == 'failure')
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: paired-evaluation-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/relythra-pairs-*/
+          if-no-files-found: error
+          retention-days: 3
       - name: Validate optional model configuration
         env:
           RELYTHRA_POSTGRES_PASSWORD_FILE: /dev/null
