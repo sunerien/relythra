@@ -87,7 +87,8 @@ func run() error {
 	if err != nil {
 		return errors.New("initialize worker GitHub connector failed")
 	}
-	processor, err := worker.NewCollectionProcessor(store.NewPostgres(db), connector, resolver, filter, worker.CollectionOptions{
+	repository := store.NewPostgres(db)
+	processor, err := worker.NewCollectionProcessor(repository, connector, resolver, filter, worker.CollectionOptions{
 		LokiConnector: lokiConnector, RuntimeConnector: runtimeCollector, GitHubConnector: githubClient,
 	})
 	if err != nil {
@@ -104,7 +105,7 @@ func run() error {
 
 	server := &http.Server{
 		Addr:              cfg.Address,
-		Handler:           heartbeat.MetricsHandler(),
+		Handler:           heartbeat.AgentMetricsHandler(repository),
 		ReadHeaderTimeout: 5 * time.Second,
 	}
 	errorChannel := make(chan error, 1)

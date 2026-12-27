@@ -136,6 +136,9 @@ func TestCollectionWorkerPersistsPrometheusEvidenceBeforeCompletingPostgresJob(t
 	if _, err := diagnosissnapshot.ReplayReport(ctx, alerts[0].InvestigationID, inputs); err == nil {
 		t.Fatal("accepted result drift")
 	}
+	if err := goose.DownToContext(ctx, db, ".", 14); err != nil {
+		t.Fatal(err)
+	}
 	if err := goose.DownContext(ctx, db, "."); err == nil || !strings.Contains(err.Error(), "immutable rule reports") {
 		t.Fatalf("report downgrade protection: %v", err)
 	}
@@ -168,7 +171,7 @@ func (connector *integrationPrometheusQueryer) Query(_ context.Context, _ promet
 	connector.calls++
 	collected := connector.now().UTC()
 	return prometheusconnector.Result{
-		TemplateID: query.TemplateID, TemplateVersion: query.Version, QueryType: query.QueryType,
+		TemplateID: query.TemplateID, TemplateVersion: query.Version, QueryType: query.QueryType, Service: query.Service, Environment: query.Environment,
 		Query: "registered-template-query", Unit: "seconds", Start: query.Start, End: query.End,
 		Step: query.Step, Duration: time.Millisecond,
 		SourceReference: "https://prometheus.example.test/api/v1/query_range",

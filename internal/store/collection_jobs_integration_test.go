@@ -341,6 +341,9 @@ func TestFinishInvestigationCollectionJobAtomicallySetsTerminalStatus(t *testing
 			t.Fatalf("history guard=%v", err)
 		}
 	}
+	if err := goose.DownToContext(ctx, db, ".", 14); err != nil {
+		t.Fatal(err)
+	}
 	if err := goose.DownContext(ctx, db, "."); err == nil || !strings.Contains(err.Error(), "immutable rule reports") {
 		t.Fatalf("downgrade guard=%v", err)
 	}

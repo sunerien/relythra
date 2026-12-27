@@ -50,7 +50,14 @@ func (repository *Postgres) ClaimInvestigationCollectionJobs(
 		WITH exhausted AS (
 			SELECT id
 			FROM investigation_collection_jobs
-			WHERE status='RUNNING' AND locked_until <= now() AND attempt_count >= $1
+			WHERE status='RUNNING' AND locked_until <= now()
+            AND (attempt_count >= $1 OR EXISTS (
+               -- The Worker died between committing evidence and sealing the call.
+               -- Preserve that evidence and fail rather than collecting it twice.
+               SELECT 1 FROM tool_calls t
+               WHERE t.investigation_id=investigation_collection_jobs.investigation_id
+                 AND t.tool_version='agent-v1' AND t.status='STARTED' AND t.raw_reference IS NOT NULL
+            ))
 			ORDER BY locked_until, created_at, id
 			FOR UPDATE SKIP LOCKED
 			LIMIT $2
@@ -83,6 +90,9 @@ func (repository *Postgres) ClaimInvestigationCollectionJobs(
 		return nil, fmt.Errorf("close exhausted investigation leases: %w", err)
 	}
 	for _, investigationID := range exhaustedInvestigationIDs {
+		if err := closeInterruptedCalls(ctx, tx, investigationID, "lease_expired"); err != nil {
+			return nil, err
+		}
 		var status string
 		if err := tx.QueryRowContext(ctx, `SELECT status FROM investigations WHERE id=$1 FOR UPDATE`, investigationID).Scan(&status); err != nil {
 			return nil, fmt.Errorf("lock exhausted investigation: %w", err)
@@ -95,7 +105,7 @@ func (repository *Postgres) ClaimInvestigationCollectionJobs(
 			return nil, fmt.Errorf("%w: %v", ErrInvalidTransition, err)
 		}
 		if _, err := tx.ExecContext(ctx, `
-			UPDATE investigations SET status='FAILED', version=version+1, completed_at=now(), updated_at=now() WHERE id=$1
+			UPDATE investigations SET status='FAILED', version=version+1, error_code='lease_expired', completed_at=now(), updated_at=now() WHERE id=$1
 		`, investigationID); err != nil {
 			return nil, fmt.Errorf("fail exhausted investigation: %w", err)
 		}
@@ -107,7 +117,11 @@ func (repository *Postgres) ClaimInvestigationCollectionJobs(
 			FROM investigation_collection_jobs
 			WHERE attempt_count < $3
 			  AND ((status='PENDING' AND available_at <= now())
-			    OR (status='RUNNING' AND locked_until <= now()))
+			    OR (status='RUNNING' AND locked_until <= now() AND NOT EXISTS (
+                    SELECT 1 FROM tool_calls t
+                    WHERE t.investigation_id=investigation_collection_jobs.investigation_id
+                      AND t.tool_version='agent-v1' AND t.status='STARTED' AND t.raw_reference IS NOT NULL
+                )))
 			ORDER BY available_at, created_at, id
 			FOR UPDATE SKIP LOCKED
 			LIMIT $1
@@ -115,7 +129,7 @@ func (repository *Postgres) ClaimInvestigationCollectionJobs(
 		UPDATE investigation_collection_jobs jobs
 		SET status='RUNNING', attempt_count=jobs.attempt_count+1,
 			available_at=now(), locked_until=now()+($2::bigint * interval '1 microsecond'),
-			lease_token=gen_random_uuid(),
+			agent_deadline=coalesce(agent_deadline, clock_timestamp()+interval '15 minutes'), lease_token=gen_random_uuid(),
 			last_error_code=CASE WHEN jobs.status='RUNNING' THEN 'lease_expired' ELSE jobs.last_error_code END
 		FROM candidates
 		WHERE jobs.id=candidates.id
@@ -139,6 +153,13 @@ func (repository *Postgres) ClaimInvestigationCollectionJobs(
 	}
 	if err := rows.Close(); err != nil {
 		return nil, fmt.Errorf("close claimed investigation collection jobs: %w", err)
+	}
+	for _, job := range jobs {
+		if job.AttemptCount > 1 {
+			if err := closeInterruptedCalls(ctx, tx, job.InvestigationID, "lease_expired"); err != nil {
+				return nil, err
+			}
+		}
 	}
 	if err := tx.Commit(); err != nil {
 		return nil, fmt.Errorf("commit investigation collection job claim: %w", err)
@@ -245,6 +266,12 @@ func (repository *Postgres) FinishInvestigationCollectionJob(
 		UPDATE investigation_collection_jobs
 		SET status='COMPLETED', locked_until=NULL, lease_token=NULL, last_error_code=NULL, diagnosis_snapshot=$3::jsonb
 		WHERE id=$1 AND status='RUNNING' AND lease_token=$2 AND locked_until > clock_timestamp()
+          AND agent_deadline > clock_timestamp()
+          AND NOT EXISTS (
+            SELECT 1 FROM tool_calls
+            WHERE investigation_id=investigation_collection_jobs.investigation_id
+              AND tool_version='agent-v1' AND status='STARTED'
+          )
 	`, jobID, leaseToken, encoded)
 	if err != nil {
 		return false, fmt.Errorf("complete investigation collection job: %w", err)
@@ -272,6 +299,15 @@ func (repository *Postgres) RetryInvestigationCollectionJob(
 	errorCode string,
 	delay time.Duration,
 ) (bool, error) {
+	return repository.reschedule(ctx, jobID, leaseToken, errorCode, delay, false)
+}
+
+func (repository *Postgres) FailCollection(ctx context.Context, job InvestigationCollectionJob, code string) error {
+	_, err := repository.reschedule(ctx, job.ID, job.LeaseToken, code, 0, true)
+	return err
+}
+
+func (repository *Postgres) reschedule(ctx context.Context, jobID, leaseToken, errorCode string, delay time.Duration, stop bool) (bool, error) {
 	if !domain.IsID(jobID) || !domain.IsID(leaseToken) || !collectionJobErrorCodePattern.MatchString(errorCode) || delay < 0 || (delay > 0 && delay < time.Microsecond) || delay > collectionJobMaxRetryDelay {
 		return false, ErrInvalidInput
 	}
@@ -283,17 +319,23 @@ func (repository *Postgres) RetryInvestigationCollectionJob(
 	var investigationID, status string
 	err = tx.QueryRowContext(ctx, `
 		UPDATE investigation_collection_jobs
-		SET status=CASE WHEN attempt_count >= $4 THEN 'FAILED' ELSE 'PENDING' END,
-			available_at=CASE WHEN attempt_count >= $4 THEN available_at ELSE now()+($5::bigint * interval '1 microsecond') END,
+		SET status=CASE WHEN $6 OR attempt_count >= $4 THEN 'FAILED' ELSE 'PENDING' END,
+			available_at=CASE WHEN $6 OR attempt_count >= $4 THEN available_at ELSE now()+($5::bigint * interval '1 microsecond') END,
 			locked_until=NULL, lease_token=NULL, last_error_code=$3
-		WHERE id=$1 AND status='RUNNING' AND lease_token=$2 AND locked_until > now()
+		WHERE id=$1 AND status='RUNNING' AND lease_token=$2 AND locked_until > clock_timestamp()
 		RETURNING investigation_id::text, status
-	`, jobID, leaseToken, errorCode, collectionJobMaxAttempts, delay.Microseconds()).Scan(&investigationID, &status)
+	`, jobID, leaseToken, errorCode, collectionJobMaxAttempts, delay.Microseconds(), stop).Scan(&investigationID, &status)
 	if err == sql.ErrNoRows {
+		if stop {
+			return false, ErrConflict
+		}
 		return false, nil
 	}
 	if err != nil {
 		return false, fmt.Errorf("reschedule investigation collection job: %w", err)
+	}
+	if err := closeInterruptedCalls(ctx, tx, investigationID, errorCode); err != nil {
+		return false, err
 	}
 	if status == "FAILED" {
 		var currentStatus string
@@ -306,8 +348,8 @@ func (repository *Postgres) RetryInvestigationCollectionJob(
 			return false, fmt.Errorf("%w: %v", ErrInvalidTransition, err)
 		}
 		if _, err := tx.ExecContext(ctx, `
-			UPDATE investigations SET status='FAILED', version=$2, completed_at=now(), updated_at=now() WHERE id=$1
-		`, investigationID, version+1); err != nil {
+			UPDATE investigations SET status='FAILED', version=$2, error_code=$3, completed_at=now(), updated_at=now() WHERE id=$1
+		`, investigationID, version+1, errorCode); err != nil {
 			return false, fmt.Errorf("fail exhausted investigation: %w", err)
 		}
 	}

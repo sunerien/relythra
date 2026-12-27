@@ -39,6 +39,9 @@ func (repository *Postgres) PersistGitHubEvidence(
 		return Evidence{}, false, fmt.Errorf("begin GitHub evidence: %w", err)
 	}
 	defer tx.Rollback()
+	if err := guardAgent(ctx, tx, meta.InvestigationID); err != nil {
+		return Evidence{}, false, err
+	}
 
 	deployment, err := scanDeploymentEvent(tx.QueryRowContext(ctx, `
 		SELECT `+prefixedDeploymentColumns("deployment")+`
@@ -75,7 +78,7 @@ func (repository *Postgres) PersistGitHubEvidence(
 	if err != nil {
 		return Evidence{}, false, err
 	}
-	if err := tx.Commit(); err != nil {
+	if err := commitGuarded(ctx, tx, meta.InvestigationID); err != nil {
 		return Evidence{}, false, fmt.Errorf("commit GitHub evidence: %w", err)
 	}
 	return item, created, nil

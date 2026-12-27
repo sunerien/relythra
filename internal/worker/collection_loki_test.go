@@ -230,6 +230,10 @@ func TestCollectionWorkerLokiErrorsPersistStableGapsAndRetry(t *testing.T) {
 			connector := &collectionLokiFake{err: &lokiconnector.QueryError{Category: scenario.category, Cause: errors.New("private-address-and-credential")}}
 			processor := newLokiCollectionProcessor(t, repository, connector, collectionSecretResolverFake{}, collectionOptions())
 			err := processor.Process(context.Background(), validCollectionJob())
+			wantRetry := scenario.reason == "timeout" || scenario.reason == "rate_limited" || scenario.reason == "unavailable"
+			if (repository.retryCalls == 1) != wantRetry {
+				t.Fatalf("unexpected retry count %d", repository.retryCalls)
+			}
 			if err == nil || strings.Contains(err.Error(), "private-address") || repository.retryCode != "loki_"+string(scenario.category) || repository.completeCalls != 0 {
 				t.Fatalf("err=%v retry=%q complete=%d", err, repository.retryCode, repository.completeCalls)
 			}
@@ -248,7 +252,7 @@ func TestCollectionWorkerLokiMissingSecretNeverQueries(t *testing.T) {
 	connector := &collectionLokiFake{}
 	processor := newLokiCollectionProcessor(t, repository, connector, collectionSecretResolverFake{}, collectionOptions())
 	if err := processor.Process(context.Background(), validCollectionJob()); err == nil {
-		t.Fatal("want secret retry")
+		t.Fatal("want terminal secret failure")
 	}
 	if len(connector.calls) != 0 || repository.retryCode != "loki_secret_unavailable" || repository.completeCalls != 0 {
 		t.Fatalf("calls=%d retry=%q", len(connector.calls), repository.retryCode)
@@ -262,10 +266,10 @@ func TestCollectionWorkerLokiTemplateVersionMismatchHasRejectedGap(t *testing.T)
 	repository := &collectionRepositoryFake{context: ctx, mappings: []store.DataSourceMapping{mapping}}
 	connector := &collectionLokiFake{}
 	processor := newLokiCollectionProcessor(t, repository, connector, collectionSecretResolverFake{}, collectionOptions())
-	if err := processor.Process(context.Background(), validCollectionJob()); err != nil {
-		t.Fatal(err)
+	if err := processor.Process(context.Background(), validCollectionJob()); err == nil || repository.retryCalls != 0 || repository.retryCode != "invalid_tool_arguments" {
+		t.Fatal("invalid version must fail the audited tool")
 	}
-	if len(connector.calls) != 0 || len(repository.persistedGaps) != 2 || !strings.Contains(string(repository.persistedGaps[0].ValueSummary), `"reason_code":"request_rejected"`) {
+	if len(connector.calls) != 0 || len(repository.persistedGaps) != 1 || !strings.Contains(string(repository.persistedGaps[0].ValueSummary), `"reason_code":"request_rejected"`) {
 		t.Fatalf("calls=%d gaps=%+v", len(connector.calls), repository.persistedGaps)
 	}
 }

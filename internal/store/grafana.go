@@ -199,12 +199,7 @@ func createGrafanaRemapInvestigationTx(ctx context.Context, tx *sql.Tx, incident
 	if err != nil {
 		return "", err
 	}
-	if _, err := tx.ExecContext(ctx, `
-		INSERT INTO investigation_transition_audits (investigation_id, from_status, to_status, version)
-		VALUES ($1, NULL, 'RECEIVED', 1)
-	`, investigationID); err != nil {
-		return "", err
-	}
+	// The investigations_audit_transition trigger records RECEIVED on insert.
 	return investigationID, nil
 }
 
