@@ -15,6 +15,7 @@ type ReportNotificationStatus struct {
 }
 
 type NotificationChannelStatus struct {
+	Failure        string                    `json:"failure,omitempty"`
 	CanRetry       bool                      `json:"can_retry,omitempty"`
 	Channel        string                    `json:"channel"`
 	MessageVersion int                       `json:"message_version"`
@@ -32,7 +33,10 @@ func (repository *Postgres) GetNotificationStatus(ctx context.Context, id string
 	rows, err := repository.db.QueryContext(ctx, `
         SELECT DISTINCT ON (n.channel) i.id::text, r.id IS NOT NULL,
             COALESCE(n.channel, ''), COALESCE(n.message_version, 0), COALESCE(n.attempt, 0),
-            COALESCE(n.status, ''), n.updated_at, n.message_id IS NOT NULL AND n.message_version=1 AND n.status='FAILED'
+            COALESCE(n.status, ''), n.updated_at, n.message_id IS NOT NULL AND n.message_version=1 AND n.status='FAILED',
+            CASE WHEN n.message_id IS NOT NULL AND n.status='FAILED' AND n.error_code IN
+              ('timeout','unavailable','blocked','rate_limited','rejected','invalid_response','invalid_message','lease_expired')
+              THEN n.error_code ELSE '' END
         FROM investigations i
         LEFT JOIN reports r ON r.investigation_id = i.id AND r.result_status = i.status
         LEFT JOIN notifications n ON n.report_id = r.id
@@ -48,7 +52,7 @@ func (repository *Postgres) GetNotificationStatus(ctx context.Context, id string
 		var item NotificationChannelStatus
 		var updated *time.Time
 		if err := rows.Scan(&result.InvestigationID, &result.HasMatchingReport, &item.Channel,
-			&item.MessageVersion, &item.Attempt, &item.Status, &updated, &item.CanRetry); err != nil {
+			&item.MessageVersion, &item.Attempt, &item.Status, &updated, &item.CanRetry, &item.Failure); err != nil {
 			return ReportNotificationStatus{}, fmt.Errorf("scan notification status: %w", err)
 		}
 		if updated != nil {

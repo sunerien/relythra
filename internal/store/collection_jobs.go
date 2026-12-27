@@ -15,7 +15,7 @@ const (
 	collectionJobMaxBatchSize  = 100
 	collectionJobMaxLease      = time.Hour
 	collectionJobMaxRetryDelay = 24 * time.Hour
-	collectionJobMaxAttempts   = 5
+	CollectionJobMaxAttempts   = 5
 )
 
 var collectionJobErrorCodePattern = regexp.MustCompile(`^[a-z][a-z0-9_]{0,63}$`)
@@ -69,7 +69,7 @@ func (repository *Postgres) ClaimInvestigationCollectionJobs(
 			RETURNING jobs.investigation_id::text
 		)
 		SELECT investigation_id FROM failed
-	`, collectionJobMaxAttempts, collectionJobMaxBatchSize)
+	`, CollectionJobMaxAttempts, collectionJobMaxBatchSize)
 	if err != nil {
 		return nil, fmt.Errorf("fail exhausted collection job leases: %w", err)
 	}
@@ -134,7 +134,7 @@ func (repository *Postgres) ClaimInvestigationCollectionJobs(
 		FROM candidates
 		WHERE jobs.id=candidates.id
 		RETURNING jobs.id::text, jobs.investigation_id::text, jobs.attempt_count, jobs.lease_token::text
-	`, limit, lease.Microseconds(), collectionJobMaxAttempts)
+	`, limit, lease.Microseconds(), CollectionJobMaxAttempts)
 	if err != nil {
 		return nil, fmt.Errorf("claim investigation collection jobs: %w", err)
 	}
@@ -211,7 +211,11 @@ func (repository *Postgres) FinishInvestigationCollectionJob(
 			return false, ErrInvalidInput
 		}
 		var err error
-		encoded, err = json.Marshal(snapshot)
+		// All writers seal the projection version, including non-Worker
+		// callers that construct a diagnosis directly.
+		manifest := *snapshot
+		manifest.GapVersion = "v1"
+		encoded, err = json.Marshal(&manifest)
 		if err != nil {
 			return false, fmt.Errorf("encode collection diagnosis: %w", err)
 		}
@@ -327,7 +331,7 @@ func (repository *Postgres) reschedule(ctx context.Context, jobID, leaseToken, e
 			locked_until=NULL, lease_token=NULL, last_error_code=$3
 		WHERE id=$1 AND status='RUNNING' AND lease_token=$2 AND locked_until > clock_timestamp()
 		RETURNING investigation_id::text, status
-	`, jobID, leaseToken, errorCode, collectionJobMaxAttempts, delay.Microseconds(), stop).Scan(&investigationID, &status)
+	`, jobID, leaseToken, errorCode, CollectionJobMaxAttempts, delay.Microseconds(), stop).Scan(&investigationID, &status)
 	if err == sql.ErrNoRows {
 		if stop {
 			return false, ErrConflict

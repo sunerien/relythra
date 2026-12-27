@@ -4,6 +4,7 @@ import "time"
 
 // Report is the versioned output of the deterministic ranking.
 type Report struct {
+	RecoveryGaps        []string            `json:"recovery_gaps,omitempty"`
 	ModelReview         *ModelReview        `json:"model_review,omitempty"`
 	ReportVersion       string              `json:"report_version"`
 	InvestigationID     string              `json:"investigation_id"`

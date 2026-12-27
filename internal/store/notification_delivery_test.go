@@ -97,7 +97,7 @@ func TestDualNotificationLifecycle(t *testing.T) {
 		}
 	}
 	result, e := repo.GetNotificationStatus(ctx, id)
-	if e != nil || !result.HasMatchingReport || len(result.Channels) != 2 || !result.Channels[0].CanRetry || result.Channels[0].Attempt != 3 || result.Channels[1].Status != domain.NotificationSent {
+	if e != nil || !result.HasMatchingReport || len(result.Channels) != 2 || !result.Channels[0].CanRetry || result.Channels[0].Failure != "timeout" || result.Channels[1].Failure != "" || result.Channels[0].Attempt != 3 || result.Channels[1].Status != domain.NotificationSent {
 		t.Fatal(result, e)
 	}
 	retry := func(ctx context.Context, ch string, attempt int) error {

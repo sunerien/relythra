@@ -5,20 +5,25 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
-	"strings"
 	"time"
 
 	"github.com/Weiki886/relythra/internal/domain"
 )
 
 type InvestigationActivity struct {
-	InvestigationID string         `json:"investigation_id"`
-	Status          string         `json:"status"`
-	Attempts        int            `json:"attempts"`
-	Failure         string         `json:"failure"`
-	Calls           []ActivityCall `json:"calls"`
+	Version          int64              `json:"version"`
+	Control          string             `json:"control,omitempty"`
+	EvidenceTotal    int                `json:"evidence_total"`
+	EvidenceComplete int                `json:"evidence_complete"`
+	FailureKind      domain.FailureKind `json:"failure_kind,omitempty"`
+	InvestigationID  string             `json:"investigation_id"`
+	Status           string             `json:"status"`
+	Attempts         int                `json:"attempts"`
+	Failure          string             `json:"failure"`
+	Calls            []ActivityCall     `json:"calls"`
 }
 type ActivityCall struct {
+	FailureKind  domain.FailureKind    `json:"failure_kind,omitempty"`
 	ID           string                `json:"id"`
 	Tool         string                `json:"tool"`
 	Status       string                `json:"status"`
@@ -33,20 +38,6 @@ type ActivityObservation struct {
 	Completeness string `json:"completeness"`
 }
 
-// Keep arbitrary provider errors and administrative details off the public DTO.
-func activityFailure(code string) string {
-	switch code {
-	case "", "agent_budget_exhausted", "agent_cancelled", "lease_expired", "audit_unavailable", "diagnosis_failed", "evidence_persist_failed", "mapping_read_failed":
-		return code
-	}
-	for _, kind := range []string{"timeout", "permission_denied", "rate_limited", "network_error", "invalid_response", "secret_unavailable", "request_rejected"} {
-		if strings.HasSuffix(code, "_"+kind) {
-			return kind
-		}
-	}
-	return "other_failure"
-}
-
 // GetInvestigationActivity reads one consistent snapshot. The summary may
 // reference deduplicated rows owned by an earlier call. Check membership
 // against immutable evidence, never copy arguments, query text or raw JSON.
@@ -57,7 +48,10 @@ func (r *Postgres) GetInvestigationActivity(ctx context.Context, id string) (Inv
 	var result InvestigationActivity
 	var calls []byte
 	err := r.db.QueryRowContext(ctx, `
- SELECT i.id::text,i.status,coalesce(j.attempt_count,0),coalesce(i.error_code,j.last_error_code,''),
+ SELECT i.version,`+availableControl+`,
+ (SELECT count(*) FROM evidence e WHERE e.investigation_id=i.id),
+ (SELECT count(*) FROM evidence e WHERE e.investigation_id=i.id AND e.completeness='COMPLETE'),
+ i.id::text,i.status,coalesce(j.attempt_count,0),coalesce(i.error_code,j.last_error_code,''),
  coalesce((
    SELECT jsonb_agg(jsonb_build_object(
      'id',t.id,'tool',t.tool_name,'status',t.status,'started_at',t.started_at,
@@ -75,7 +69,7 @@ func (r *Postgres) GetInvestigationActivity(ctx context.Context, id string) (Inv
          ORDER BY started_at,id LIMIT $2) t
  ),'[]'::jsonb)
  FROM investigations i LEFT JOIN investigation_collection_jobs j ON j.investigation_id=i.id
- WHERE i.id=$1`, id, AgentCallLimit).Scan(&result.InvestigationID, &result.Status, &result.Attempts, &result.Failure, &calls)
+ WHERE i.id=$1`, id, AgentCallLimit).Scan(&result.Version, &result.Control, &result.EvidenceTotal, &result.EvidenceComplete, &result.InvestigationID, &result.Status, &result.Attempts, &result.Failure, &calls)
 	if errors.Is(err, sql.ErrNoRows) {
 		return InvestigationActivity{}, ErrNotFound
 	}
@@ -85,10 +79,10 @@ func (r *Postgres) GetInvestigationActivity(ctx context.Context, id string) (Inv
 	if err := json.Unmarshal(calls, &result.Calls); err != nil {
 		return InvestigationActivity{}, errors.New("invalid agent history")
 	}
-	result.Failure = activityFailure(result.Failure)
+	result.Failure, result.FailureKind = domain.ClassifyAgentFailure(result.Failure)
 	for i := range result.Calls {
 		call := &result.Calls[i]
-		call.Failure = activityFailure(call.Failure)
+		call.Failure, call.FailureKind = domain.ClassifyAgentFailure(call.Failure)
 	}
 	return result, nil
 }

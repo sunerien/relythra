@@ -5,6 +5,16 @@ import { parseNotificationStatus } from "./investigation";
 import { useReadResource } from "./useReadResource";
 
 const channels = { FEISHU: "飞书", WECHAT_WORK: "企业微信" };
+const failures = new Map([
+  ["timeout", "投递超时，请核对群消息。"],
+  ["lease_expired", "投递结果未确认，请核对群消息。"],
+  ["unavailable", "渠道暂不可用，请检查网络和群消息。"],
+  ["rate_limited", "渠道限流，请稍后重试。"],
+  ["blocked", "出站请求被拦截，请核对网络策略。"],
+  ["rejected", "渠道拒绝投递，请核对机器人配置。"],
+  ["invalid_message", "消息未通过安全检查，请核对报告。"],
+  ["invalid_response", "回执异常，请核对群消息。"],
+]);
 const labels = {
   PENDING: "等待发送",
   SENDING: "发送中",
@@ -95,6 +105,9 @@ function DeliveryRecords({ id }: { id: string }) {
                     {new Date(row.updatedAt).toISOString()}
                   </time>
                 </span>
+                {row.status === "FAILED" && failures.has(row.failure) && (
+                  <p className="notice">{failures.get(row.failure)}</p>
+                )}
                 {row.status === "FAILED" && row.canRetry && (
                   <RetryNotification
                     key={`${id}:${row.version}:${row.attempt}`}

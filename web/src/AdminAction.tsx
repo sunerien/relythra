@@ -9,7 +9,7 @@ import { isID, object } from "./investigation";
 import { canInspect, secureAdminOrigin, type MappingScope } from "./mappingInspection";
 
 type Action = {
-  scope: MappingScope | "notification";
+  scope: MappingScope | "notification" | "investigation";
   path: string;
   credentialLabel: string;
   submitLabel: string;
@@ -18,7 +18,7 @@ type Action = {
   receipt: (
     data: Record<string, unknown>,
     payload?: Record<string, unknown>,
-  ) => string;
+  ) => ReactNode;
 };
 
 export function AdminAction({
@@ -33,7 +33,7 @@ export function AdminAction({
   const active = useRef<AbortController | null>(null);
   const password = useRef<HTMLInputElement>(null);
   const [busy, setBusy] = useState(false);
-  const [result, setResult] = useState({ ok: false, message: "" });
+  const [result, setResult] = useState<{ ok: boolean; message: ReactNode }>({ ok: false, message: "" });
   useEffect(
     () => () => {
       active.current?.abort();
@@ -47,7 +47,7 @@ export function AdminAction({
     if (
       !password.current ||
       active.current ||
-      (scope === "notification"
+      (typeof scope === "string"
         ? !secureAdminOrigin(window.location) || result.ok
         : !canInspect(scope, window.location))
     )
@@ -67,7 +67,9 @@ export function AdminAction({
     active.current = controller;
     setBusy(true);
     setResult({ ok: false, message: "" });
-    const uncertain = scope === "notification"
+    const uncertain = scope === "investigation"
+      ? "无法确认操作结果。请先刷新调查并核对调查列表。"
+      : scope === "notification"
       ? "无法确认是否已排队，请先刷新通知状态，避免重复投递。"
       : payload
       ? "无法确认登记结果。请核对记录，重试时沿用相同的发布与部署 ID。"
@@ -90,6 +92,8 @@ export function AdminAction({
       });
       if (active.current !== controller) return;
       if (res.status === 401) return fail("管理令牌未通过验证，请重新输入。");
+      if (scope === "investigation" && res.status === 409)
+        return fail("调查状态已变化或操作不可用，请刷新调查。");
       if (scope === "notification" && res.status === 409)
         return fail("通知状态已变化或不可重试，请刷新通知状态。");
       if (res.status === 409)
@@ -128,7 +132,7 @@ export function AdminAction({
         if (result.message) setResult({ ok: false, message: "" });
       }}
     >
-      <fieldset disabled={busy || (scope === "notification" && result.ok)}>
+      <fieldset disabled={busy || (typeof scope === "string" && result.ok)}>
         {children}
         <div className="admin-submit">
           <label>

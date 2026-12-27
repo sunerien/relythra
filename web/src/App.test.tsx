@@ -95,7 +95,7 @@ describe("report notification status", () => {
     const send = path + "/retry";
     const fetchMock = mockAPI({
       [path]: async () => response({ ...empty, channels: [
-        sent, { ...sent, channel: "WECHAT_WORK", status: "FAILED", can_retry: true },
+        sent, { ...sent, channel: "WECHAT_WORK", status: "FAILED", can_retry: true, failure: "timeout" },
       ] }),
       [send]: async () => response({ channel: "WECHAT_WORK", message_version: 2, attempt: 4, status: "PENDING" }, 202),
     });
@@ -104,6 +104,7 @@ describe("report notification status", () => {
     showStatus();
     fireEvent.click(await screen.findByRole("button", { name: "重试企业微信通知" }));
     expect(screen.queryByText("重试飞书通知")).toBeNull();
+    expect(screen.getByText(/投递超时/)).toBeVisible();
     const input = screen.getByLabelText("企业微信重试令牌");
     fireEvent.change(input, { target: { value: "ephemeral" } });
     fireEvent.click(screen.getByRole("button", { name: "确认重发" }));
@@ -1880,6 +1881,61 @@ describe("diagnosis workspace", () => {
       },
     ],
   };
+  it.each([
+    ["cancel", "取消调查", "COLLECTING", "已取消调查"],
+    ["retry", "重新调查", "FAILED", "新调查已排队"],
+  ])("submits a versioned %s only after confirmation", async (action, label, status, message) => {
+    const path = "/api/v1/investigations/" + investigationID + "/control";
+    const fetchMock = mockAPI({
+      [activityPath]: async () => response({ ...activity, status, control: action, version: 3,
+        evidence_total: 4, evidence_complete: 2, failure_kind: "transient" }),
+      [path]: async () => response({ action, investigation_id: action === "cancel" ? investigationID : evidence.id }),
+    });
+    render(<App />);
+    openInvestigation();
+    fireEvent.click(await screen.findByRole("button", { name: "查看工具调用" }));
+    fireEvent.click(await screen.findByRole("button", { name: label }));
+    expect(screen.getByText(/完整证据 2 \/ 4/)).toBeVisible();
+    const token = screen.getByLabelText("调查管理令牌");
+    fireEvent.change(token, { target: { value: "ephemeral" } });
+    fireEvent.click(screen.getByRole("button", { name: "确认" + label }));
+    await screen.findByText(new RegExp(message));
+    expect(token).toHaveValue("");
+    const calls = fetchMock.mock.calls.filter(([url]) => url === path);
+    expect(calls).toHaveLength(1);
+    expect(calls[0][1]).toMatchObject({ method: "POST", redirect: "error", headers: { Authorization: "Bearer ephemeral" } });
+    expect(JSON.parse(String(calls[0][1]?.body))).toEqual({ action, version: 3 });
+    if (action === "retry") expect(screen.getByRole("link", { name: "打开新调查" })).toHaveAttribute("href", "/investigations/" + evidence.id);
+  });
+  it.each([
+    ["transient","暂时故障"],["permanent","永久错误"],["limit","资源超限"],
+    ["permission","权限受限"],["configuration","配置冲突"],["missing","数据缺失"],["cancelled","已取消"],
+  ])("explains the %s recovery policy without trusting provider text", async (kind, label) => {
+    mockAPI({ [activityPath]: async () => response({ ...activity, failure: "", calls: [
+      { ...activity.calls[0], failure_kind: kind, failure: "private-canary" },
+    ] }) });
+    render(<App />);
+    openInvestigation();
+    fireEvent.click(await screen.findByRole("button", { name: "查看工具调用" }));
+    await screen.findByText(new RegExp(label));
+    expect(document.body).not.toHaveTextContent("private-canary");
+    expect(screen.queryByRole("button",{name: "取消调查"})).toBeNull();
+  });
+
+  it("rejects stale cancellation and keeps the current evidence visible", async () => {
+    mockAPI({
+      [activityPath]: async () => response({ ...activity, version: 3, control: "cancel" }),
+      ["/api/v1/investigations/" + investigationID + "/control"]: async () => response({},409),
+    });
+    render(<App />);
+    openInvestigation();
+    fireEvent.click(await screen.findByRole("button", { name: "查看工具调用" }));
+    fireEvent.click(await screen.findByRole("button", { name: "取消调查" }));
+    fireEvent.change(screen.getByLabelText("调查管理令牌"),{target:{value:"ephemeral"}});
+    fireEvent.click(screen.getByRole("button",{name:"确认取消调查"}));
+    await screen.findByText(/调查状态已变化/);
+    expect(screen.getByText("PROMETHEUS · PARTIAL")).toBeVisible();
+  });
   it("isolates activity retries, checks ownership and links observations", async () => {
     const read = vi
       .fn()
@@ -1905,6 +1961,22 @@ describe("diagnosis workspace", () => {
     expect(await screen.findByText(evidence.query_text)).toBeVisible();
     expect(read).toHaveBeenCalledTimes(2);
   });
+  it("explains gaps without attributing an ambiguous deployment", async () => {
+    mockAPI({
+      ["/api/v1/investigations/" + investigationID + "/diagnosis/report"]:
+        async () => response({ ...report, recovery_gaps: [
+          "multiple_deployments","deployment_source_conflict","prometheus_missing","private-canary",
+        ] }),
+    });
+    render(<App />);
+    openInvestigation();
+    fireEvent.click(await screen.findByRole("button", { name: "历史规则报告" }));
+    await screen.findByText(/多个部署候选/);
+    expect(screen.getByText(/发布来源冲突/)).toBeVisible();
+    expect(screen.getByText(/PROMETHEUS 缺失/)).toBeVisible();
+    expect(document.body).not.toHaveTextContent("private-canary");
+  });
+
   it("explains model fallback without rendering arbitrary output", async () => {
     mockAPI({
       ["/api/v1/investigations/" + investigationID + "/diagnosis/report"]:

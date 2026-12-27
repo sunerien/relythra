@@ -41,6 +41,14 @@ const reviews = new Map([
   ],
 ]);
 
+function gapLabel(code: string) {
+  if (code === "multiple_deployments") return "多个部署候选，请逐项核对时间和版本";
+  if (code === "deployment_source_conflict") return "发布来源冲突，请核对发布记录";
+  const [source, kind] = code.split("_");
+  return source.toUpperCase() + " " +
+    (kind === "missing" ? "缺失" : kind === "partial" ? "不完整" : "已过期");
+}
+
 const exclusions = new Map([
   ["no_proof_policy", "信号缺少对应的证明策略"],
   ["conflicting_candidates", "候选之间存在冲突"],
@@ -211,6 +219,9 @@ function ReportBody({
               </details>
             </article>
           ))}
+          {!!report.recovery_gaps?.length && (
+            <p className="notice">采集缺口 · {report.recovery_gaps.map(gapLabel).join("、")}</p>
+          )}
           {(report.missing_requirements.length > 0 ||
             report.excluded_reasons.length > 0) && (
             <div className="report-gaps">

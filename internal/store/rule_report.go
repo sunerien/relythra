@@ -39,6 +39,7 @@ func insertRuleReport(ctx context.Context, tx *sql.Tx, jobID string, snapshot *C
 	confidence := diagnosis.ConfidenceInconclusive
 	recommendations := make([]string, 0, len(r.Candidates))
 	gaps := append([]string{}, r.MissingRequirements...)
+	gaps = append(gaps, r.RecoveryGaps...)
 	gaps = append(gaps, r.ExcludedReasons...)
 	for i, c := range r.Candidates {
 		switch c.Confidence {

@@ -3,7 +3,9 @@ package diagnosissnapshot
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"slices"
+	"strings"
 
 	"github.com/Weiki886/relythra/internal/diagnosis"
 	"github.com/Weiki886/relythra/internal/store"
@@ -22,6 +24,38 @@ func ReplayReport(ctx context.Context, id string, inputs store.CollectionDiagnos
 		return *inputs.Snapshot.Report, nil
 	}
 	return BuildReport(result, inputs.Items), nil
+}
+
+// Project only fixed gap codes from the frozen timeline. Repeated snapshots
+// of one deployment share an independence group, including corrections.
+func recoveryGaps(items []store.InvestigationTimelineItem) []string {
+	var gaps []string
+	deployments := map[string]bool{}
+	for _, item := range items {
+		switch item.SourceType {
+		case "GRAFANA", "DEPLOYMENT", "PROMETHEUS", "LOKI", "GITHUB", "RUNTIME", "SYSTEM", "MAPPING":
+			switch item.Completeness {
+			case "PARTIAL", "MISSING", "EXPIRED":
+				gaps = append(gaps, strings.ToLower(item.SourceType+"_"+item.Completeness))
+			}
+		}
+		if item.SourceType == "DEPLOYMENT" {
+			if item.IndependenceGroup != "" {
+				deployments[item.IndependenceGroup] = true
+			}
+			var summary struct {
+				Consistency string `json:"source_consistency"`
+			}
+			if json.Unmarshal(item.ValueSummary, &summary) == nil && summary.Consistency == "SOURCE_CONFLICT" {
+				gaps = append(gaps, "deployment_source_conflict")
+			}
+		}
+	}
+	if len(deployments) > 1 {
+		gaps = append(gaps, "multiple_deployments")
+	}
+	slices.Sort(gaps)
+	return slices.Compact(gaps)
 }
 
 // BuildReport projects only analyzed inputs. A truncated page has no members.
@@ -55,6 +89,7 @@ func eligibleReport(result Result, items []store.InvestigationTimelineItem) Repo
 		MissingRequirements: append([]string{}, result.MissingRequirements...),
 		Timeline:            make([]ReportObservation, 0, len(items)),
 	}
+	report.RecoveryGaps = recoveryGaps(items)
 	for _, item := range items {
 		report.Timeline = append(report.Timeline, ReportObservation{
 			EvidenceID:    item.ID,
