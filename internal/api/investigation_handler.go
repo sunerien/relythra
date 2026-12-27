@@ -123,3 +123,25 @@ func (handler *handler) getNotificationStatus(w http.ResponseWriter, r *http.Req
 	}
 	handler.writeData(w, r, http.StatusOK, result)
 }
+
+func (handler *handler) getAgentActivity(w http.ResponseWriter, r *http.Request) {
+	if !requireGET(w, r) {
+		return
+	}
+	id, ok := requireID(w, r)
+	if !ok {
+		return
+	}
+	if r.URL.RawQuery != "" || r.URL.ForceQuery {
+		writeError(w, r, http.StatusBadRequest, "invalid_request", "agent activity does not accept query parameters")
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
+	defer cancel()
+	result, err := handler.reader.GetInvestigationActivity(ctx, id)
+	if err != nil {
+		handler.writeStoreError(w, r, err)
+		return
+	}
+	handler.writeData(w, r, http.StatusOK, result)
+}

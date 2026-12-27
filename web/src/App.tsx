@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { initialList, isID } from "./investigation";
+import Configuration from "./Configuration";
+import "./workbench.css";
 import InvestigationList from "./InvestigationList";
 import InvestigationWorkbench from "./InvestigationWorkbench";
 
@@ -87,15 +89,16 @@ export default function App() {
       <main className="shell">
         <div className="page-heading">
           <div>
-            <p className="eyebrow">INVESTIGATION / v0</p>
+            <p className="eyebrow">INVESTIGATION / v1</p>
             <h1 ref={heading} tabIndex={-1}>故障调查</h1>
           </div>
           {investigationID ? (
             <button onClick={() => navigateTo("")}>返回列表</button>
           ) : (
-            <span className="badge">只读</span>
+            <span className="badge">只读诊断</span>
           )}
         </div>
+        {!investigationID && <Configuration />}
         <form
           className="lookup"
           onSubmit={(event) => {

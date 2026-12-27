@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { ConnectionTest } from "./AdminAction";
 import { object } from "./investigation";
 import {
   canInspect,
@@ -129,6 +130,14 @@ function MappingLookup({ scope }: { scope: MappingScope }) {
                       {row.configured ? "已登记凭据引用" : "未登记凭据引用"}
                     </span>
                     {row.labelCheck && <span>{row.labelCheck}</span>}
+                    {row.id && (
+                      <ConnectionTest
+                        scope={scope}
+                        id={row.id}
+                        version={row.version}
+                        source={row.source}
+                      />
+                    )}
                   </li>
                 ))}
               </ul>
@@ -145,7 +154,7 @@ function MappingLookup({ scope }: { scope: MappingScope }) {
             <p>当前范围没有已登记的数据源映射。</p>
           )}
           <p className="muted">
-            历史采集配置可能不同。此次查询未验证凭据或连接。
+            历史采集配置可能不同。查询后可单独测试当前版本的连接。
           </p>
         </div>
       )}

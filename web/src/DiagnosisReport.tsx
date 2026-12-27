@@ -70,6 +70,30 @@ function conclusion(report: Report) {
   return "候选按置信等级排列，仍需结合支持证据和反证核实。";
 }
 
+function ModelDecision({ review }: { review: Report["model_review"] }) {
+  if (!review) return null;
+  if (review.status === "abstained")
+    return <p>模型未提出候选，保留规则排序。</p>;
+  if (review.status === "accepted")
+    return <p>模型仅参与同等级排序。{review.reasons.includes("confidence_capped") && "置信建议已按证明等级下调。"}</p>;
+
+  const reason = new Map([
+    ["timeout", "模型请求超时"],
+    ["rate_limited", "模型限流"],
+    ["invalid_reference", "证据引用未通过核验"],
+    ["invalid_output", "模型输出不符合约定"],
+    ["interrupted", "推理过程已中断"],
+    ["time_budget", "剩余时间不足"],
+    ["input_budget", "模型输入超限"],
+    ["output_budget", "模型输出超限"],
+  ]).get(review.reasons[0]) ?? "模型建议不可用";
+  return (
+    <p className="notice" role="status">
+      {reason}。调查以证据不足结束，以下仅展示规则结果。
+    </p>
+  );
+}
+
 function ReportBody({
   report,
   onSelect,
@@ -118,6 +142,7 @@ function ReportBody({
           {report.signal_total} 条信号 · {report.evidence_total} 条证据
         </span>
       </div>
+      <ModelDecision review={report.model_review} />
       <p>{conclusion(report)}</p>
       {alerts.length > 0 && (
         <p>告警症状 {links(alerts, "告警症状")}</p>

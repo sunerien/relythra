@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strings"
 	"time"
 
@@ -19,7 +20,10 @@ import (
 
 const maxDeploymentWebhookBodyBytes = 256 * 1024
 
+var registrationIdentifier = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._+-]{0,127}$`)
+
 type deploymentWriteRequest struct {
+	RegisterRelease      bool            `json:"register_release,omitempty"`
 	ExternalDeploymentID string          `json:"external_deployment_id"`
 	ProjectID            string          `json:"project_id"`
 	ServiceID            string          `json:"service_id"`
@@ -154,6 +158,15 @@ func (handler *handler) manageDeploymentCollection(w http.ResponseWriter, r *htt
 		if created {
 			status = http.StatusCreated
 		}
+		if request.RegisterRelease {
+			// Only acknowledge the selected scope and registered facts. Never
+			// include metadata from an older, idempotently reused event.
+			handler.writeData(w, r, status, map[string]string{
+				"id": event.ID, "release_id": event.ReleaseID, "project_id": event.ProjectID, "service_id": event.ServiceID,
+				"environment": event.Environment, "source_system": event.SourceSystem, "status": event.Status, "source_consistency": event.SourceConsistency,
+			})
+			return
+		}
 		handler.writeData(w, r, status, event)
 	})
 }
@@ -279,8 +292,20 @@ func (handler *handler) ingestDeploymentRequest(
 	if err != nil {
 		return store.DeploymentEvent{}, false, store.ErrInvalidInput
 	}
+	if request.RegisterRelease {
+		if !isTerminalDeploymentStatus(request.Status) || len(request.Metadata) > 0 || request.SourceReference != "" || request.SourceTimezone != "" || request.SourceTimeText != "" {
+			return store.DeploymentEvent{}, false, store.ErrInvalidInput
+		}
+		for _, value := range []string{request.Version, request.ExternalDeploymentID} {
+			safe, err := handler.filter.Text(ctx, value)
+			if err != nil || safe != value || !registrationIdentifier.MatchString(value) {
+				return store.DeploymentEvent{}, false, store.ErrInvalidInput
+			}
+		}
+	}
 	input := store.CreateDeploymentEventInput{
-		ProjectID: request.ProjectID, ServiceID: request.ServiceID, ReleaseID: request.ReleaseID,
+		RegisterRelease: request.RegisterRelease,
+		ProjectID:       request.ProjectID, ServiceID: request.ServiceID, ReleaseID: request.ReleaseID,
 		Environment: request.Environment, SourceSystem: source,
 		IdempotencyKey: source + ":" + request.ExternalDeploymentID,
 		RequestID:      RequestIDFromContext(ctx), Status: request.Status,
@@ -294,7 +319,7 @@ func (handler *handler) ingestDeploymentRequest(
 	if err != nil {
 		return store.DeploymentEvent{}, false, err
 	}
-	if !created && (event.Status != request.Status || !sameOptionalTime(event.FinishedAt, request.FinishedAt)) {
+	if !created && !request.RegisterRelease && (event.Status != request.Status || !sameOptionalTime(event.FinishedAt, request.FinishedAt)) {
 		event, err = handler.deployments.UpdateDeploymentEvent(ctx, event.ID, store.UpdateDeploymentEventInput{
 			ExpectedVersion: event.EventVersion,
 			Actor:           actor, RequestID: RequestIDFromContext(ctx),
@@ -308,7 +333,11 @@ func (handler *handler) ingestDeploymentRequest(
 }
 
 func parseDeploymentWriteRequest(body []byte) (deploymentWriteRequest, error) {
-	return decodeDeploymentRequest(bytes.NewReader(body))
+	request, err := decodeDeploymentRequest(bytes.NewReader(body))
+	if request.RegisterRelease {
+		return deploymentWriteRequest{}, store.ErrInvalidInput
+	}
+	return request, err
 }
 
 func decodeDeploymentRequest(reader io.Reader) (deploymentWriteRequest, error) {

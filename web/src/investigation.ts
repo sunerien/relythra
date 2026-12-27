@@ -551,6 +551,54 @@ export function parseDiagnosis(value: unknown) {
 
 // Project the report onto the public v1 fields. The same object is used for
 // display and local JSON export, so never spread the untrusted response.
+export function parseActivity(value: unknown) {
+  const row = object(value);
+  if (!Array.isArray(row.calls) || row.calls.length > 40) return invalid();
+  return {
+    investigation_id: id(row.investigation_id),
+    status: choice(row.status, investigationStatuses),
+    attempts: integer(row.attempts),
+    failure: text(row.failure),
+    calls: list(row.calls, (value) => {
+      const call = object(value);
+      if (!Array.isArray(call.observations) || call.observations.length > 100)
+        return invalid();
+      return {
+        id: id(call.id),
+        tool: choice(call.tool, [
+          "query_metric_template", "query_log_template", "get_workload_state", "get_code_diff",
+        ] as const),
+        status: choice(call.status, ["STARTED", "SUCCEEDED", "FAILED"] as const),
+        failure: text(call.failure),
+        started_at: timestamp(call.started_at),
+        duration_ms: call.duration_ms === null ? null : integer(call.duration_ms),
+        observations: list(call.observations, (value) => {
+          const item = object(value);
+          return {
+            id: id(item.id),
+            source: choice(item.source, sources),
+            completeness: choice(item.completeness, completenessStates),
+          };
+        }),
+      };
+    }),
+  };
+}
+
+// Project only known states and reason codes into the report and its export.
+function modelDecision(value: unknown) {
+  if (value === undefined) return undefined;
+  const review = object(value);
+  const status = choice(review.status, ["accepted","abstained","degraded"] as const);
+  if (!Array.isArray(review.reasons)) return invalid();
+  const reasons = list(review.reasons, text).map((code) =>
+    ["rate_limited", "timeout", "invalid_reference", "invalid_output", "input_budget",
+      "output_budget", "time_budget", "interrupted", "confidence_capped", "duplicate_merged",
+      "unsafe_input", "invalid_context", "unavailable"].includes(code) ? code : "unknown"
+  );
+  return { status, reasons };
+}
+
 export function parseDiagnosisReport(value: unknown) {
   const row = object(value);
   const statuses = ["CANDIDATES_FOUND", "INCONCLUSIVE"] as const;
@@ -667,6 +715,7 @@ export function parseDiagnosisReport(value: unknown) {
     threshold_version: text(row.threshold_version),
     proof_policy_version: policy,
     analysis_status: analysisStatus, status, summary: text(row.summary),
+    model_review: modelDecision(row.model_review),
     signal_total: signals, eligible_total: eligible,
     evidence_total: total, evidence_limit: limit, evidence_truncated: truncated,
     excluded_reasons: list(row.excluded_reasons, text),

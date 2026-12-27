@@ -86,6 +86,7 @@ export function parseMappings(value: unknown, scope: MappingScope) {
       return invalid();
     seen.add(source);
     return {
+      id: typeof row.id === "string" && isID(row.id) ? row.id : undefined,
       source,
       version,
       configured: row.secret_status === "configured",

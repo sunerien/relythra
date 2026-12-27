@@ -73,6 +73,9 @@ const mappingPath =
   investigationContext.project.id +
   "&service_id=" +
   investigationContext.service.id;
+const connectionPath = "/api/v1/data-source-mappings/" + metric.id +
+  "/connection-test-at-version?expected_version=3";
+const registrationPath = "/api/v1/deployment-events";
 const syntheticToken = "synthetic-mapping-fixture";
 const responses = new Map<string, unknown>([
   ["/health/ready", { status: "ready" }],
@@ -81,6 +84,7 @@ const responses = new Map<string, unknown>([
     {
       items: [
         {
+          id: metric.id,
           project_id: investigationContext.project.id,
           service_id: investigationContext.service.id,
           environment: "prod",
@@ -122,6 +126,14 @@ const responses = new Map<string, unknown>([
     detail,
     { ...investigationContext, status: "COMPLETED", completed_at: "2026-11-18T01:06:00Z" },
   ],
+  [detail + "/agent-activity", {
+    investigation_id: investigationID, status: "COMPLETED", attempts: 1, failure: "",
+    calls: [{
+      id: investigationID, tool: "query_metric_template", status: "SUCCEEDED",
+      started_at: investigationContext.started_at, duration_ms: 123, failure: "",
+      observations: [{ id: metric.id, source: "PROMETHEUS", completeness: "PARTIAL" }],
+    }],
+  }],
   [detail + "/diagnosis", diagnosis],
   [detail + "/diagnosis/report", { ...report, private_field: "omit from export" }],
   [
@@ -170,6 +182,25 @@ async function serveWorkbench(page: Page) {
     const request = route.request();
     const url = new URL(request.url());
     const auth = request.headers().authorization;
+    const target = url.pathname + url.search;
+    if (url.origin === origin && request.method() === "POST" &&
+        [connectionPath, registrationPath].includes(target)) {
+      if (auth !== "Bearer " + syntheticToken || request.postData()?.includes(syntheticToken)) {
+        errors.push("Invalid credential boundary");
+        return route.abort();
+      }
+      if (target === connectionPath) {
+        if (request.postData()) errors.push("Expected empty probe body");
+        return route.fulfill({ json: { data: { connectivity: "CONNECTED", permission: "GRANTED" } } });
+      }
+      const payload = request.postDataJSON();
+      if (!payload.register_release || payload.started_at !== "2026-01-02T04:02:00.000Z" ||
+          payload.service_id !== investigationContext.service.id || payload.instance_count !== 1)
+        errors.push("Wrong deployment registration");
+      return route.fulfill({ status: 201, json: { data: {
+        ...payload, id: investigationID, source_system: "manual", source_consistency: "UNVERIFIED",
+      } } });
+    }
     if (
       request.url().includes(syntheticToken) ||
       (auth && (url.origin !== origin || url.pathname !== "/api/v1/data-source-mappings"))
@@ -248,8 +279,31 @@ for (const width of [1280, 320]) {
       assert.ok(!(await page.content()).includes("metrics.example.test"));
       assert.equal(await page.evaluate(() => localStorage.length + sessionStorage.length), 0);
       await checkWidth(page);
+      await button("测试 PROMETHEUS 连接").press("Enter");
+      const probe = page.getByLabel("连接测试令牌");
+      assert.equal(await probe.inputValue(), "");
+      await probe.fill(syntheticToken);
+      await button("确认测试").press("Enter");
+      await page.getByText(/连接正常/).waitFor();
+      assert.equal(await probe.inputValue(), "");
+      await checkWidth(page);
       await button("关闭映射核对").press("Enter");
       assert.equal(await password.count(), 0);
+      await button("登记发布记录").press("Enter");
+      await button("生成新 Release ID").press("Enter");
+      assert.match(await page.getByLabel("Release ID").inputValue(), /^[a-f0-9-]{36}$/);
+      await page.getByLabel("外部部署 ID").fill("fixture-1");
+      await page.getByLabel("发布版本").fill("v1");
+      await page.getByLabel("Commit SHA").fill("a".repeat(40));
+      await page.getByLabel("开始时间 UTC").fill("2026-01-02T04:02");
+      await page.getByLabel("结束时间 UTC").fill("2026-01-02T04:03");
+      await page.getByLabel("发布登记令牌").fill(syntheticToken);
+      await button("确认登记").press("Enter");
+      await page.getByText(/已登记部署/).waitFor();
+      assert.equal(await page.getByLabel("发布登记令牌").inputValue(), "");
+      assert.equal(await page.evaluate(() => localStorage.length + sessionStorage.length), 0);
+      await checkWidth(page);
+      await button("关闭发布登记").press("Enter");
       await button("实时诊断").press("Tab");
       assert.ok(await button("历史规则报告").evaluate((el) => el.matches(":focus")));
       await page.keyboard.press("Enter");
@@ -332,6 +386,14 @@ for (const width of [1280, 320]) {
       await button("查看证据 " + logs.id).press("Enter");
       await page.getByText("此查询没有返回日志。").waitFor();
       assert.equal(await page.getByText("核对查询时间窗和数据源响应时间。").count(), 0);
+      await button("查看工具调用").press("Enter");
+      const observation = button("PROMETHEUS · PARTIAL");
+      await observation.waitFor();
+      await checkWidth(page);
+      await observation.press("Enter");
+      await page.getByRole("img").locator("canvas").first().waitFor();
+      await back.press("Enter");
+      assert.ok(await observation.evaluate((el) => el.matches(":focus")));
       await button("返回列表").press("Enter");
       await open.waitFor();
       assert.equal(await service.inputValue(), "checkout-api");
