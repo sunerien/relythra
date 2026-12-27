@@ -72,7 +72,7 @@ func ReplayCollection(ctx context.Context, id string, inputs store.CollectionDia
 		return Result{}, errors.New("cannot analyze saved diagnosis inputs")
 	}
 	if analysis.RuleSetVersion != saved.RuleSetVersion || analysis.ThresholdVersion != saved.ThresholdVersion ||
-		analysis.ProofPolicyVersion != saved.ProofPolicyVersion || analysis.Status != saved.Status ||
+		analysis.ProofPolicyVersion != saved.ProofPolicyVersion || analysis.Status != saved.AnalysisStatus() ||
 		!slices.Equal(analysis.InputEvidence, saved.InputEvidence) {
 		return Result{}, errors.New("recomputed diagnosis does not match the saved inputs or status")
 	}
@@ -83,7 +83,7 @@ func ReplayCollection(ctx context.Context, id string, inputs store.CollectionDia
 		EvidenceTruncated: saved.EvidenceTruncated,
 		AnalysisResult:    analysis,
 	}
-	if saved.Report != nil && !reflect.DeepEqual(BuildReport(result, inputs.Items), *saved.Report) {
+	if saved.Report != nil && !reflect.DeepEqual(rebuild(result, inputs.Items, saved.Report.ModelReview), *saved.Report) {
 		return Result{}, errors.New("diagnosis report differs from the sealed result")
 	}
 	return result, nil

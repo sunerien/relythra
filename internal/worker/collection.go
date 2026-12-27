@@ -18,6 +18,7 @@ import (
 	"github.com/Weiki886/relythra/internal/diagnosissnapshot"
 	"github.com/Weiki886/relythra/internal/domain"
 	"github.com/Weiki886/relythra/internal/evidence"
+	"github.com/Weiki886/relythra/internal/model"
 	"github.com/Weiki886/relythra/internal/security/redact"
 	"github.com/Weiki886/relythra/internal/security/secrets"
 	"github.com/Weiki886/relythra/internal/store"
@@ -84,6 +85,7 @@ type githubQueryer interface {
 }
 
 type CollectionOptions struct {
+	Model            *model.Session
 	LokiConnector    lokiQueryer
 	RuntimeConnector runtimeQueryer
 	GitHubConnector  githubQueryer
@@ -92,6 +94,7 @@ type CollectionOptions struct {
 }
 
 type CollectionProcessor struct {
+	model            *model.Session
 	repository       collectionRepository
 	connector        prometheusQueryer
 	lokiConnector    lokiQueryer
@@ -123,6 +126,7 @@ func NewCollectionProcessor(
 		}
 	}
 	return &CollectionProcessor{
+		model:            options.Model,
 		repository:       repository,
 		connector:        connector,
 		lokiConnector:    options.LokiConnector,
@@ -234,8 +238,13 @@ func (processor *CollectionProcessor) analyzeInvestigation(
 	if err != nil {
 		return domain.InvestigationFailed, nil, err
 	}
-	if investigation.Status == domain.InvestigationHypothesizing {
-		if err := processor.transitionInvestigation(ctx, investigation, domain.InvestigationVerifying); err != nil {
+	first := investigation.Status == domain.InvestigationHypothesizing
+	if first {
+		transitionCtx := ctx
+		if processor.model != nil {
+			transitionCtx = store.WithModelReservation(ctx, processor.model.Model, model.Version)
+		}
+		if err := processor.transitionInvestigation(transitionCtx, investigation, domain.InvestigationVerifying); err != nil {
 			return domain.InvestigationFailed, nil, err
 		}
 	}
@@ -254,11 +263,24 @@ func (processor *CollectionProcessor) analyzeInvestigation(
 		EvidenceTruncated:  diagnosissnapshot.Truncated(timeline),
 		InputEvidence:      analysis.InputEvidence,
 	}
-	report := diagnosissnapshot.BuildReport(diagnosissnapshot.Result{
+	result := diagnosissnapshot.Result{
 		InvestigationID: snapshot.InvestigationID, EvidenceTotal: timeline.Total, EvidenceLimit: diagnosissnapshot.EvidenceLimit,
 		EvidenceTruncated: snapshot.EvidenceTruncated, AnalysisResult: analysis,
-	}, timeline.Items)
+	}
+	var report diagnosissnapshot.Report
+	switch {
+	case first && processor.model != nil:
+		report = diagnosissnapshot.Review(ctx, result, timeline.Items, *processor.model, false)
+	case !first && investigation.ReservedModel != "":
+		report = diagnosissnapshot.Review(ctx, result, timeline.Items, model.Session{Model: investigation.ReservedModel}, true)
+	default:
+		report = diagnosissnapshot.BuildReport(result, timeline.Items)
+	}
 	snapshot.Report = &report
+	if report.ModelDegraded() {
+		snapshot.Status = diagnosis.StatusInconclusive
+		return domain.InvestigationInsufficientEvidence, snapshot, nil
+	}
 	if analysis.Status == diagnosis.StatusCandidatesFound {
 		return domain.InvestigationCompleted, snapshot, nil
 	}

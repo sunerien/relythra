@@ -4,6 +4,7 @@ import "time"
 
 // Report is the versioned output of the deterministic ranking.
 type Report struct {
+	ModelReview         *ModelReview        `json:"model_review,omitempty"`
 	ReportVersion       string              `json:"report_version"`
 	InvestigationID     string              `json:"investigation_id"`
 	RuleSetVersion      string              `json:"rule_set_version"`
@@ -43,4 +44,38 @@ type ReportObservation struct {
 	ObservedStart time.Time `json:"observed_start"`
 	ObservedEnd   time.Time `json:"observed_end"`
 	Completeness  string    `json:"completeness"`
+}
+
+// ModelReview is the bounded, replayable output of the optional adviser.
+// Never persist a raw response, prompt, provider error or credentials.
+type ModelReview struct {
+	Provider      string     `json:"provider"`
+	Model         string     `json:"model"`
+	PromptVersion string     `json:"prompt_version"`
+	Temperature   int        `json:"temperature"`
+	MaxTokens     int        `json:"max_tokens"`
+	InputSHA256   string     `json:"input_sha256"`
+	OutputSHA256  string     `json:"output_sha256"`
+	Status        string     `json:"status"`
+	Reasons       []string   `json:"reasons"`
+	Proposals     []Proposal `json:"proposals"`
+}
+
+// Entity is a local alias. The report contains the resolved identity and
+// the authoritative proof, never a model-selected confidence grade.
+type Proposal struct {
+	Option     int      `json:"option"`
+	Entity     string   `json:"entity"`
+	FaultType  string   `json:"fault_type"`
+	Mechanism  string   `json:"mechanism"`
+	Trigger    string   `json:"trigger_change"`
+	Impact     string   `json:"impact"`
+	Support    []string `json:"support"`
+	Counter    []string `json:"counter"`
+	Confidence string   `json:"confidence"`
+	Score      int      `json:"score"`
+}
+
+func (r *Report) ModelDegraded() bool {
+	return r != nil && r.ModelReview != nil && r.ModelReview.Status == "degraded"
 }

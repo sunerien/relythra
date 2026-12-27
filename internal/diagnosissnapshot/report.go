@@ -26,6 +26,14 @@ func ReplayReport(ctx context.Context, id string, inputs store.CollectionDiagnos
 
 // BuildReport projects only analyzed inputs. A truncated page has no members.
 func BuildReport(result Result, items []store.InvestigationTimelineItem) Report {
+	return topThree(eligibleReport(result, items))
+}
+
+func topThree(report Report) Report {
+	report.Candidates = report.Candidates[:min(3, len(report.Candidates))]
+	return report
+}
+func eligibleReport(result Result, items []store.InvestigationTimelineItem) Report {
 	if result.EvidenceTruncated {
 		items = nil
 	}
@@ -101,7 +109,6 @@ func BuildReport(result Result, items []store.InvestigationTimelineItem) Report 
 		report.Summary = "Review the ranked hypotheses against their supporting evidence, counterevidence and gaps."
 		report.Status = diagnosis.StatusCandidatesFound
 		slices.SortStableFunc(report.Candidates, compareReportCandidates)
-		report.Candidates = report.Candidates[:min(3, report.EligibleTotal)]
 	}
 	return report
 }

@@ -17,6 +17,7 @@ import (
 	lokiconnector "github.com/Weiki886/relythra/internal/connector/loki"
 	prometheusconnector "github.com/Weiki886/relythra/internal/connector/prometheus"
 	runtimeconnector "github.com/Weiki886/relythra/internal/connector/runtime"
+	"github.com/Weiki886/relythra/internal/model"
 	securitylogging "github.com/Weiki886/relythra/internal/security/logging"
 	"github.com/Weiki886/relythra/internal/security/outbound"
 	"github.com/Weiki886/relythra/internal/security/redact"
@@ -87,8 +88,13 @@ func run() error {
 	if err != nil {
 		return errors.New("initialize worker GitHub connector failed")
 	}
+	adviser, err := model.Load(os.Getenv, resolver)
+	if err != nil {
+		return err
+	}
 	repository := store.NewPostgres(db)
 	processor, err := worker.NewCollectionProcessor(repository, connector, resolver, filter, worker.CollectionOptions{
+		Model:         adviser,
 		LokiConnector: lokiConnector, RuntimeConnector: runtimeCollector, GitHubConnector: githubClient,
 	})
 	if err != nil {
