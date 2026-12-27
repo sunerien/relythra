@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Weiki886/relythra/internal/connector/github"
 	"github.com/Weiki886/relythra/internal/connector/loki"
 	"github.com/Weiki886/relythra/internal/connector/prometheus"
 	"github.com/Weiki886/relythra/internal/security/redact"
@@ -53,6 +54,7 @@ const (
 	fixedDelay
 	checkout
 )
+const lookupSQL = "SELECT quantity FROM inventory WHERE lower(sku) = lower($1)"
 const durationChange = "-DEMO_STOCK_TIMEOUT=2s\n+DEMO_STOCK_TIMEOUT=2000ms"
 
 var traces = [...]trace{
@@ -62,7 +64,7 @@ var traces = [...]trace{
 	memoryGrowth:     {102, "-DEMO_MEMORY_GROWTH_ENABLED=false\n+DEMO_MEMORY_GROWTH_ENABLED=true", 200, []float64{20, 20, 21, 20}, []float64{6, 6, 7, 6}},
 	multipleReleases: {104, durationChange, 503, []float64{12, 11, 10, 10}, []float64{6, 6, 7, 6}},
 	fixedDelay:       {101, "-DEMO_ENABLE_FAULTS=false\n+DEMO_ENABLE_FAULTS=true", 200, []float64{20, 215, 225, 235}, []float64{6, 200, 210, 220}},
-	checkout:         {101, "-SELECT quantity FROM inventory WHERE sku = $1\n+SELECT quantity FROM inventory WHERE lower(sku) = lower($1)", 200, []float64{20, 210, 250, 300}, []float64{6, 200, 240, 280}},
+	checkout:         {101, "-SELECT quantity FROM inventory WHERE sku = $1\n+" + lookupSQL, 200, []float64{20, 210, 250, 300}, []float64{6, 200, 240, 280}},
 }
 
 type snapshot struct {
@@ -96,20 +98,32 @@ func replay(slot int, service, environment string, start, end time.Time, gap boo
 		event := uid(release)
 		commit := fmt.Sprintf("%040x", release)
 		group := "deployment:" + event
-		add("DEPLOYMENT", group, at(minute), at(minute),
-			object{"deployment_event_id": event}, object{
-				"status":             "SUCCEEDED",
-				"source_consistency": "MATCHED", "source_conflicts": []string{}, "commit_sha": commit,
-				"release_id": uid(release + 100), "version": fmt.Sprintf("release-%d", release)})
+		releaseInfo := object{
+			"status":             "SUCCEEDED",
+			"source_consistency": "MATCHED", "source_conflicts": []string{}, "commit_sha": commit,
+			"release_id": uid(release + 100), "version": fmt.Sprintf("release-%d", release)}
+		isQuery := strings.HasSuffix(path, ".sql")
+		if isQuery {
+			releaseInfo["instance_count"], releaseInfo["finished"] = 1, true
+			releaseInfo["project_id"], releaseInfo["environment"] = s.Registration.Project.ID, environment
+		}
+		add("DEPLOYMENT", group, at(minute), at(minute), object{"deployment_event_id": event}, releaseInfo)
 		if gap {
 			return
 		}
-		diff := fmt.Sprintf("diff --git a/%[1]s b/%[1]s\n--- a/%[1]s\n+++ b/%[1]s\n@@ -1 +1 @@\n%[2]s\n", path, change)
+		patch := "@@ -1 +1 @@\n" + change
+		header := fmt.Sprintf("diff --git a/%[1]s b/%[1]s\n", path)
+		summary := object{"omitted_files": []string{}, "pull_requests": []object{{"title": "Update service"}}, "warnings": []string{}}
+		if isQuery {
+			header += "index 0123456..abcdef0 100644\n"
+			summary["pull_requests"] = []github.PullRequest{{Number: 1, Title: untrusted("github", "Update service"), State: "closed"}}
+			hunk := untrusted("github", patch)
+			summary["changed_files"] = []github.ChangedFile{{Filename: path, Status: "modified", Additions: 1, Deletions: 1, Changes: 2, Patch: &hunk}}
+		}
+		diff := header + fmt.Sprintf("--- a/%[1]s\n+++ b/%[1]s\n%[2]s\n", path, patch)
+		summary["diff"] = untrusted("github", diff)
 		add("GITHUB", group, at(minute-1), at(minute-1),
-			object{"deployment_event_id": event, "commit_sha": commit, "diff_sha256": hash([]byte(diff))}, object{
-				"diff": untrusted("github", diff), "omitted_files": []string{},
-				"pull_requests": []object{{"title": "Update service"}},
-				"warnings":      []string{}})
+			object{"deployment_event_id": event, "commit_sha": commit, "diff_sha256": hash([]byte(diff))}, summary)
 	}
 	path := ".env"
 	if slot == checkout {
@@ -125,12 +139,22 @@ func replay(slot int, service, environment string, start, end time.Time, gap boo
 
 	template := func(name string) object { return object{"template_id": name, "template_version": 1} }
 	times := []int{1, 4, 5, 7}
+	if slot == checkout {
+		// One baseline and three post-deploy samples on the same range grid.
+		times = []int{2, 4, 6, 8}
+	}
 	metric := func(name, key, value string, values []float64, scale float64) {
 		var samples []prometheus.Sample
 		for i, v := range values {
 			samples = append(samples, prometheus.Sample{Timestamp: at(times[i]), Value: v / scale})
 		}
-		add("PROMETHEUS", "prometheus:"+name+":v1", start, end, template(name),
+		from, to, params := start, end, template(name)
+		if slot == checkout {
+			from, to = at(times[0]), at(times[len(times)-1])
+			params["service"], params["environment"] = service, environment
+			params["query_type"], params["unit"], params["step"] = "range", "seconds", "2m"
+		}
+		add("PROMETHEUS", "prometheus:"+name+":v1", from, to, params,
 			object{"series": []prometheus.Series{{Labels: map[string]string{key: value}, Samples: samples}}})
 	}
 	route := "/stock"
@@ -177,6 +201,8 @@ func replay(slot int, service, environment string, start, end time.Time, gap boo
 			fp := hash([]byte(x.change))
 			if slot == fixedDelay {
 				fp = delayFingerprint
+			} else if slot == checkout {
+				fp = hash([]byte(path + "\n" + lookupSQL + "\n"))
 			}
 			slow = append(slow, entry(string(raw(object{
 				"msg": "slow query observed", "success": true,
