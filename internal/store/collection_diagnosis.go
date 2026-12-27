@@ -34,6 +34,15 @@ type CollectionDiagnosis struct {
 	InputEvidence      []diagnosis.InputEvidence `json:"input_evidence"`
 }
 
+// AnalysisStatus distinguishes the reproducible rule result from an
+// inconclusive terminal decision caused by unavailable model advice.
+func (d *CollectionDiagnosis) AnalysisStatus() string {
+	if d.Status == diagnosis.StatusInconclusive && d.Report.ModelDegraded() {
+		return d.Report.AnalysisStatus
+	}
+	return d.Status
+}
+
 func (d *CollectionDiagnosis) currentVersions() bool {
 	return d.RuleSetVersion == diagnosis.RuleSetVersion && d.ThresholdVersion == diagnosis.RuleSetVersion &&
 		d.ProofPolicyVersion == diagnosis.ProofPolicyVersion

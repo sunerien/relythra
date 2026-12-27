@@ -2,7 +2,7 @@
 
 Relythra 是一个面向发布后异常排查的只读诊断系统：关联发布与代码变更、指标、日志和运行状态，组织可追溯的根因假设与处理建议。
 
-当前仓库已完成 Issue #2 的工程骨架、Issue #3 的领域持久化契约、Issue #5 的安全数据边界、Issue #4 的数据源映射管理、Issue #7 的诊断评测案例契约、Issue #8 的部署事件接入，以及 Issue #9 的 Grafana 告警接入：Go API 与 Worker、React 健康状态页、PostgreSQL 领域与不可变审计迁移、受签名保护的部署与告警 Webhook、告警去重/Incident/Investigation 创建、人工告警重映射、部署候选查询、只读追溯 API、SecretRef、脱敏、Prompt allowlist、固定查询模板、受限连接测试、Docker Compose 和 CI。Worker 消费 PostgreSQL 持久化采集任务，并对精确映射的 Prometheus、Loki 固定模板执行有界只读查询。Runtime 采集复用同作用域的 Prometheus/Loki 映射，并要求 Runtime 与底层映射授权完整固定模板包；缺少依赖时记录结构化缺口。GitHub Worker 仅在映射授权完整固定模板包且 Investigation 关联有效 DeploymentEvent 候选时，按候选 Commit SHA 执行有界只读采集并持久化证据；缺候选、查询失败或候选超限时写入结构化 Evidence 缺口。Worker 在调查完成时，按慢 SQL、内存增长、配置错误和宿主机资源压力的证明项评级，保存可复算的规则报告。慢 SQL 演示使用受控 GitHub API fixture，可从告警追溯到实际部署、Diff 和候选引用，并用 Chrome 验证空卷及已有卷上的调查页面。Worker 已按有界只读 Agent 状态机执行固定采集。模型候选、完整工作台与通知能力仍在开发中。本项目用于演示和验证。
+当前仓库已完成 Issue #2 的工程骨架、Issue #3 的领域持久化契约、Issue #5 的安全数据边界、Issue #4 的数据源映射管理、Issue #7 的诊断评测案例契约、Issue #8 的部署事件接入，以及 Issue #9 的 Grafana 告警接入：Go API 与 Worker、React 健康状态页、PostgreSQL 领域与不可变审计迁移、受签名保护的部署与告警 Webhook、告警去重/Incident/Investigation 创建、人工告警重映射、部署候选查询、只读追溯 API、SecretRef、脱敏、Prompt allowlist、固定查询模板、受限连接测试、Docker Compose 和 CI。Worker 消费 PostgreSQL 持久化采集任务，并对精确映射的 Prometheus、Loki 固定模板执行有界只读查询。Runtime 采集复用同作用域的 Prometheus/Loki 映射，并要求 Runtime 与底层映射授权完整固定模板包；缺少依赖时记录结构化缺口。GitHub Worker 仅在映射授权完整固定模板包且 Investigation 关联有效 DeploymentEvent 候选时，按候选 Commit SHA 执行有界只读采集并持久化证据；缺候选、查询失败或候选超限时写入结构化 Evidence 缺口。Worker 在调查完成时，按慢 SQL、内存增长、配置错误和宿主机资源压力的证明项评级，保存可复算的规则报告。慢 SQL 演示使用受控 GitHub API fixture，可从告警追溯到实际部署、Diff 和候选引用，并用 Chrome 验证空卷及已有卷上的调查页面。Worker 已按有界只读 Agent 状态机执行固定采集。可选模型只能在证明约束下参与候选排序，完整工作台与通知能力仍在开发中。本项目用于演示和验证。
 
 ## 工具链
 
@@ -515,6 +515,19 @@ docker compose --file deploy/compose/compose.yaml run --rm migrate down
 
 配置独立的 `RELYTHRA_TEST_DATABASE_URL` 后运行 `go test -race -count=1 ./internal/worker ./internal/store ./migrations`，覆盖过期重领、旧租约隔离、取消、审计、预算和迁移。该命令会在临时 schema 中写入夹具和验证回退，禁止指向共享库。
 
+## 可选的模型候选
+
+默认使用确定性规则。需要模型参与同等级候选排序时，仅为 Worker 配置经批准、禁止付费路由的 HTTPS 网关。网关需支持固定的 `POST /v1/chat/completions`、Bearer 认证和严格 JSON Schema，端口为 443。网关可以接触调查 UUID、观测时间和证据关联，启用前应确认网络出口、费用和留存策略。不要将真实令牌放进环境示例或命令行。
+
+在已有 Compose 配置上设置 `RELYTHRA_MODEL_HOST`（纯主机名）、`RELYTHRA_MODEL_NAME`（固定版本模型标识）和 `RELYTHRA_MODEL_TOKEN_FILE`（本地未跟踪文件的绝对路径），然后执行以下命令。
+
+```sh
+docker compose -f deploy/compose/compose.yaml -f deploy/compose/model.yaml config --quiet
+docker compose -f deploy/compose/compose.yaml -f deploy/compose/model.yaml up -d --build worker
+```
+
+直接运行进程时使用 `RELYTHRA_MODEL_TOKEN_REF`（`file:/绝对路径` 或 `env:变量名`）替代文件路径变量。三项必须同时提供或全部省略。只发送固定字段和不可信词表摘要，模型无工具权限。每次调查最多推理一次。报告的 `model_review` 记录建议与拒绝原因，模型失败时调查终态为 `INSUFFICIENT_EVIDENCE`，规则证据仍可重放。移除覆盖文件并用基础配置重建 Worker 即可关闭。先升级 API 再启用，保留新版 API 以读取历史报告。参数、预算、SQL 和重放限制见 [ADR 0016](docs/adr/0016-model-candidates.md)。
+
 ## 数据源映射管理 API
 
 管理 API 使用单个 Bearer Token，必须在启动时同时配置：
@@ -700,4 +713,4 @@ Worker 的 Loki 自动采集每个模板最多读取一页、20 条日志，固�
 
 凭据轮换时先撤销旧值，再替换 Secret 文件或环境变量并重启使用它的进程；仅替换文件但保留旧凭据有效不构成完成处置。安全问题请按 [SECURITY.md](SECURITY.md) 的私密流程报告。
 
-诊断系统不自动回滚、重启或扩容。当前已实现单管理员 Token、部署与 Grafana Webhook 签名/重放防护、数据源 allowlist、DNS/IP 锁定、零重定向、固定路径连接测试、以及 Worker 对已映射 Prometheus、Loki 固定模板的真实只读查询和 Evidence 持久化；完整 Runtime 映射授权后 Worker 可执行有界只读 Runtime 采集并持久化 Evidence；GitHub Worker 可按关联 DeploymentEvent 采集代码证据，Compose smoke 通过受控 API fixture 验证 Commit/PR/Diff/依赖 Evidence，不访问公网 GitHub。尚未实现多租户 RBAC、Kubernetes 诊断、通知、模型调用和公网访问控制。生产数据库角色隔离、通用数据保留期和外部审计留存仍需后续设计。健康检查只反映进程与数据库连通性，不代表业务诊断已经可用。
+诊断系统不自动回滚、重启或扩容。当前已实现单管理员 Token、部署与 Grafana Webhook 签名/重放防护、数据源 allowlist、DNS/IP 锁定、零重定向、固定路径连接测试、以及 Worker 对已映射 Prometheus、Loki 固定模板的真实只读查询和 Evidence 持久化；完整 Runtime 映射授权后 Worker 可执行有界只读 Runtime 采集并持久化 Evidence；GitHub Worker 可按关联 DeploymentEvent 采集代码证据，Compose smoke 通过受控 API fixture 验证 Commit/PR/Diff/依赖 Evidence，不访问公网 GitHub。尚未实现多租户 RBAC、Kubernetes 诊断、通知和公网访问控制。生产数据库角色隔离、通用数据保留期和外部审计留存仍需后续设计。健康检查只反映进程与数据库连通性，不代表业务诊断已经可用。

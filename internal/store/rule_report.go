@@ -15,7 +15,7 @@ import (
 // trigger can still roll back the report and the terminal transition.
 func insertRuleReport(ctx context.Context, tx *sql.Tx, jobID string, snapshot *CollectionDiagnosis, status domain.InvestigationStatus) error {
 	r := snapshot.Report
-	if r.InvestigationID != snapshot.InvestigationID || r.AnalysisStatus != snapshot.Status ||
+	if r.InvestigationID != snapshot.InvestigationID || r.AnalysisStatus != snapshot.AnalysisStatus() || (r.ModelDegraded() && status != domain.InvestigationInsufficientEvidence) ||
 		r.RuleSetVersion != snapshot.RuleSetVersion || r.ThresholdVersion != snapshot.ThresholdVersion ||
 		r.ProofPolicyVersion != snapshot.ProofPolicyVersion || r.ReportVersion != "v1" ||
 		r.EvidenceLimit != CollectionDiagnosisEvidenceLimit || r.EvidenceTotal != snapshot.EvidenceTotal ||
@@ -64,7 +64,7 @@ func insertRuleReport(ctx context.Context, tx *sql.Tx, jobID string, snapshot *C
 				}
 			}
 		}
-		if i == 0 {
+		if i == 0 && !r.ModelDegraded() {
 			confidence = c.Confidence
 		}
 		recommendations = append(recommendations, c.Review)
@@ -77,8 +77,9 @@ func insertRuleReport(ctx context.Context, tx *sql.Tx, jobID string, snapshot *C
 	}
 	_, err = tx.ExecContext(ctx, `
 		WITH generated AS (
-			INSERT INTO reports (investigation_id,result_status,confidence,summary,recommendations,data_gaps,timeline,rule_report)
-			VALUES ($1,$2,$3,$4,to_jsonb($5::text[]),to_jsonb($6::text[]),$7::jsonb->'timeline',$7::jsonb)
+			INSERT INTO reports (investigation_id,result_status,confidence,summary,recommendations,data_gaps,timeline,rule_report,model,prompt_version)
+			VALUES ($1,$2,$3,$4,to_jsonb($5::text[]),to_jsonb($6::text[]),$7::jsonb->'timeline',$7::jsonb,
+ $7::jsonb->'model_review'->>'model',$7::jsonb->'model_review'->>'prompt_version')
 			RETURNING id
 		)
 		INSERT INTO audit_events(actor,action,object_type,object_id,result,request_id,occurred_at)

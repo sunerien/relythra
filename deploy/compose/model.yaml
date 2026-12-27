@@ -1,0 +1,11 @@
+services:
+  worker:
+    environment:
+      RELYTHRA_MODEL_HOST: ${RELYTHRA_MODEL_HOST:?set the approved model gateway hostname}
+      RELYTHRA_MODEL_NAME: ${RELYTHRA_MODEL_NAME:?set the pinned model name}
+      RELYTHRA_MODEL_TOKEN_REF: file:/run/secrets/model_token
+    secrets:
+      - model_token
+secrets:
+  model_token:
+    file: ${RELYTHRA_MODEL_TOKEN_FILE:?set the model token file path}

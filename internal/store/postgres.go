@@ -696,6 +696,15 @@ type Investigation struct {
 	UpdatedAt     time.Time                  `json:"updated_at"`
 }
 
+type reservationKey struct{}
+type modelReservation struct{ model, version string }
+
+// WithModelReservation records the single inference slot in the same
+// lease- and version-checked transaction that enters VERIFYING.
+func WithModelReservation(ctx context.Context, name, version string) context.Context {
+	return context.WithValue(ctx, reservationKey{}, modelReservation{name, version})
+}
+
 func (repository *Postgres) TransitionInvestigation(
 	ctx context.Context,
 	id string,
@@ -750,14 +759,18 @@ func (repository *Postgres) TransitionInvestigation(
 	if isTerminalInvestigation(to) {
 		completedAt = time.Now().UTC()
 	}
+	var reservation modelReservation
+	if to == domain.InvestigationVerifying {
+		reservation, _ = ctx.Value(reservationKey{}).(modelReservation)
+	}
 	updated, err := scanInvestigation(tx.QueryRowContext(ctx, `
 		UPDATE investigations
-		SET status = $2, version = version + 1, completed_at = $3
+		SET status = $2, version = version + 1, completed_at = $3, model=coalesce(nullif($4,''),model), prompt_version=coalesce(nullif($5,''),prompt_version)
 		WHERE id = $1
 		RETURNING `+investigationColumns,
 		id,
 		to,
-		completedAt,
+		completedAt, reservation.model, reservation.version,
 	))
 	if err != nil {
 		var pgError *pgconn.PgError

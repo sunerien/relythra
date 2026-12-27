@@ -1,6 +1,8 @@
 #!/bin/sh
 set -eu
 
+source_model_secret=/run/secrets/model_token
+runtime_model_secret=/run/relythra-secrets/model_token
 source_database_secret=/run/secrets/postgres_password
 runtime_database_secret=/run/relythra-secrets/postgres_password
 source_management_secret=/run/secrets/management_token
@@ -13,10 +15,18 @@ runtime_observability_secret=/run/relythra-secrets/observability_token
 if [ "${RELYTHRA_DATABASE_PASSWORD_REF:-}" = "file:${source_database_secret}" ] ||
    [ "${RELYTHRA_ADMIN_TOKEN_REF:-}" = "file:${source_management_secret}" ] ||
    [ "${RELYTHRA_GRAFANA_WEBHOOK_SECRET_REF:-}" = "file:${source_grafana_secret}" ] ||
+   [ "${RELYTHRA_MODEL_TOKEN_REF:-}" = "file:${source_model_secret}" ] ||
    [ -f "${source_observability_secret}" ]; then
   mkdir -p /run/relythra-secrets
   chown root:relythra /run/relythra-secrets
   chmod 0710 /run/relythra-secrets
+fi
+
+if [ "${RELYTHRA_MODEL_TOKEN_REF:-}" = "file:${source_model_secret}" ]; then
+  cp "${source_model_secret}" "${runtime_model_secret}"
+  chown relythra:relythra "${runtime_model_secret}"
+  chmod 0400 "${runtime_model_secret}"
+  export RELYTHRA_MODEL_TOKEN_REF="file:${runtime_model_secret}"
 fi
 
 if [ -f "${source_observability_secret}" ]; then
