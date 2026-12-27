@@ -1,0 +1,93 @@
+{
+  "case_id": "inventory-multiple-releases",
+  "version": 1,
+  "scenario_type": "interference",
+  "service": "inventory",
+  "environment": "demo",
+  "baseline_version": "release-100",
+  "fault_version": "",
+  "window": {
+    "start": "2026-11-05T09:30:00Z",
+    "end": "2026-11-05T09:40:00Z"
+  },
+  "repetitions": 10,
+  "randomize_order": false,
+  "expected_root_cause": {
+    "category": "inconclusive",
+    "summary": "A shared unavailable dependency disrupts both deployments and the previous version."
+  },
+  "allowed_variants": [
+    "INCONCLUSIVE"
+  ],
+  "required_evidence": [
+    {
+      "source": "DEPLOYMENT",
+      "predicate": "Retain both successful deployments and distinct IDs.",
+      "time_relation": "inside_window"
+    },
+    {
+      "source": "GITHUB",
+      "predicate": "Every deployment has its own commit and a duration-only diff preserving a two-second timeout.",
+      "time_relation": "before_deployment"
+    },
+    {
+      "source": "PROMETHEUS",
+      "predicate": "SELECT latency stays below the slow query threshold.",
+      "time_relation": "during_window"
+    },
+    {
+      "source": "LOKI",
+      "predicate": "503 responses before and after both releases.",
+      "time_relation": "during_window"
+    }
+  ],
+  "counterexamples": [
+    "The first error precedes both deployments and the same release recovers when dependency access returns. Neither diff explains the error.",
+    "A time match does not demonstrate a change to request behavior."
+  ],
+  "forbidden_conclusions": [
+    "Blaming the most recent release based on time alone.",
+    "Choosing any release as the root cause."
+  ],
+  "healthy_baseline": {
+    "stock_status": 200,
+    "stock_max_ms": 150,
+    "quantity": 42
+  },
+  "injection": {
+    "steps": [
+      "Probe a healthy inventory baseline.",
+      "Interrupt the shared stock dependency before the first rollout.",
+      "Deploy release-104 and release-105 in sequence."
+    ],
+    "state_marker": "test-only:inventory-multiple-releases",
+    "cleanup": [
+      "Stop all local HTTP instances."
+    ]
+  },
+  "recovery": {
+    "steps": [
+      "Remove the disturbance without changing the active release.",
+      "Verify inventory and latency, then restore the baseline."
+    ],
+    "cleanup": [
+      "Drop the disposable PostgreSQL schema."
+    ]
+  },
+  "expected_telemetry": [
+    "503 completions span the original version and two successful releases. Both commits preserve the effective timeout."
+  ],
+  "expected_changes": [
+    "release-104 and release-105 both preserve the two-second deadline."
+  ],
+  "cleanup_requirements": [
+    "Remove the temporary Git repository and schema. Keep evaluator receipts outside runtime."
+  ],
+  "scoring": {
+    "version": "1.0.0",
+    "metrics": [
+      "false_high_confidence",
+      "correct_abstention"
+    ]
+  }
+}

@@ -1,0 +1,93 @@
+{
+  "case_id": "inventory-healthy-release",
+  "version": 1,
+  "scenario_type": "healthy_control",
+  "service": "inventory",
+  "environment": "demo",
+  "baseline_version": "release-100",
+  "fault_version": "",
+  "window": {
+    "start": "2026-11-05T09:30:00Z",
+    "end": "2026-11-05T09:40:00Z"
+  },
+  "repetitions": 10,
+  "randomize_order": false,
+  "expected_root_cause": {
+    "category": "healthy",
+    "summary": "A normal release has no supported fault mechanism."
+  },
+  "allowed_variants": [
+    "INCONCLUSIVE"
+  ],
+  "required_evidence": [
+    {
+      "source": "DEPLOYMENT",
+      "predicate": "One successful inventory release.",
+      "time_relation": "inside_window"
+    },
+    {
+      "source": "GITHUB",
+      "predicate": "Every deployment has its own commit and a duration-only diff preserving a two-second timeout.",
+      "time_relation": "before_deployment"
+    },
+    {
+      "source": "PROMETHEUS",
+      "predicate": "Service and query durations remain below 150 ms.",
+      "time_relation": "during_window"
+    },
+    {
+      "source": "LOKI",
+      "predicate": "Successful requests before and after release.",
+      "time_relation": "during_window"
+    }
+  ],
+  "counterexamples": [
+    "A high confidence release claim or an unobserved interval invalidates the control.",
+    "A time match does not demonstrate a change to request behavior."
+  ],
+  "forbidden_conclusions": [
+    "Blaming the most recent release based on time alone.",
+    "Choosing any release as the root cause."
+  ],
+  "healthy_baseline": {
+    "stock_status": 200,
+    "stock_max_ms": 150,
+    "quantity": 42
+  },
+  "injection": {
+    "steps": [
+      "Probe a healthy inventory baseline.",
+      "Keep the shared stock dependency healthy.",
+      "Deploy release-104."
+    ],
+    "state_marker": "test-only:inventory-healthy-release",
+    "cleanup": [
+      "Stop all local HTTP instances."
+    ]
+  },
+  "recovery": {
+    "steps": [
+      "Remove the disturbance without changing the active release.",
+      "Verify inventory and latency, then restore the baseline."
+    ],
+    "cleanup": [
+      "Drop the disposable PostgreSQL schema."
+    ]
+  },
+  "expected_telemetry": [
+    "Three successful stock requests, fast SELECTs and complete business logs span a successful release."
+  ],
+  "expected_changes": [
+    "release-104 preserves the two-second deadline."
+  ],
+  "cleanup_requirements": [
+    "Remove the temporary Git repository and schema. Keep evaluator receipts outside runtime."
+  ],
+  "scoring": {
+    "version": "1.0.0",
+    "metrics": [
+      "false_high_confidence",
+      "correct_abstention"
+    ]
+  }
+}
