@@ -100,7 +100,8 @@ def collect_http(url, output, token, secrets):
 def read_secrets(directory):
     values = []
     if directory and Path(directory).is_dir():
-        for name in ("postgres_password", "management_token", "demo_owner_password", "demo_reader_password", "observability_token", "grafana_admin_password", "grafana_webhook_secret"):
+        for name in ("postgres_password", "management_token", "demo_owner_password", "demo_reader_password", "observability_token", "grafana_admin_password", "grafana_webhook_secret",
+                     "model_token", "feishu_key", "wechat_work_key", "notification_signing"):
             path = Path(directory) / name
             if path.is_file():
                 try:

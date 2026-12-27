@@ -15,6 +15,7 @@ RUN --mount=type=cache,id=relythra-go-build,target=/root/.cache/go-build,sharing
     CGO_ENABLED=0 GOOS=linux go build -trimpath -o /out/service "./cmd/${BINARY}"
 
 FROM alpine:3.22
+RUN apk upgrade --no-cache
 RUN addgroup -S -g 10001 relythra \
     && adduser -S -D -H -u 10001 -G relythra relythra \
     && apk add --no-cache su-exec

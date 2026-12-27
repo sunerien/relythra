@@ -152,6 +152,7 @@ jobs:
       - name: Verify demo workload, telemetry, and isolation
         id: demo-smoke
         env:
+          RELYTHRA_SECURITY_ACCEPTANCE: ${{ matrix.scenario == 'slow-sql' }}
           RELYTHRA_DEMO_BROWSER: ${{ matrix.scenario == 'slow-sql' }}
           RELYTHRA_DEMO_SMOKE_SCENARIO: ${{ matrix.scenario }}
           RELYTHRA_DEMO_ARTIFACT_DIR: ${{ runner.temp }}/relythra-demo-smoke-artifacts

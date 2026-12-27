@@ -122,6 +122,13 @@ async function run() {
       await page.getByText("INVESTIGATION · " + id, { exact: true }).waitFor();
       try {
         await verify(page);
+        if (process.env.RELYTHRA_SECURITY_ACCEPTANCE === "true") {
+          stage = "notification receipts";
+          await page.getByRole("button", { name: "查看通知状态" }).click();
+          const records = page.locator(".notification-records");
+          await records.locator('[data-level="SENT"]').nth(1).waitFor();
+          await save("notifications.png", await records.screenshot());
+        }
       } catch (error) {
         // Preserve the original, fixed UI error before cleanup reloads the workbench.
         const failure = page.locator(".evidence-detail, .timeline-section, .diagnosis-section")

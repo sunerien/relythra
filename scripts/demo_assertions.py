@@ -4,6 +4,7 @@ import datetime
 import hashlib
 import json
 import math
+import re
 import urllib.parse
 
 PROMETHEUS_LATENCY_TEMPLATE = "prometheus.service.latency.v1"
@@ -664,6 +665,10 @@ def assert_loki_evidence_timeline(timeline, investigation_id, service_id, templa
 
 def evidence_time(value):
     try:
+        # Match fromisoformat on Python 3.11+ for Go's RFC3339Nano fractions.
+        if isinstance(value, str):
+            value = re.sub(r"\.(\d{1,9})(?=Z$|[+-]\d\d:\d\d$)",
+                           lambda m: "." + m[1][:6].ljust(6, "0"), value)
         parsed = datetime.datetime.fromisoformat(value.replace("Z", "+00:00"))
         assert parsed.tzinfo is not None, "Evidence timestamp has no timezone"
         return parsed
