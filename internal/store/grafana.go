@@ -219,22 +219,9 @@ func (repository *Postgres) IngestGrafanaAlerts(
 	defer func() { _ = tx.Rollback() }()
 	results := make([]GrafanaAlertResult, 0, len(inputs))
 	for _, input := range inputs {
-		result, err := ingestOneGrafanaAlert(ctx, tx, input, requestID)
+		result, err := ingestOneGrafanaAlert(ctx, tx, input, requestID, filter)
 		if err != nil {
 			return nil, err
-		}
-		if result.InvestigationID != "" {
-			collectedAt := time.Now().UTC()
-			_, _, err := persistGrafanaAlertEvidenceTx(ctx, tx, result.Alert.ID, GrafanaAlertEvidenceContext{
-				InvestigationID: result.InvestigationID,
-				CollectedAt:     collectedAt,
-			}, filter)
-			if err != nil {
-				return nil, fmt.Errorf("persist Grafana alert evidence during ingestion: %w", err)
-			}
-			if err := persistGrafanaDeploymentCandidateEvidenceTx(ctx, tx, result.InvestigationID, collectedAt, filter); err != nil {
-				return nil, fmt.Errorf("persist deployment candidate evidence during Grafana ingestion: %w", err)
-			}
 		}
 		results = append(results, result)
 	}
@@ -249,6 +236,7 @@ func ingestOneGrafanaAlert(
 	tx *sql.Tx,
 	input GrafanaAlertInput,
 	requestID string,
+	filter *redact.Filter,
 ) (GrafanaAlertResult, error) {
 	if strings.TrimSpace(input.ProjectSlug) == "" || strings.TrimSpace(input.Fingerprint) == "" ||
 		strings.TrimSpace(input.Summary) == "" || input.StartsAt.IsZero() ||
@@ -312,6 +300,10 @@ func ingestOneGrafanaAlert(
 	if err != nil && !created {
 		return GrafanaAlertResult{}, fmt.Errorf("find Grafana alert fingerprint window: %w", err)
 	}
+	// Resolution is terminal for this occurrence. Under the fingerprint and
+	// row locks, retries can append a delivery but must not change ownership,
+	// end times, evidence, or collection work.
+	resolvedReplay := !created && alert.Status == "RESOLVED"
 	if created {
 		alert, err = scanAlert(tx.QueryRowContext(ctx, `
 			INSERT INTO alerts (
@@ -329,7 +321,7 @@ func ingestOneGrafanaAlert(
 		if err != nil {
 			return GrafanaAlertResult{}, fmt.Errorf("create Grafana alert: %w", err)
 		}
-	} else {
+	} else if !resolvedReplay {
 		// Keep the occurrence start and its source timestamp together. Each
 		// delivery still retains its own redacted payload in alert_deliveries.
 		alert, err = scanAlert(tx.QueryRowContext(ctx, `
@@ -350,7 +342,7 @@ func ingestOneGrafanaAlert(
 	alertID := alert.ID
 	var incidentID string
 	err = tx.QueryRowContext(ctx, `SELECT id::text FROM incidents WHERE alert_id = $1`, alertID).Scan(&incidentID)
-	if errors.Is(err, sql.ErrNoRows) {
+	if errors.Is(err, sql.ErrNoRows) && !resolvedReplay {
 		incidentStatus := "OPEN"
 		var endedAt any
 		if input.Status == "RESOLVED" {
@@ -371,7 +363,7 @@ func ingestOneGrafanaAlert(
 		}
 	} else if err != nil {
 		return GrafanaAlertResult{}, fmt.Errorf("resolve Grafana incident: %w", err)
-	} else {
+	} else if !resolvedReplay {
 		incidentStatus := "OPEN"
 		var endedAt any
 		if input.Status == "RESOLVED" {
@@ -400,8 +392,10 @@ func ingestOneGrafanaAlert(
 	`, projectID, alertID, requestID, input.Status, matchState, payloadHash, string(payload)); err != nil {
 		return GrafanaAlertResult{}, fmt.Errorf("record Grafana alert delivery: %w", err)
 	}
-	result := GrafanaAlertResult{Alert: alert, IncidentID: incidentID, MatchState: matchState, Created: created, Duplicate: !created}
-	if matched {
+	result := GrafanaAlertResult{Alert: alert, IncidentID: incidentID, MatchState: "NEEDS_MAPPING", Created: created, Duplicate: !created}
+	// Report the stored mapping even if the incoming labels predate a remap.
+	if alert.ServiceID != nil && alert.Environment != nil {
+		result.MatchState = "MATCHED"
 		var investigationID string
 		var investigationServiceID string
 		var investigationEnvironment string
@@ -412,9 +406,12 @@ func ingestOneGrafanaAlert(
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return GrafanaAlertResult{}, fmt.Errorf("read Grafana investigation: %w", err)
 		}
-		if err == nil && investigationServiceID == serviceID && investigationEnvironment == environment {
+		if err == nil && investigationServiceID == *alert.ServiceID && investigationEnvironment == *alert.Environment {
 			result.InvestigationID = investigationID
 		}
+	}
+	if resolvedReplay {
+		return result, nil
 	}
 	if matched && input.Status == "FIRING" {
 		var investigationID string
@@ -478,6 +475,19 @@ func ingestOneGrafanaAlert(
 			}
 		}
 		result.DeploymentCount = len(deploymentIDs)
+	}
+	if result.InvestigationID != "" {
+		collectedAt := time.Now().UTC()
+		_, _, err := persistGrafanaAlertEvidenceTx(ctx, tx, result.Alert.ID, GrafanaAlertEvidenceContext{
+			InvestigationID: result.InvestigationID,
+			CollectedAt:     collectedAt,
+		}, filter)
+		if err != nil {
+			return GrafanaAlertResult{}, fmt.Errorf("persist Grafana alert evidence during ingestion: %w", err)
+		}
+		if err := persistGrafanaDeploymentCandidateEvidenceTx(ctx, tx, result.InvestigationID, collectedAt, filter); err != nil {
+			return GrafanaAlertResult{}, fmt.Errorf("persist deployment candidate evidence during Grafana ingestion: %w", err)
+		}
 	}
 	return result, nil
 }
