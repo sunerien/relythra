@@ -1,0 +1,30 @@
+services:
+  worker:
+    environment:
+      RELYTHRA_WECHAT_WORK_TARGET: ${RELYTHRA_WECHAT_WORK_TARGET:?set a unique group alias}
+  notify-wechat-work:
+    build:
+      context: ../..
+      dockerfile: deploy/docker/go.Dockerfile
+      args:
+        BINARY: relythra-notifier
+    environment:
+      RELYTHRA_DATABASE_HOST: postgres
+      RELYTHRA_DATABASE_PORT: "5432"
+      RELYTHRA_DATABASE_NAME: relythra
+      RELYTHRA_DATABASE_USER: relythra
+      RELYTHRA_DATABASE_SSL_MODE: disable
+      RELYTHRA_DATABASE_PASSWORD_REF: file:/run/secrets/postgres_password
+      RELYTHRA_WECHAT_WORK_TARGET: ${RELYTHRA_WECHAT_WORK_TARGET:?set a unique group alias}
+      RELYTHRA_NOTIFICATION_ORIGIN: ${RELYTHRA_NOTIFICATION_ORIGIN:?set a trusted workbench origin}
+      RELYTHRA_NOTIFICATION_KEY_REF: file:/run/secrets/notification_key
+    secrets:
+      - postgres_password
+      - source: wechat_work_key
+        target: notification_key
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+secrets:
+  wechat_work_key:
+    file: ${RELYTHRA_WECHAT_WORK_KEY_FILE:?set the robot key file}

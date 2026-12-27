@@ -1,3 +1,5 @@
+import { AdminAction } from "./AdminAction";
+import { secureAdminOrigin } from "./mappingInspection";
 import { useState } from "react";
 import { parseNotificationStatus } from "./investigation";
 import { useReadResource } from "./useReadResource";
@@ -9,6 +11,45 @@ const labels = {
   SENT: "已发送",
   FAILED: "发送失败",
 };
+
+function RetryNotification({
+  id, channel, version, attempt,
+}: {
+  id: string;
+  channel: keyof typeof channels;
+  version: number;
+  attempt: number;
+}) {
+  const [open, setOpen] = useState(false);
+  const name = channels[channel];
+  if (!secureAdminOrigin(window.location)) {
+    return <p className="muted">请通过本机或 HTTPS 工作台重试通知。</p>;
+  }
+  return (
+    <div className="notification-retry">
+      <button aria-expanded={open} onClick={() => setOpen(!open)}>
+        {open ? "收起重试"  : `重试${name}通知`}
+      </button>
+      {open && (
+        <AdminAction
+          scope="notification"
+          path={`/api/v1/investigations/${id}/notification-status/retry`}
+          credentialLabel={`${name}重试令牌`}
+          submitLabel="确认重发"
+          payload={() => ({ channel, message_version: version, attempt })}
+          receipt={(row) => {
+            if (row.channel !== channel || row.message_version !== version ||
+                row.attempt !== attempt + 1 || row.status !== "PENDING")
+              throw new Error();
+            return `${name}通知已排队，请刷新通知状态确认投递结果。`;
+          }}
+        >
+          <p>仅重发{name}通知。超时后可能重复送达，请先核对群消息。</p>
+        </AdminAction>
+      )}
+    </div>
+  );
+}
 
 function DeliveryRecords({ id }: { id: string }) {
   const { resource, retry } = useReadResource(
@@ -54,6 +95,15 @@ function DeliveryRecords({ id }: { id: string }) {
                     {new Date(row.updatedAt).toISOString()}
                   </time>
                 </span>
+                {row.status === "FAILED" && row.canRetry && (
+                  <RetryNotification
+                    key={`${id}:${row.version}:${row.attempt}`}
+                    id={id}
+                    channel={row.channel}
+                    version={row.version}
+                    attempt={row.attempt}
+                  />
+                )}
               </li>
             ))}
           </ul>

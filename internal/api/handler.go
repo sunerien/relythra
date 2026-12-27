@@ -32,6 +32,7 @@ type Reader interface {
 }
 
 type handler struct {
+	notifications           NotificationRepository
 	reader                  Reader
 	mappings                MappingRepository
 	deployments             DeploymentRepository
@@ -77,6 +78,7 @@ func NewHandlerWithDependencies(
 		dependencies.ManagementActor = "management-token"
 	}
 	apiHandler := &handler{
+		notifications:           dependencies.Notifications,
 		reader:                  dependencies.Reader,
 		mappings:                dependencies.Mappings,
 		deployments:             dependencies.Deployments,
@@ -99,6 +101,7 @@ func NewHandlerWithDependencies(
 	mux.HandleFunc("/api/v1/investigations/{id}/evidence-summary", apiHandler.getEvidenceSummary)
 	mux.HandleFunc("/api/v1/investigations/{id}/agent-activity", apiHandler.getAgentActivity)
 	mux.HandleFunc("/api/v1/investigations/{id}/notification-status", apiHandler.getNotificationStatus)
+	mux.HandleFunc(retryPath, apiHandler.retryNotification)
 	mux.HandleFunc("/api/v1/investigations/{id}/timeline", apiHandler.getInvestigationTimeline)
 	mux.HandleFunc("/api/v1/investigations/{id}/diagnosis", apiHandler.getInvestigationDiagnosis)
 	mux.HandleFunc("/api/v1/investigations/{id}/diagnosis/report", apiHandler.getDiagnosisReport)

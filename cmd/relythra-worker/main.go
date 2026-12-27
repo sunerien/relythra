@@ -18,6 +18,7 @@ import (
 	prometheusconnector "github.com/Weiki886/relythra/internal/connector/prometheus"
 	runtimeconnector "github.com/Weiki886/relythra/internal/connector/runtime"
 	"github.com/Weiki886/relythra/internal/model"
+	"github.com/Weiki886/relythra/internal/notify"
 	securitylogging "github.com/Weiki886/relythra/internal/security/logging"
 	"github.com/Weiki886/relythra/internal/security/outbound"
 	"github.com/Weiki886/relythra/internal/security/redact"
@@ -92,7 +93,11 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	repository := store.NewPostgres(db)
+	targets, err := notify.Targets(os.Getenv)
+	if err != nil {
+		return err
+	}
+	repository := store.NewReportingPostgres(db, targets)
 	processor, err := worker.NewCollectionProcessor(repository, connector, resolver, filter, worker.CollectionOptions{
 		Model:         adviser,
 		LokiConnector: lokiConnector, RuntimeConnector: runtimeCollector, GitHubConnector: githubClient,

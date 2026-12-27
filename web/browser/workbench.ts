@@ -16,6 +16,8 @@ import { containerEvidence, mapped } from "../src/test/containerFixture.ts";
 const origin = "https://workbench.test";
 const list = "/api/v1/investigations";
 const detail = list + "/" + investigationID;
+const notices = detail + "/notification-status";
+const retryNotice = notices + "/retry";
 const metric = {
   ...evidence,
   query_text: "synthetic request rate",
@@ -79,6 +81,17 @@ const registrationPath = "/api/v1/deployment-events";
 const syntheticToken = "synthetic-mapping-fixture";
 const responses = new Map<string, unknown>([
   ["/health/ready", { status: "ready" }],
+  [notices, {
+    investigation_id: investigationID,
+    has_matching_report: true,
+    channels: [{
+      channel: "FEISHU", message_version: 1, attempt: 3, status: "FAILED",
+      updated_at: "2026-01-02T04:02:00Z", can_retry: true,
+    }, {
+      channel: "WECHAT_WORK", message_version: 1, attempt: 1, status: "SENT",
+      updated_at: "2026-01-02T04:01:00Z",
+    }],
+  }],
   [
     mappingPath,
     {
@@ -184,7 +197,7 @@ async function serveWorkbench(page: Page) {
     const auth = request.headers().authorization;
     const target = url.pathname + url.search;
     if (url.origin === origin && request.method() === "POST" &&
-        [connectionPath, registrationPath].includes(target)) {
+        [connectionPath, registrationPath, retryNotice].includes(target)) {
       if (auth !== "Bearer " + syntheticToken || request.postData()?.includes(syntheticToken)) {
         errors.push("Invalid credential boundary");
         return route.abort();
@@ -194,6 +207,14 @@ async function serveWorkbench(page: Page) {
         return route.fulfill({ json: { data: { connectivity: "CONNECTED", permission: "GRANTED" } } });
       }
       const payload = request.postDataJSON();
+      if (target === retryNotice) {
+        if (payload.channel !== "FEISHU" || payload.attempt !== 3 ||
+            payload.message_version !== 1 || Object.keys(payload).length !== 3)
+          errors.push("Wrong notification attempt");
+        return route.fulfill({ status: 202, json: { data: {
+          ...payload, status: "PENDING", attempt: 4,
+        } } });
+      }
       if (!payload.register_release || payload.started_at !== "2026-01-02T04:02:00.000Z" ||
           payload.service_id !== investigationContext.service.id || payload.instance_count !== 1)
         errors.push("Wrong deployment registration");
@@ -304,6 +325,18 @@ for (const width of [1280, 320]) {
       assert.equal(await page.evaluate(() => localStorage.length + sessionStorage.length), 0);
       await checkWidth(page);
       await button("关闭发布登记").press("Enter");
+      await button("查看通知状态").press("Enter");
+      await button("重试飞书通知").press("Enter");
+      assert.equal(await button("重试企业微信通知").count(), 0);
+      const retryToken = page.getByLabel("飞书重试令牌");
+      await retryToken.fill(syntheticToken);
+      await button("确认重发").press("Enter");
+      await page.getByText(/飞书通知已排队/).waitFor();
+      assert.equal(await retryToken.inputValue(), "");
+      assert.ok(await button("确认重发").isDisabled());
+      assert.equal(await page.evaluate(() => localStorage.length + sessionStorage.length), 0);
+      await checkWidth(page);
+      await button("收起通知状态").press("Enter");
       await button("实时诊断").press("Tab");
       assert.ok(await button("历史规则报告").evaluate((el) => el.matches(":focus")));
       await page.keyboard.press("Enter");

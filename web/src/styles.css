@@ -280,6 +280,10 @@ a {
   border-bottom: 1px solid #dce4df;
   font-size: 0.9rem;
 }
+.notification-retry {
+  grid-column: 1 / -1;
+  min-width: 0;
+}
 .notification-records .section-heading {
   justify-content: flex-start;
 }
