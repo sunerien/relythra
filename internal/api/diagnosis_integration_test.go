@@ -318,6 +318,7 @@ func TestDiagnosisReplayHistoricalAvailability(t *testing.T) {
 		code   string
 	}{
 		{"legacy", "", nil, 404, "not_found"},
+		{"previous rules", "evidence_total", 0, 200, ""},
 		{"old rules", "rule_set_version", "v0.1.0", 409, "diagnosis_version_unavailable"},
 		{"old thresholds", "threshold_version", "v0.1.0", 409, "diagnosis_version_unavailable"},
 		{"old proof policy", "proof_policy_version", "v0.1.0", 409, "diagnosis_version_unavailable"},
@@ -349,6 +350,9 @@ func TestDiagnosisReplayHistoricalAvailability(t *testing.T) {
 					"service_id": reg.Service.ID, "service_slug": reg.Service.Slug, "environment": *reg.Environment,
 					"rule_set_version": diagnosis.RuleSetVersion, "threshold_version": diagnosis.RuleSetVersion, "proof_policy_version": diagnosis.ProofPolicyVersion,
 					"status": diagnosis.StatusInconclusive, "input_evidence": []any{}, "evidence_total": 0, "evidence_truncated": tc.value == 101,
+				}
+				if tc.name == "previous rules" {
+					saved["rule_set_version"], saved["threshold_version"] = "v0.54.0", "v0.54.0"
 				}
 				saved[tc.field] = tc.value
 				raw, err = json.Marshal(saved)

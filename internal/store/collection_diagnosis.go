@@ -44,8 +44,8 @@ func (d *CollectionDiagnosis) AnalysisStatus() string {
 	return d.Status
 }
 
-func (d *CollectionDiagnosis) currentVersions() bool {
-	return d.RuleSetVersion == diagnosis.RuleSetVersion && d.ThresholdVersion == diagnosis.RuleSetVersion &&
+func (d *CollectionDiagnosis) supportedVersions() bool {
+	return diagnosis.SupportsRuleSet(d.RuleSetVersion) && d.ThresholdVersion == d.RuleSetVersion &&
 		d.ProofPolicyVersion == diagnosis.ProofPolicyVersion
 }
 
@@ -53,9 +53,11 @@ func (d *CollectionDiagnosis) validFor(status domain.InvestigationStatus) bool {
 	if status == domain.InvestigationFailed {
 		return d == nil
 	}
-	if d == nil || !d.currentVersions() {
-		return false
-	}
+	// Only readers may select an older ruleset.
+	return d != nil && d.RuleSetVersion == diagnosis.RuleSetVersion && d.supportedVersions() && d.matchesStatus(status)
+}
+
+func (d *CollectionDiagnosis) matchesStatus(status domain.InvestigationStatus) bool {
 	switch status {
 	case domain.InvestigationCompleted:
 		if d.Status != diagnosis.StatusCandidatesFound || len(d.InputEvidence) == 0 {
@@ -146,10 +148,10 @@ func (repository *Postgres) GetCollectionDiagnosis(ctx context.Context, id strin
 		saved.ThresholdVersion == "" || saved.ProofPolicyVersion == "" {
 		return CollectionDiagnosisInputs{}, errors.New("invalid saved diagnosis metadata")
 	}
-	if !saved.currentVersions() {
+	if !saved.supportedVersions() {
 		return CollectionDiagnosisInputs{}, ErrDiagnosisVersionUnavailable
 	}
-	if !saved.validFor(status) {
+	if !saved.matchesStatus(status) {
 		return CollectionDiagnosisInputs{}, errors.New("invalid saved diagnosis inputs")
 	}
 	if reportID != "" && (json.Unmarshal(report, &saved.Report) != nil || saved.Report == nil) {

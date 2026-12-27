@@ -29,8 +29,17 @@ func Truncated(timeline store.InvestigationTimeline) bool {
 // Analyze takes the registration separately. Evidence labels must never
 // supply the trusted project or service used for matching.
 func Analyze(ctx context.Context, id string, registration store.InvestigationContext, timeline store.InvestigationTimeline) (diagnosis.AnalysisResult, error) {
+	return analyzeVersion(ctx, id, registration, timeline, diagnosis.RuleSetVersion)
+}
+
+func analyzeVersion(ctx context.Context, id string, registration store.InvestigationContext, timeline store.InvestigationTimeline, version string) (diagnosis.AnalysisResult, error) {
 	if Truncated(timeline) {
-		return diagnosis.IncompleteSnapshot(), nil
+		if !diagnosis.SupportsRuleSet(version) {
+			return diagnosis.AnalysisResult{}, diagnosis.ErrInvalidInput
+		}
+		result := diagnosis.IncompleteSnapshot()
+		result.RuleSetVersion, result.ThresholdVersion = version, version
+		return result, nil
 	}
 	var scope *diagnosis.ServiceScope
 	if registration.InvestigationID == id && registration.MappingStatus == "MATCHED" && registration.Service != nil && registration.Environment != nil {
@@ -50,7 +59,7 @@ func Analyze(ctx context.Context, id string, registration store.InvestigationCon
 			Completeness: item.Completeness, IndependenceGroup: item.IndependenceGroup,
 		})
 	}
-	return diagnosis.Analyze(ctx, diagnosis.AnalysisInput{InvestigationID: id, Evidence: items, Scope: scope})
+	return diagnosis.AnalyzeVersion(ctx, diagnosis.AnalysisInput{InvestigationID: id, Evidence: items, Scope: scope}, version)
 }
 
 // ReplayCollection uses the registration sealed by the Worker. Never fall
@@ -67,7 +76,7 @@ func ReplayCollection(ctx context.Context, id string, inputs store.CollectionDia
 		Environment: &saved.Environment,
 	}
 	timeline := store.InvestigationTimeline{InvestigationID: id, Items: inputs.Items, Total: saved.EvidenceTotal, Limit: EvidenceLimit}
-	analysis, err := Analyze(ctx, id, registration, timeline)
+	analysis, err := analyzeVersion(ctx, id, registration, timeline, saved.RuleSetVersion)
 	if err != nil {
 		return Result{}, errors.New("cannot analyze saved diagnosis inputs")
 	}

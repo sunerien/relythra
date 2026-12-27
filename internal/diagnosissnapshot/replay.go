@@ -85,7 +85,7 @@ func Replay(ctx context.Context, directory, scenario string) error {
 		(report.Scenario != "all" && report.Scenario != scenario) || !domain.IsID(row.ID) {
 		return errors.New("expected a successful version 2 report for this scenario")
 	}
-	if row.Rules != diagnosis.RuleSetVersion || row.Thresholds != diagnosis.RuleSetVersion || row.Policy != diagnosis.ProofPolicyVersion {
+	if !diagnosis.SupportsRuleSet(row.Rules) || row.Thresholds != row.Rules || row.Policy != diagnosis.ProofPolicyVersion {
 		return errors.New("report versions differ from the compiled rules, thresholds or proof policy")
 	}
 
@@ -132,7 +132,7 @@ func Replay(ctx context.Context, directory, scenario string) error {
 	if !reflect.DeepEqual(counts, row.Sources) {
 		return errors.New("timeline sources differ from the report")
 	}
-	result, err := Analyze(ctx, row.ID, reg, timeline)
+	result, err := analyzeVersion(ctx, row.ID, reg, timeline, row.Rules)
 	if err != nil {
 		return errors.New("could not analyze captured evidence")
 	}

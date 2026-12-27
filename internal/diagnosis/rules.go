@@ -22,7 +22,8 @@ import (
 )
 
 const (
-	RuleSetVersion               = "v0.54.0"
+	RuleSetVersion               = "v0.55.0"
+	previousRuleSetVersion       = "v0.54.0"
 	RuleSlowQueryLatency         = "slow-query-latency-correlation.v1"
 	RuleContainerMemoryGrowth    = "container-memory-growth-trend.v1"
 	RuleConfigurationErrorSignal = "configuration-error-log-signal.v1"
@@ -344,7 +345,17 @@ func IncompleteSnapshot() AnalysisResult {
 
 // Analyze evaluates a complete evidence snapshot without making external calls.
 func Analyze(ctx context.Context, input AnalysisInput) (AnalysisResult, error) {
-	if ctx == nil || !domain.IsID(input.InvestigationID) {
+	return AnalyzeVersion(ctx, input, RuleSetVersion)
+}
+
+// SupportsRuleSet identifies the implementations retained for immutable replays.
+func SupportsRuleSet(version string) bool {
+	return version == RuleSetVersion || version == previousRuleSetVersion
+}
+
+// AnalyzeVersion is for replaying a sealed rule version. New investigations use Analyze.
+func AnalyzeVersion(ctx context.Context, input AnalysisInput, version string) (AnalysisResult, error) {
+	if !SupportsRuleSet(version) || ctx == nil || !domain.IsID(input.InvestigationID) {
 		return AnalysisResult{}, ErrInvalidInput
 	}
 	if err := ctx.Err(); err != nil {
@@ -352,6 +363,7 @@ func Analyze(ctx context.Context, input AnalysisInput) (AnalysisResult, error) {
 	}
 
 	result := newAnalysisResult(len(input.Evidence))
+	result.RuleSetVersion, result.ThresholdVersion = version, version
 	seenIDs := make(map[string]struct{}, len(input.Evidence))
 	var latencyEvidence, serviceLatencyEvidence []observedLatency
 	var slowQueryEvidence []slowQueryLog
@@ -1036,7 +1048,7 @@ func Analyze(ctx context.Context, input AnalysisInput) (AnalysisResult, error) {
 		if c.FaultType != ProofFaultConfiguration && c.FaultType != ProofFaultSlowSQL {
 			continue
 		}
-		if err := attachCandidateProof(c, input, serviceLatencyEvidence, serviceDeployments, instances, comparisonMetrics, hostCodeAlternatives{}); err != nil {
+		if err := attachCandidateProof(c, input, serviceLatencyEvidence, serviceDeployments, instances, comparisonMetrics, hostCodeAlternatives{}, version); err != nil {
 			return AnalysisResult{}, err
 		}
 		if input.Scope == nil || c.EntityID != input.Scope.ServiceID {
@@ -1056,7 +1068,7 @@ func Analyze(ctx context.Context, input AnalysisInput) (AnalysisResult, error) {
 		if result.Candidates[index].Proof != nil {
 			continue
 		}
-		if err := attachCandidateProof(&result.Candidates[index], input, serviceLatencyEvidence, serviceDeployments, instances, comparisonMetrics, alternatives); err != nil {
+		if err := attachCandidateProof(&result.Candidates[index], input, serviceLatencyEvidence, serviceDeployments, instances, comparisonMetrics, alternatives, version); err != nil {
 			return AnalysisResult{}, err
 		}
 	}
@@ -1071,7 +1083,7 @@ func Analyze(ctx context.Context, input AnalysisInput) (AnalysisResult, error) {
 }
 
 func attachCandidateProof(candidate *Candidate, input AnalysisInput, serviceLatencyEvidence []observedLatency,
-	serviceDeployments []Evidence, instances instanceMetrics, comparisonMetrics map[queryMetadata][]Evidence, alternatives hostCodeAlternatives) error {
+	serviceDeployments []Evidence, instances instanceMetrics, comparisonMetrics map[queryMetadata][]Evidence, alternatives hostCodeAlternatives, version string) error {
 	evidence, scope, investigationID := input.Evidence, input.Scope, input.InvestigationID
 	policy, supported := LookupProofPolicy(candidate.FaultType)
 	if !supported {
@@ -1415,6 +1427,9 @@ func attachCandidateProof(candidate *Candidate, input AnalysisInput, serviceLate
 		proof.Reasons = append(proof.Reasons, "sampled_host_and_peer_control")
 		sort.Strings(proof.Reasons)
 		proof.Explanation += " On the same host, available memory stayed positive and never fell, and neither CPU usage nor load rose between samples. This comparison does not establish spare capacity or prove a memory leak."
+	}
+	if version == RuleSetVersion {
+		capQueryFailures(&proof, candidate, input.Scope, evidenceByID)
 	}
 	candidate.Confidence = proof.Confidence
 	candidate.ContradictEvidenceIDs = proof.ContradictEvidenceIDs
