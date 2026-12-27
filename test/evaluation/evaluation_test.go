@@ -19,7 +19,7 @@ func TestScoring(t *testing.T) {
 		t.Fatal(err)
 	}
 	c := suite[5]
-	hit := pick{"SERVICE", serviceID, "slow-query", "LOW", []string{uid(5)}}
+	hit := pick{"SERVICE", serviceID, "slow-query", "LOW", []string{uid(5)}, nil}
 	wrong := hit
 	wrong.EntityID = hostID
 	got := grade(c, false, diagnosis.StatusCandidatesFound, []pick{wrong, hit})

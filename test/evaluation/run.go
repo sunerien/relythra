@@ -103,7 +103,7 @@ func predict(ctx context.Context, s snapshot, agent bool, check inspect) (out pr
 	out.Raw = raw(a)
 	if !agent {
 		for _, c := range a.Candidates {
-			out.picks = append(out.picks, pick{c.EntityType, c.EntityID, c.RuleID, c.Confidence, c.SupportEvidenceIDs})
+			out.picks = append(out.picks, pick{c.EntityType, c.EntityID, c.RuleID, c.Confidence, c.SupportEvidenceIDs, c.Proof})
 		}
 		return
 	}
@@ -129,7 +129,7 @@ func predict(ctx context.Context, s snapshot, agent bool, check inspect) (out pr
 		return
 	}
 	for _, c := range r.Candidates {
-		out.picks = append(out.picks, pick{c.EntityType, c.EntityID, c.RuleID, c.Confidence, c.Proof.SupportEvidenceIDs})
+		out.picks = append(out.picks, pick{c.EntityType, c.EntityID, c.RuleID, c.Confidence, c.Proof.SupportEvidenceIDs, c.Proof})
 	}
 	return
 }
@@ -146,7 +146,9 @@ func assess(c dc.Case, s snapshot, gap bool, p prediction) attempt {
 		cited := predicates(c, s, support)
 		switch v.Mechanism {
 		case diagnosis.RuleSlowQueryLatency:
-			if cited["LOKI"] && all["PROMETHEUS"] {
+			if citedLookupChange(s, v) {
+				p.picks[i].Mechanism = "query-plan-regression"
+			} else if cited["LOKI"] && all["PROMETHEUS"] {
 				p.picks[i].Mechanism = "slow-query"
 			}
 		case diagnosis.RuleConfigurationErrorSignal:

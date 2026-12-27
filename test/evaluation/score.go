@@ -17,6 +17,7 @@ import (
 type pick struct {
 	EntityType, EntityID, Mechanism, Confidence string
 	Support                                     []string
+	Proof                                       *diagnosis.ProofEvaluation
 }
 type score struct {
 	Top1, Top3, FalseHigh, Abstained bool
