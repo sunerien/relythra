@@ -69,6 +69,10 @@ fault-smoke: case-check
 runtime-smoke:
 	bash scripts/runtime-smoke.sh
 
+.PHONY: security-acceptance
+security-acceptance: web-install
+	RELYTHRA_SECURITY_ACCEPTANCE=true RELYTHRA_DEMO_BROWSER=true RELYTHRA_DEMO_SMOKE_SCENARIO=slow-sql ./scripts/demo-smoke.sh
+
 slow-sql-e2e: web-install
 	RELYTHRA_DEMO_BROWSER=true RELYTHRA_DEMO_SMOKE_SCENARIO=slow-sql ./scripts/demo-repeat-smoke.sh
 

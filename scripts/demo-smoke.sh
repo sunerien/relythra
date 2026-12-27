@@ -25,6 +25,11 @@ if [ "$reuse_mode" != true ] && [ "$reuse_mode" != false ]; then
   printf 'RELYTHRA_DEMO_SMOKE_REUSE must be true or false.\n' >&2
   exit 2
 fi
+acceptance="${RELYTHRA_SECURITY_ACCEPTANCE:-false}"
+if [ "$acceptance" = true ] && { [ "$reuse_mode" = true ] || [ "$scenario" != slow-sql ] || [ "${RELYTHRA_DEMO_BROWSER:-}" != true ]; }; then
+  printf 'Security acceptance requires a fresh slow-sql browser run.\n' >&2
+  exit 2
+fi
 if [ "$reuse_mode" = true ]; then
   project="${RELYTHRA_DEMO_SMOKE_PROJECT_NAME:-}"
   temp_dir="${RELYTHRA_DEMO_SMOKE_SECRET_DIR:-}"
@@ -55,6 +60,7 @@ else
   temp_dir="$(mktemp -d "${TMPDIR:-/tmp}/relythra-demo-smoke.XXXXXX")"
   chmod 700 "$temp_dir"
   project="relythra-demo-smoke-$$"
+  if [ "$acceptance" = true ]; then project="$project-$(openssl rand -hex 8)"; fi
   for name in postgres_password management_token demo_owner_password demo_reader_password observability_token grafana_admin_password grafana_webhook_secret; do
     (umask 077; od -An -N32 -tx1 /dev/urandom | tr -d ' \n' > "$temp_dir/$name")
   done
@@ -111,6 +117,27 @@ cleanup() {
   exit "$status"
 }
 trap cleanup EXIT
+if [ "$acceptance" = true ]; then
+  stage="isolated notification and model fixtures"
+  export TEST_TLS_DIR="$temp_dir"
+  for name in model_token feishu_key notification_signing wechat_work_key; do
+    (umask 077; openssl rand -hex 24 > "$temp_dir/$name")
+  done
+  (umask 077; openssl req -x509 -nodes -newkey rsa:2048 -days 1 -subj /CN=model.test \
+    -addext 'subjectAltName=DNS:model.test,DNS:open.feishu.cn,DNS:qyapi.weixin.qq.com' \
+    -keyout "$temp_dir/key.pem" -out "$temp_dir/ca.pem")
+  chmod 644 "$temp_dir/ca.pem"  # Public certificate for the unprivileged clients.
+  export RELYTHRA_MODEL_HOST=model.test RELYTHRA_MODEL_NAME=fixture-1
+  export RELYTHRA_MODEL_TOKEN_FILE="$temp_dir/model_token"
+  export RELYTHRA_NOTIFICATION_ORIGIN=http://127.0.0.1:23000
+  export RELYTHRA_FEISHU_TARGET=test-feishu RELYTHRA_WECHAT_WORK_TARGET=test-wechat
+  export RELYTHRA_FEISHU_KEY_FILE="$temp_dir/feishu_key"
+  export RELYTHRA_FEISHU_SIGNING_FILE="$temp_dir/notification_signing"
+  export RELYTHRA_WECHAT_WORK_KEY_FILE="$temp_dir/wechat_work_key"
+  for overlay in model feishu wechat-work acceptance; do
+    COMPOSE+=(--file "deploy/compose/$overlay.yaml")
+  done
+fi
 verify_demo_database() {
   stage="container identity and database isolation assertions"
   for service in api inventory orders; do
@@ -151,6 +178,9 @@ SQL
 stage="render and verify Compose configuration"
 "${COMPOSE[@]}" config --format json > "$temp_dir/compose.json"
 python3 scripts/demo-assert.py config "$temp_dir/compose.json"
+if [ "$acceptance" = true ]; then
+  python3 -B scripts/demo_security.py config "$temp_dir/compose.json"
+fi
 stage="build and start demo services"
 "${COMPOSE[@]}" up --build --wait --wait-timeout 240
 stage="verify observability token is available to the Worker"
@@ -338,6 +368,10 @@ report_dir="$artifact_root/$(date -u +%Y%m%dT%H%M%SZ)-$$-$RANDOM-$volume_mode"
 (umask 077; python3 scripts/demo_report.py "$project" "$report_dir" "$temp_dir" "$build_commit" \
   "$smoke_started_at" "$volume_mode" "$runtime_investigation_id" "$slow_sql_investigation_id" "${persisted_investigation_id:-}" --scenario "$scenario")
 if [ "${RELYTHRA_DEMO_BROWSER:-false}" = true ]; then
+  if [ "$acceptance" = true ]; then
+    stage="verify isolated provider receipts and leak checks"
+    (umask 077; python3 -B scripts/demo_security.py "$temp_dir" "$report_dir" "$slow_sql_investigation_id" "${COMPOSE[@]}")
+  fi
   stage="slow SQL browser evidence navigation"
   node web/browser/slowSql.ts "$report_dir" "$slow_sql_investigation_id"
   test -s "$report_dir/slow-sql.png"

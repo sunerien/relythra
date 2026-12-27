@@ -1,0 +1,64 @@
+# Local acceptance only. No host listeners, routes to real robots or persistent CA.
+x-limits: &limits
+  cpus: 0.25
+  mem_limit: 96m
+  pids_limit: 48
+x-robot: &robot
+  <<: *limits
+  networks: [receipts, queue]
+  environment: {SSL_CERT_FILE: /run/secrets/test_ca}
+  secrets: [test_ca]
+  healthcheck:
+    test: ["CMD-SHELL", "test $$(cat /proc/1/comm) = relythra"]
+    interval: 3s
+    retries: 20
+
+services:
+  # Use the container's kernel filesystems. Desktop daemons may interpret
+  # /proc and /sys bind sources as paths on the macOS client.
+  node-exporter:
+    volumes: !reset []
+    command: [--collector.disable-defaults, --collector.cpu, --collector.meminfo, --collector.loadavg, --collector.time]
+  cadvisor:
+    volumes: !reset []
+  postgres:
+    networks: [control, queue]
+  notify-feishu:
+    <<: *robot
+    extra_hosts: ["open.feishu.cn=192.0.2.2"]
+  notify-wechat-work:
+    <<: *robot
+    extra_hosts: ["qyapi.weixin.qq.com=192.0.2.2"]
+  worker:
+    networks: [control, diagnosis, telemetry, receipts]
+    environment: {SSL_CERT_FILE: /run/secrets/test_ca}
+    extra_hosts: ["model.test=192.0.2.2"]
+    secrets: [test_ca]
+  receiver:
+    <<: *limits
+    image: python:3.13-alpine@sha256:2dafa4c95926379dcc636436837cce19e084c7c42cf65f141e011529febca06e
+    read_only: true
+    tmpfs: ["/tmp:size=1m"]
+    networks:
+      receipts:
+        ipv4_address: 192.0.2.2
+    command: ["python", "-B", "/fixture/demo_security.py", "serve"]
+    volumes:
+      - ../../scripts/demo_security.py:/fixture/demo_security.py:ro
+    secrets: [test_ca, test_key, model_token, notification_signing, feishu_key, wechat_work_key]
+    healthcheck:
+      test: ["CMD", "test", "-e", "/tmp/events"]
+      interval: 3s
+      retries: 15
+
+networks:
+  queue: {internal: true}
+  receipts:
+    internal: true
+    ipam:
+      config: [{subnet: 192.0.2.0/28}]
+secrets:
+  test_ca:
+    file: ${TEST_TLS_DIR:?use make security-acceptance}/ca.pem
+  test_key:
+    file: ${TEST_TLS_DIR:?use make security-acceptance}/key.pem
