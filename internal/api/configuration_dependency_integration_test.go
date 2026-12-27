@@ -17,12 +17,34 @@ import (
 	runtimeconnector "github.com/Weiki886/relythra/internal/connector/runtime"
 	"github.com/Weiki886/relythra/internal/datasource"
 	"github.com/Weiki886/relythra/internal/diagnosis"
+	"github.com/Weiki886/relythra/internal/diagnosissnapshot"
 	"github.com/Weiki886/relythra/internal/evidence"
+	"github.com/Weiki886/relythra/internal/model"
 	"github.com/Weiki886/relythra/internal/security/redact"
 	"github.com/Weiki886/relythra/internal/store"
 )
 
+type overconfidentAdvisor struct{}
+
+func (overconfidentAdvisor) Suggest(_ context.Context, req model.Request) ([]byte, error) {
+	var input struct{ Options []diagnosis.Proposal }
+	if err := json.Unmarshal(req.Input, &input); err != nil || len(input.Options) != 1 {
+		return nil, fmt.Errorf("expected one option")
+	}
+	p := input.Options[0]
+	p.Score, p.Confidence = 99, diagnosis.ConfidenceHigh
+	return json.Marshal(map[string]any{"candidates": []diagnosis.Proposal{p}})
+}
+
+func TestPersistedQueryFailureCeiling(t *testing.T) {
+	testConfigurationDependency(t, true)
+}
+
 func TestPersistedConfigurationDependencyChecks(t *testing.T) {
+	testConfigurationDependency(t, false)
+}
+
+func testConfigurationDependency(t *testing.T, withTimeout bool) {
 	db := openDiagnosisTestDB(t)
 	ctx := context.Background()
 	investigationID, serviceID := insertDiagnosisFixture(t, db)
@@ -144,6 +166,61 @@ func TestPersistedConfigurationDependencyChecks(t *testing.T) {
 	candidate := read(diagnosis.RuleConfigurationErrorSignal)
 	if candidate.Confidence != diagnosis.ConfidenceHigh || candidate.TriggerChange != "" || !slices.Equal(candidate.SupportEvidenceIDs, ids) || candidate.Proof.IndependentSourceGroupCount != 3 {
 		t.Fatalf("configuration proof: %+v", candidate.Proof)
+	}
+	if withTimeout {
+		gap, err := evidence.FromCollectionFailure(ctx, evidence.CollectionGapInput{
+			InvestigationID: investigationID, SourceType: "LOKI", EntityType: "SERVICE", EntityID: serviceID,
+			TemplateID: "loki.service.slow_queries.v1", TemplateVersion: 1,
+			ObservedStart: start, ObservedEnd: end, CollectedAt: collected, ReasonCode: evidence.CollectionFailureTimeout,
+		}, filter)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := repository.PersistEvidence(ctx, gap); err != nil {
+			t.Fatal(err)
+		}
+		live := read(diagnosis.RuleConfigurationErrorSignal)
+		if live.Confidence != diagnosis.ConfidenceMedium || !slices.Equal(live.SupportEvidenceIDs, ids) {
+			t.Fatalf("live grade=%s support=%v", live.Confidence, live.SupportEvidenceIDs)
+		}
+		page, err := repository.GetInvestigationTimeline(ctx, investigationID, store.InvestigationTimelineFilter{}, 100, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		analysis, err := diagnosissnapshot.Analyze(ctx, investigationID, scope, page)
+		if err != nil {
+			t.Fatal(err)
+		}
+		sealDiagnosisFixture(t, db, repository, investigationDiagnosis{
+			InvestigationID: investigationID, EvidenceTotal: page.Total, EvidenceLimit: diagnosissnapshot.EvidenceLimit, AnalysisResult: analysis,
+		})
+		inputs, err := repository.GetCollectionDiagnosis(ctx, investigationID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		result, err := diagnosissnapshot.ReplayCollection(ctx, investigationID, inputs)
+		if err != nil {
+			t.Fatal(err)
+		}
+		reviewed := diagnosissnapshot.Review(ctx, result, inputs.Items, model.Session{Model: "test-1", Client: overconfidentAdvisor{}}, false)
+		if reviewed.ModelReview == nil || !slices.Contains(reviewed.ModelReview.Reasons, "confidence_capped") {
+			t.Fatalf("review did not cap HIGH proposal: %+v", reviewed.ModelReview)
+		}
+		for _, report := range []*diagnosis.Report{inputs.Snapshot.Report, &reviewed} {
+			if report == nil || len(report.Candidates) != 1 || report.Candidates[0].Confidence != diagnosis.ConfidenceMedium ||
+				!strings.Contains(report.Candidates[0].Proof.Explanation, "loki.service.slow_queries.v1") || !slices.Contains(report.RecoveryGaps, "loki_missing") {
+				t.Fatalf("missing capped grade or signal in report: %+v", report)
+			}
+		}
+		// Replay an older manifest over identical inputs. Before the ceiling
+		// was introduced the complete configuration proof was graded HIGH.
+		inputs.Snapshot.Report, inputs.Snapshot.GapVersion = nil, ""
+		inputs.Snapshot.RuleSetVersion, inputs.Snapshot.ThresholdVersion = "v0.54.0", "v0.54.0"
+		old, err := diagnosissnapshot.ReplayReport(ctx, investigationID, inputs)
+		if err != nil || len(old.Candidates) != 1 || old.Candidates[0].Confidence != diagnosis.ConfidenceHigh {
+			t.Fatalf("legacy replay lost the original grade: %v", err)
+		}
+		return
 	}
 	withRuntime = true
 	clockID := persistCompetingHost(t, repository, filter, investigationID, serviceID, probe, 0)

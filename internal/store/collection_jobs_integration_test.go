@@ -360,6 +360,11 @@ func TestCollectionDiagnosisRejectsPartialInputLists(t *testing.T) {
 	if !valid() || d.validFor(domain.InvestigationCompleted) {
 		t.Fatal("empty input requires inconclusive status")
 	}
+	previous := *d
+	previous.RuleSetVersion, previous.ThresholdVersion = "v0.54.0", "v0.54.0"
+	if previous.validFor(domain.InvestigationInsufficientEvidence) {
+		t.Fatal("new jobs must not seal an older ruleset")
+	}
 	d.EvidenceTotal = 101
 	if valid() {
 		t.Fatal("accepted incomplete list")
