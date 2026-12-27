@@ -145,7 +145,7 @@ func TestCollectionJobsConcurrentClaimsAndRetryExhaustion(t *testing.T) {
 			break
 		}
 	}
-	for attempt := 1; attempt < collectionJobMaxAttempts; attempt++ {
+	for attempt := 1; attempt < CollectionJobMaxAttempts; attempt++ {
 		if retryable.ID == "" {
 			t.Fatal("could not find initial claim for retry exhaustion")
 		}
@@ -189,7 +189,7 @@ func TestCollectionJobsConcurrentClaimsAndRetryExhaustion(t *testing.T) {
 	if err := db.QueryRowContext(ctx, `SELECT id::text FROM investigation_collection_jobs WHERE investigation_id=$1`, created[0].InvestigationID).Scan(&crashedJobID); err != nil {
 		t.Fatalf("read crashed-worker job: %v", err)
 	}
-	for attempt := 1; attempt <= collectionJobMaxAttempts; attempt++ {
+	for attempt := 1; attempt <= CollectionJobMaxAttempts; attempt++ {
 		jobs, err := repository.ClaimInvestigationCollectionJobs(ctx, 1, time.Second)
 		if err != nil || len(jobs) != 1 || jobs[0].ID != crashedJobID || jobs[0].AttemptCount != attempt {
 			t.Fatalf("claim crashed-worker attempt %d jobs=%+v err=%v", attempt, jobs, err)
@@ -327,6 +327,7 @@ func TestFinishInvestigationCollectionJobAtomicallySetsTerminalStatus(t *testing
 	var got CollectionDiagnosis
 	manifest := *snapshot
 	manifest.Report = nil
+	manifest.GapVersion = "v1"
 	if err := json.Unmarshal(raw, &got); err != nil || !reflect.DeepEqual(&got, &manifest) {
 		t.Fatalf("snapshot=%s err=%v", raw, err)
 	}

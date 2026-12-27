@@ -83,8 +83,19 @@ func ReplayCollection(ctx context.Context, id string, inputs store.CollectionDia
 		EvidenceTruncated: saved.EvidenceTruncated,
 		AnalysisResult:    analysis,
 	}
-	if saved.Report != nil && !reflect.DeepEqual(rebuild(result, inputs.Items, saved.Report.ModelReview), *saved.Report) {
-		return Result{}, errors.New("diagnosis report differs from the sealed result")
+	if saved.GapVersion != "" && (saved.GapVersion != "v1" || saved.Report == nil) {
+		return Result{}, errors.New("unsupported recovery gap manifest")
+	}
+	if saved.Report != nil {
+		expected := rebuild(result, inputs.Items, saved.Report.ModelReview)
+		// Only the immutable job manifest can opt out of the new projection.
+		// Old v1 reports have no recovery_gaps field.
+		if saved.GapVersion == "" {
+			expected.RecoveryGaps = nil
+		}
+		if !reflect.DeepEqual(expected, *saved.Report) {
+			return Result{}, errors.New("diagnosis report differs from the sealed result")
+		}
 	}
 	return result, nil
 }

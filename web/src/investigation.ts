@@ -425,6 +425,7 @@ export function parseNotificationStatus(value: unknown) {
       version,
       attempt,
       canRetry: row.can_retry === true,
+      failure: typeof row.failure === "string" ? row.failure : "",
       status: choice(row.status, [
         "PENDING",
         "SENDING",
@@ -550,14 +551,30 @@ export function parseDiagnosis(value: unknown) {
   };
 }
 
-// Project the report onto the public v1 fields. The same object is used for
-// display and local JSON export, so never spread the untrusted response.
+function failureKind(value: unknown) {
+  return value === undefined ? undefined : choice(value, [
+    "transient", "permanent", "limit", "permission", "configuration", "missing", "cancelled",
+  ] as const);
+}
+
 export function parseActivity(value: unknown) {
   const row = object(value);
   if (!Array.isArray(row.calls) || row.calls.length > 40) return invalid();
+  const version = row.version === undefined ? undefined : integer(row.version);
+  const control = row.control === undefined ? undefined : choice(row.control, ["cancel", "retry"] as const);
+  const status = choice(row.status, investigationStatuses);
+  const retryable = status === "FAILED" || status === "INSUFFICIENT_EVIDENCE";
+  if (control && (!version || status === "COMPLETED" || (control === "retry") !== retryable))
+    return invalid();
+  const total = row.evidence_total === undefined ? undefined : integer(row.evidence_total);
+  const complete = row.evidence_complete === undefined ? undefined : integer(row.evidence_complete);
+  if ((total === undefined) !== (complete === undefined) ||
+      (total !== undefined && complete !== undefined && complete > total))
+    return invalid();
   return {
     investigation_id: id(row.investigation_id),
-    status: choice(row.status, investigationStatuses),
+    status, version, control, total, complete,
+    kind: failureKind(row.failure_kind),
     attempts: integer(row.attempts),
     failure: text(row.failure),
     calls: list(row.calls, (value) => {
@@ -571,6 +588,7 @@ export function parseActivity(value: unknown) {
         ] as const),
         status: choice(call.status, ["STARTED", "SUCCEEDED", "FAILED"] as const),
         failure: text(call.failure),
+        kind: failureKind(call.failure_kind),
         started_at: timestamp(call.started_at),
         duration_ms: call.duration_ms === null ? null : integer(call.duration_ms),
         observations: list(call.observations, (value) => {
@@ -719,6 +737,9 @@ export function parseDiagnosisReport(value: unknown) {
     model_review: modelDecision(row.model_review),
     signal_total: signals, eligible_total: eligible,
     evidence_total: total, evidence_limit: limit, evidence_truncated: truncated,
+    recovery_gaps: row.recovery_gaps === undefined ? undefined :
+      list(row.recovery_gaps, text).filter((code) =>
+        /^(multiple_deployments|deployment_source_conflict|(deployment|grafana|github|prometheus|loki|runtime|mapping|system)_(partial|missing|expired))$/.test(code)),
     excluded_reasons: list(row.excluded_reasons, text),
     missing_requirements: list(row.missing_requirements, text),
     input_evidence: inputs, timeline, candidates,

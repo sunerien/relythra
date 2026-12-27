@@ -162,19 +162,7 @@ func (repository *Postgres) RemapGrafanaAlert(
 		}
 	}
 	if updated.Status == "FIRING" {
-		if _, err := tx.ExecContext(ctx, `
-			INSERT INTO deployment_candidates (project_id, incident_id, deployment_event_id, match_status, match_reason)
-			SELECT $1, $2, deployment.id,
-				CASE WHEN count(*) OVER () > 1 THEN 'AMBIGUOUS' ELSE 'MATCHED' END,
-				'Grafana alert overlaps bounded deployment window'
-			FROM deployment_events deployment
-			WHERE deployment.project_id = $1 AND deployment.service_id = $3 AND deployment.environment = $4
-			  AND deployment.started_at <= $5::timestamptz + interval '30 minutes'
-			  AND COALESCE(deployment.finished_at, deployment.started_at) >= $5::timestamptz - interval '30 minutes'
-			ORDER BY deployment.started_at DESC LIMIT 100
-			ON CONFLICT (incident_id, deployment_event_id) DO UPDATE
-			SET match_status = EXCLUDED.match_status, match_reason = EXCLUDED.match_reason
-		`, updated.ProjectID, incidentID, serviceID, environment, updated.StartsAt); err != nil {
+		if err := linkGrafanaDeploymentsTx(ctx, tx, updated.ProjectID, incidentID, serviceID, environment, updated.StartsAt); err != nil {
 			return GrafanaAlertResult{}, fmt.Errorf("link remapped deployment candidates: %w", err)
 		}
 		if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM deployment_candidates WHERE incident_id = $1`, incidentID).Scan(&result.DeploymentCount); err != nil {
@@ -533,4 +521,23 @@ func validGrafanaEnvironment(value string) bool {
 		}
 	}
 	return true
+}
+
+// Re-evaluate the bounded alert window on remapping and on a new attempt.
+// Historical deployment evidence belongs to its original investigation.
+func linkGrafanaDeploymentsTx(ctx context.Context, tx *sql.Tx, projectID, incidentID, serviceID, environment string, startsAt time.Time) error {
+	_, err := tx.ExecContext(ctx, `
+			INSERT INTO deployment_candidates (project_id, incident_id, deployment_event_id, match_status, match_reason)
+			SELECT $1, $2, deployment.id,
+				CASE WHEN count(*) OVER () > 1 THEN 'AMBIGUOUS' ELSE 'MATCHED' END,
+				'Grafana alert overlaps bounded deployment window'
+			FROM deployment_events deployment
+			WHERE deployment.project_id = $1 AND deployment.service_id = $3 AND deployment.environment = $4
+			  AND deployment.started_at <= $5::timestamptz + interval '30 minutes'
+			  AND COALESCE(deployment.finished_at, deployment.started_at) >= $5::timestamptz - interval '30 minutes'
+			ORDER BY deployment.started_at DESC LIMIT 100
+			ON CONFLICT (incident_id, deployment_event_id) DO UPDATE
+			SET match_status = EXCLUDED.match_status, match_reason = EXCLUDED.match_reason
+		`, projectID, incidentID, serviceID, environment, startsAt)
+	return err
 }

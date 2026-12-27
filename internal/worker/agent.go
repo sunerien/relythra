@@ -126,16 +126,8 @@ func (p *CollectionProcessor) fail(ctx context.Context, job store.InvestigationC
 }
 
 func retryable(code string) bool {
-	switch code {
-	case "tool_timeout", "prometheus_timeout", "prometheus_network_error", "prometheus_rate_limited", "prometheus_remote_unavailable",
-		"loki_timeout", "loki_network_error", "loki_rate_limited", "loki_remote_unavailable",
-		"github_timeout", "github_rate_limited", "github_network_error", "github_remote_unavailable",
-		"runtime_prometheus_timeout", "runtime_prometheus_rate_limited", "runtime_prometheus_unavailable",
-		"runtime_loki_timeout", "runtime_loki_rate_limited", "runtime_loki_unavailable",
-		"investigation_read_failed", "mapping_read_failed", "deployment_candidate_read_failed", "gap_persist_failed", "evidence_persist_failed", "audit_unavailable":
-		return true
-	}
-	return false
+	_, kind := domain.ClassifyAgentFailure(code)
+	return kind == domain.FailureTransient
 }
 
 func persistenceFailure(err error) *collectionFailure {
@@ -257,7 +249,10 @@ func (p *CollectionProcessor) collect(ctx context.Context, job store.Investigati
 			return p.retry(ctx, job, persistenceFailure(err).code)
 		}
 	}
-	if pending != nil {
+	// Only transient connector failures reach here. On the last claim
+	// analyze the durable evidence (including the gaps) instead of losing
+	// the whole report to a permanently unavailable source.
+	if pending != nil && job.AttemptCount < store.CollectionJobMaxAttempts {
 		return p.retryAfter(ctx, job, pending.code, pending.retryAfter)
 	}
 	return nil
@@ -314,11 +309,28 @@ func (p *CollectionProcessor) invoke(ctx context.Context, job store.Investigatio
 	if err != nil && !errors.As(err, &failure) {
 		failure = persistenceFailure(err)
 	}
-	if call.Err() != nil {
+	if ctx.Err() != nil {
+		// The claim owner seals cancellation, not the individual tool.
+		return &collectionFailure{code: "tool_timeout"}
+	}
+	// A deadline racing a successful commit or an already recorded
+	// connector failure must not overwrite that result or cause a replay.
+	if call.Err() != nil && failure != nil && (failure.code == "gap_persist_failed" ||
+		failure.code == "evidence_persist_failed" || failure.code == "runtime_collection_cancelled") {
 		failure = &collectionFailure{code: "tool_timeout"}
-		// The enclosing claim finalizes cancellation.
-		if ctx.Err() != nil {
-			return failure
+		// The interrupted persistence used the expired child context. Retry
+		// only the gap write under the still-live parent lease.
+		gapCtx := store.WithAgentTool(ctx, id)
+		switch r.source {
+		case datasource.SourceGitHub:
+			err = p.persistGitHubGaps(gapCtx, job, inv, start, end, evidence.CollectionFailureTimeout)
+		case datasource.SourceRuntime:
+			err = p.persistRuntimeGaps(gapCtx, job, inv, m, start, end, evidence.CollectionFailureTimeout)
+		default:
+			err = p.persistGap(gapCtx, job, inv, string(r.source), r.template.ID, r.template.Version, evidence.CollectionFailureTimeout, args.Start, args.End)
+		}
+		if err != nil {
+			return persistenceFailure(err)
 		}
 	}
 	code := ""

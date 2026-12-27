@@ -16,6 +16,7 @@ import { containerEvidence, mapped } from "../src/test/containerFixture.ts";
 const origin = "https://workbench.test";
 const list = "/api/v1/investigations";
 const detail = list + "/" + investigationID;
+const control = detail + "/control";
 const notices = detail + "/notification-status";
 const retryNotice = notices + "/retry";
 const metric = {
@@ -140,7 +141,8 @@ const responses = new Map<string, unknown>([
     { ...investigationContext, status: "COMPLETED", completed_at: "2026-11-18T01:06:00Z" },
   ],
   [detail + "/agent-activity", {
-    investigation_id: investigationID, status: "COMPLETED", attempts: 1, failure: "",
+    investigation_id: investigationID, status: "INSUFFICIENT_EVIDENCE", attempts: 1, failure: "",
+    version: 6, control: "retry", evidence_total: 2, evidence_complete: 1,
     calls: [{
       id: investigationID, tool: "query_metric_template", status: "SUCCEEDED",
       started_at: investigationContext.started_at, duration_ms: 123, failure: "",
@@ -197,7 +199,7 @@ async function serveWorkbench(page: Page) {
     const auth = request.headers().authorization;
     const target = url.pathname + url.search;
     if (url.origin === origin && request.method() === "POST" &&
-        [connectionPath, registrationPath, retryNotice].includes(target)) {
+        [connectionPath, registrationPath, retryNotice, control].includes(target)) {
       if (auth !== "Bearer " + syntheticToken || request.postData()?.includes(syntheticToken)) {
         errors.push("Invalid credential boundary");
         return route.abort();
@@ -207,6 +209,12 @@ async function serveWorkbench(page: Page) {
         return route.fulfill({ json: { data: { connectivity: "CONNECTED", permission: "GRANTED" } } });
       }
       const payload = request.postDataJSON();
+      if (target === control) {
+        assert.deepEqual(payload, { action: "retry", version: 6 });
+        return route.fulfill({ status: 202, json: { data: {
+          action: "retry", investigation_id: evidence.id,
+        } } });
+      }
       if (target === retryNotice) {
         if (payload.channel !== "FEISHU" || payload.attempt !== 3 ||
             payload.message_version !== 1 || Object.keys(payload).length !== 3)
@@ -422,6 +430,16 @@ for (const width of [1280, 320]) {
       await button("查看工具调用").press("Enter");
       const observation = button("PROMETHEUS · PARTIAL");
       await observation.waitFor();
+      await button("重新调查").press("Enter");
+      const controlToken = page.getByLabel("调查管理令牌");
+      await controlToken.fill(syntheticToken);
+      await button("确认重新调查").press("Enter");
+      const link = page.getByRole("link", { name: "打开新调查" });
+      await link.waitFor();
+      assert.equal(await link.getAttribute("href"), "/investigations/" + evidence.id);
+      assert.equal(await controlToken.inputValue(), "");
+      assert.ok(await button("确认重新调查").isDisabled());
+      assert.equal(await page.evaluate(() => localStorage.length + sessionStorage.length), 0);
       await checkWidth(page);
       await observation.press("Enter");
       await page.getByRole("img").locator("canvas").first().waitFor();
