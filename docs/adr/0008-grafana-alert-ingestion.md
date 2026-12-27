@@ -17,6 +17,7 @@ Grafana Webhook 是诊断入口。重试必须可安全复用同一告警；标�
 - #230 明确去重窗口以已保存的开始时间为准，包含前后 5 分钟两个端点。重复投递不移动窗口，也不覆盖开始时间的原始文本和时区。匹配部署时沿用该时间。先在同项目、同指纹下查找完全相同的幂等键，以兼容旧版本已移动开始时间的记录。没有精确匹配时选择窗口内距离最近的一条，距离相同时选择较早的一条。保留历史记录，无需迁移。
 - 一个 envelope 在单个数据库事务内写入全部 Alert、Incident、Investigation、初始 Investigation 状态审计、部署候选和 `alert_deliveries`；任何一条无法落库时整批回滚。每个 alert 项都保存脱敏 envelope、payload SHA-256、request ID、状态、映射结果和接收时间；同一 request ID 下允许多条 delivery，因此该字段不作为 delivery 唯一键。delivery 表只追加。审计 recorder 在业务事务提交后记录 envelope 级摘要，失败时接口报审计不可用但已提交对象仍保留，可用新签名安全重试。
 - 同指纹告警复用原 Alert/Incident/Investigation；FIRING 可创建缺失的 Investigation，RESOLVED 更新 Alert 与 Incident 的结束状态但不创建 Investigation。告警登记不是 Agent 启动信号。
+- #231 规定同一次告警的首次恢复为终态。按上述幂等键或时间窗命中已恢复告警时，迟到的 FIRING 和重复的 RESOLVED 仅追加投递记录，保留该次请求的状态、映射结果和脱敏载荷。响应返回已存告警、当前映射及归属一致的最新调查。不得覆盖结束时间或人工重映射，不新增证据、调查、部署关联或采集任务。先收到恢复通知时也遵循此规则。未命中原有告警的新时间窗照常创建独立事件。
 - 管理员通过 `POST /api/v1/alerts/{id}/remap` 精确指定 Service 和 Environment；请求要求 Alert `expected_version`。在一个事务中更新 Alert、Incident 并补建 Investigation/部署候选。旧版本返回冲突，动作写入不可变管理审计。
 - 部署候选窗口以告警 `startsAt` 为中心前后各 30 分钟，最多保留 100 条；没有部署时 Investigation 仍可创建并显式无部署上下文。当前仅支持人工重映射，不提供通用手工重放 API。
 

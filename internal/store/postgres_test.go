@@ -439,6 +439,99 @@ func fixtureAlertInput(fixture storeFixture, fingerprint string) GrafanaAlertInp
 	}
 }
 
+func TestGrafanaResolvedRetriesOnlyAppendDeliveries(t *testing.T) {
+	db := openStoreTestDB(t)
+	ctx := t.Context()
+	fixture := insertStoreFixture(t, ctx, db, "grafana-unmapped")
+	repo := NewPostgres(db)
+	filter := mustGrafanaEvidenceFilter(t)
+	firing := fixtureAlertInput(fixture, "resolved-retries")
+	resolved := firing
+	resolved.Status = "RESOLVED"
+	resolved.EndsAt = pointerTo(firing.StartsAt.Add(2 * time.Minute))
+	resolved.Summary = "Recovered"
+	initial, err := repo.IngestGrafanaAlerts(ctx, []GrafanaAlertInput{firing, resolved}, "initial", filter)
+	if err != nil {
+		t.Fatal(err)
+	}
+	original := initial[1]
+	assertGrafanaEvidenceCount(t, ctx, db, original.InvestigationID, 2)
+
+	// A late firing and a retry carrying a different end must both be audit-only.
+	firing.Summary = "Delayed"
+	firing.RedactedPayload = json.RawMessage(`{"status":"firing","retry":true}`)
+	repeated := resolved
+	repeated.EndsAt = pointerTo(firing.StartsAt.Add(4 * time.Minute))
+	const retries = 6
+	var wg sync.WaitGroup
+	for i := range retries {
+		wg.Go(func() {
+			in := firing
+			if i%2 == 1 {
+				in = repeated
+			}
+			got, err := repo.IngestGrafanaAlerts(ctx, []GrafanaAlertInput{in}, fmt.Sprintf("retry-%d", i), filter)
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			r := got[0]
+			if !r.Duplicate || r.Created || r.Alert.ID != original.Alert.ID || r.IncidentID != original.IncidentID ||
+				r.InvestigationID != original.InvestigationID || r.Alert.Status != "RESOLVED" ||
+				r.Alert.EndsAt == nil || !r.Alert.EndsAt.Equal(*resolved.EndsAt) || r.Alert.Summary != resolved.Summary {
+				t.Errorf("retry %d changed the resolved occurrence: status=%s end=%v", i, r.Alert.Status, r.Alert.EndsAt)
+			}
+		})
+	}
+	wg.Wait()
+
+	var preserved bool
+	var investigations, deliveries, delayed int
+	if err := db.QueryRowContext(ctx, `
+		SELECT a.status='RESOLVED' AND i.status='RESOLVED' AND a.ends_at=$2 AND i.ended_at=$2
+		       AND a.summary=$3 AND i.summary=$3,
+		       (SELECT count(*) FROM investigations WHERE incident_id=i.id),
+		       (SELECT count(*) FROM alert_deliveries WHERE alert_id=a.id),
+		       (SELECT count(*) FROM alert_deliveries WHERE alert_id=a.id AND delivery_status='FIRING'
+		        AND redacted_payload->>'retry'='true')
+		FROM alerts a JOIN incidents i ON i.alert_id=a.id WHERE a.id=$1
+	`, original.Alert.ID, *resolved.EndsAt, resolved.Summary).Scan(&preserved, &investigations, &deliveries, &delayed); err != nil {
+		t.Fatal(err)
+	}
+	if !preserved || investigations != 1 || deliveries != 2+retries || delayed != retries/2 {
+		t.Fatalf("preserved=%v investigations=%d deliveries=%d delayed=%d", preserved, investigations, deliveries, delayed)
+	}
+	assertGrafanaEvidenceCount(t, ctx, db, original.InvestigationID, 2)
+	assertCollectionJobCount(t, ctx, db, original.InvestigationID, 1, "PENDING")
+}
+
+func TestGrafanaResolutionBeforeFiringNeverStartsWork(t *testing.T) {
+	db := openStoreTestDB(t)
+	ctx := t.Context()
+	fixture := insertStoreFixture(t, ctx, db, "grafana-unmapped")
+	repo := NewPostgres(db)
+	filter := mustGrafanaEvidenceFilter(t)
+	firing := fixtureAlertInput(fixture, "resolved-first")
+	resolved := firing
+	resolved.Status = "RESOLVED"
+	resolved.EndsAt = pointerTo(firing.StartsAt.Add(3 * time.Minute))
+	shifted := firing
+	shifted.StartsAt = shifted.StartsAt.Add(time.Minute)
+	got, err := repo.IngestGrafanaAlerts(ctx, []GrafanaAlertInput{resolved, firing, shifted}, "resolution-first", filter)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, r := range got {
+		if r.Alert.ID != got[0].Alert.ID || r.Alert.Status != "RESOLVED" || r.InvestigationID != "" {
+			t.Fatalf("delivery %d after resolution: status=%s investigation=%s", i, r.Alert.Status, r.InvestigationID)
+		}
+	}
+	var count int
+	if err := db.QueryRowContext(ctx, `SELECT count(*) FROM investigations WHERE incident_id=$1`, got[0].IncidentID).Scan(&count); err != nil || count != 0 {
+		t.Fatalf("resolution-first investigations=%d err=%v", count, err)
+	}
+}
+
 func TestIngestGrafanaAlertStableWindow(t *testing.T) {
 	db := openStoreTestDB(t)
 	ctx := t.Context()
@@ -870,6 +963,18 @@ func TestRemapResolvedAlertDoesNotReuseTerminalInvestigationWithOldMapping(t *te
 	firingInput := resolvedInput
 	firingInput.Status = "FIRING"
 	firingInput.EndsAt = nil
+	stale, err := repository.IngestGrafanaAlerts(ctx, []GrafanaAlertInput{input, firingInput}, "remap-stale", filter)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range stale {
+		if r.Alert.Status != "RESOLVED" || r.Alert.ServiceID == nil || *r.Alert.ServiceID != remappedServiceID ||
+			r.InvestigationID != "" || r.IncidentID != firstRemap.IncidentID {
+			t.Fatalf("stale firing changed the resolved mapping: %+v", r)
+		}
+	}
+
+	firingInput.StartsAt = resolvedAt.Add(time.Minute)
 	firing, err := repository.IngestGrafanaAlerts(ctx, []GrafanaAlertInput{firingInput}, "remap-firing-webhook-replay", filter)
 	if err != nil {
 		t.Fatalf("ingest firing webhook after remap: %v", err)
@@ -882,8 +987,8 @@ func TestRemapResolvedAlertDoesNotReuseTerminalInvestigationWithOldMapping(t *te
 	if err := db.QueryRowContext(ctx, `SELECT attempt, service_id::text FROM investigations WHERE id=$1`, firing[0].InvestigationID).Scan(&attempt, &newServiceID); err != nil {
 		t.Fatalf("read webhook-created Investigation: %v", err)
 	}
-	if attempt != 2 || newServiceID != remappedServiceID {
-		t.Fatalf("webhook Investigation attempt/service=%d/%q, want 2/%q", attempt, newServiceID, remappedServiceID)
+	if !firing[0].Created || firing[0].IncidentID == firstRemap.IncidentID || attempt != 1 || newServiceID != remappedServiceID {
+		t.Fatalf("new occurrence attempt/service=%d/%q, want 1/%q on a new incident", attempt, newServiceID, remappedServiceID)
 	}
 }
 
