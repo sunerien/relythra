@@ -14,6 +14,7 @@ Grafana Webhook 是诊断入口。重试必须可安全复用同一告警；标�
 - 使用独立 `RELYTHRA_GRAFANA_WEBHOOK_SECRET_REF` 和 HMAC-SHA256。签名覆盖 Unix 秒时间戳和原始 body，接受窗口 ±5 分钟。签名有效且所有 alert 均已解析后，才以数据库唯一键 Claim 签名摘要；同一签名第二次到达返回 `409 replayed_signature`。摘要复用部署 Webhook 的短期登记表和过期清理策略。
 - `project`、`service`、`env` 标签分别精确解析 Project slug、Service slug 和环境；`commonLabels/commonAnnotations` 与逐条标签合并，逐条值优先。不按 Service 展示名或近似文本猜测。项目 slug 不存在时返回 `422 needs_mapping`，不创建无 Project 归属的领域对象；项目有效但服务/环境未匹配时，保存 Alert、Incident 和投递记录为待映射，不创建 Investigation。
 - fingerprint 优先采用 Grafana 提供值；缺失时使用带 `sha256-v1` 版本标记的 SHA-256，输入由 Project/Service/Environment、开始时间和排序后的 labels 组成。开始时间以 UTC 参与匹配，同时保留原始 RFC3339 时间文本和偏移。相同 Project + fingerprint 在开始时间 ±5 分钟内去重；PostgreSQL 事务级 advisory lock 串行化并发查询/写入。
+- #230 明确去重窗口以已保存的开始时间为准，包含前后 5 分钟两个端点。重复投递不移动窗口，也不覆盖开始时间的原始文本和时区。匹配部署时沿用该时间。先在同项目、同指纹下查找完全相同的幂等键，以兼容旧版本已移动开始时间的记录。没有精确匹配时选择窗口内距离最近的一条，距离相同时选择较早的一条。保留历史记录，无需迁移。
 - 一个 envelope 在单个数据库事务内写入全部 Alert、Incident、Investigation、初始 Investigation 状态审计、部署候选和 `alert_deliveries`；任何一条无法落库时整批回滚。每个 alert 项都保存脱敏 envelope、payload SHA-256、request ID、状态、映射结果和接收时间；同一 request ID 下允许多条 delivery，因此该字段不作为 delivery 唯一键。delivery 表只追加。审计 recorder 在业务事务提交后记录 envelope 级摘要，失败时接口报审计不可用但已提交对象仍保留，可用新签名安全重试。
 - 同指纹告警复用原 Alert/Incident/Investigation；FIRING 可创建缺失的 Investigation，RESOLVED 更新 Alert 与 Incident 的结束状态但不创建 Investigation。告警登记不是 Agent 启动信号。
 - 管理员通过 `POST /api/v1/alerts/{id}/remap` 精确指定 Service 和 Environment；请求要求 Alert `expected_version`。在一个事务中更新 Alert、Incident 并补建 Investigation/部署候选。旧版本返回冲突，动作写入不可变管理审计。

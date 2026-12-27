@@ -297,13 +297,17 @@ func ingestOneGrafanaAlert(
 	if _, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`, lockKey); err != nil {
 		return GrafanaAlertResult{}, fmt.Errorf("lock Grafana fingerprint window: %w", err)
 	}
+	// Older versions moved starts_at on retries but retained the original key.
+	// Prefer that exact identity even if its saved start has left the window.
+	idempotencyKey := "grafana:" + input.Fingerprint + ":" + startedAt.Format(time.RFC3339Nano)
 	alert, err := scanAlert(tx.QueryRowContext(ctx, `
 		SELECT `+alertColumns+` FROM alerts
 		WHERE project_id = $1 AND fingerprint = $2
-		  AND starts_at BETWEEN $3::timestamptz - interval '5 minutes' AND $3::timestamptz + interval '5 minutes'
-		ORDER BY abs(extract(epoch FROM starts_at - $3::timestamptz)), starts_at
+		  AND (idempotency_key = $4 OR
+		       starts_at BETWEEN $3::timestamptz - interval '5 minutes' AND $3::timestamptz + interval '5 minutes')
+		ORDER BY (idempotency_key = $4) DESC, abs(extract(epoch FROM starts_at - $3::timestamptz)), starts_at
 		LIMIT 1 FOR UPDATE
-	`, projectID, input.Fingerprint, startedAt))
+	`, projectID, input.Fingerprint, startedAt, idempotencyKey))
 	created := errors.Is(err, sql.ErrNoRows)
 	if err != nil && !created {
 		return GrafanaAlertResult{}, fmt.Errorf("find Grafana alert fingerprint window: %w", err)
@@ -317,8 +321,7 @@ func ingestOneGrafanaAlert(
 			) VALUES ($1, NULLIF($2, '')::uuid, NULLIF($3, ''), $4, $5, $6, $7, $8, $9,
 				$10, $11, $12::jsonb, $13::jsonb, $14::jsonb, $15, NULLIF($16, ''), NULLIF($17, ''))
 			RETURNING `+alertColumns,
-			projectID, serviceID, environment, input.Fingerprint, input.FingerprintVersion,
-			"grafana:"+input.Fingerprint+":"+startedAt.Format(time.RFC3339Nano),
+			projectID, serviceID, environment, input.Fingerprint, input.FingerprintVersion, idempotencyKey,
 			input.Status, input.Severity, input.Summary, startedAt, normalizeOptionalTime(input.EndsAt),
 			string(labels), string(annotations), string(payload), input.SourceReference,
 			input.SourceTimezone, input.SourceTimeText,
@@ -327,30 +330,22 @@ func ingestOneGrafanaAlert(
 			return GrafanaAlertResult{}, fmt.Errorf("create Grafana alert: %w", err)
 		}
 	} else {
-		_, err = tx.ExecContext(ctx, `
+		// Keep the occurrence start and its source timestamp together. Each
+		// delivery still retains its own redacted payload in alert_deliveries.
+		alert, err = scanAlert(tx.QueryRowContext(ctx, `
 			UPDATE alerts SET service_id = NULLIF($2, '')::uuid, environment = NULLIF($3, ''),
-				status = $4, severity = $5, summary = $6, starts_at = LEAST(starts_at, $14), ends_at = $7,
+				status = $4, severity = $5, summary = $6, ends_at = $7,
 				labels = $8::jsonb, annotations = $9::jsonb, redacted_payload = $10::jsonb,
-				source_reference = $11, source_timezone = NULLIF($12, ''), source_time_text = NULLIF($13, '')
+				source_reference = $11
 			WHERE id = $1
-		`, alert.ID, serviceID, environment, input.Status, input.Severity, input.Summary,
+			RETURNING `+alertColumns,
+			alert.ID, serviceID, environment, input.Status, input.Severity, input.Summary,
 			normalizeOptionalTime(input.EndsAt), string(labels), string(annotations), string(payload),
-			input.SourceReference, input.SourceTimezone, input.SourceTimeText, startedAt)
+			input.SourceReference,
+		))
 		if err != nil {
 			return GrafanaAlertResult{}, fmt.Errorf("update Grafana alert state: %w", err)
 		}
-		if serviceID != "" {
-			alert.ServiceID = &serviceID
-		} else {
-			alert.ServiceID = nil
-		}
-		if environment != "" {
-			alert.Environment = &environment
-		} else {
-			alert.Environment = nil
-		}
-		alert.Status, alert.Severity, alert.Summary, alert.EndsAt = input.Status, input.Severity, input.Summary, input.EndsAt
-		alert.Labels, alert.Annotations, alert.RedactedPayload = labels, annotations, payload
 	}
 	alertID := alert.ID
 	var incidentID string
@@ -370,7 +365,7 @@ func ingestOneGrafanaAlert(
 			VALUES ($1, $2, NULLIF($3, '')::uuid, $4, $5, $6, NULLIF($7, ''), $8, $9, $10::jsonb)
 			RETURNING id::text
 		`, projectID, alertID, serviceID, incidentStatus, input.Severity, input.Summary, environment,
-			startedAt, endedAt, string(labels)).Scan(&incidentID)
+			alert.StartsAt, endedAt, string(labels)).Scan(&incidentID)
 		if err != nil {
 			return GrafanaAlertResult{}, fmt.Errorf("create Grafana incident: %w", err)
 		}
@@ -449,7 +444,7 @@ func ingestOneGrafanaAlert(
 			  AND started_at <= $4::timestamptz + interval '30 minutes'
 			  AND COALESCE(finished_at, started_at) >= $4::timestamptz - interval '30 minutes'
 			ORDER BY started_at DESC LIMIT 100
-		`, projectID, serviceID, environment, startedAt)
+		`, projectID, serviceID, environment, alert.StartsAt)
 		if err != nil {
 			return GrafanaAlertResult{}, fmt.Errorf("query Grafana deployment candidates: %w", err)
 		}
