@@ -1,8 +1,27 @@
 # Relythra
 
-Relythra 是一个面向发布后异常排查的只读诊断系统：关联发布与代码变更、指标、日志和运行状态，组织可追溯的根因假设与处理建议。
+Relythra 帮助值班人员排查发布后的异常。它把实际部署与告警、代码变化、指标、日志和运行状态放在同一条时间线上，给出带证据引用的候选原因。它只读外部数据源，不操作生产服务。工作台限本机或可信内网使用。
 
-当前仓库已完成 Issue #2 的工程骨架、Issue #3 的领域持久化契约、Issue #5 的安全数据边界、Issue #4 的数据源映射管理、Issue #7 的诊断评测案例契约、Issue #8 的部署事件接入，以及 Issue #9 的 Grafana 告警接入：Go API 与 Worker、React 健康状态页、PostgreSQL 领域与不可变审计迁移、受签名保护的部署与告警 Webhook、告警去重/Incident/Investigation 创建、人工告警重映射、部署候选查询、只读追溯 API、SecretRef、脱敏、Prompt allowlist、固定查询模板、受限连接测试、Docker Compose 和 CI。Worker 消费 PostgreSQL 持久化采集任务，并对精确映射的 Prometheus、Loki 固定模板执行有界只读查询。Runtime 采集复用同作用域的 Prometheus/Loki 映射，并要求 Runtime 与底层映射授权完整固定模板包；缺少依赖时记录结构化缺口。GitHub Worker 仅在映射授权完整固定模板包且 Investigation 关联有效 DeploymentEvent 候选时，按候选 Commit SHA 执行有界只读采集并持久化证据；缺候选、查询失败或候选超限时写入结构化 Evidence 缺口。Worker 在调查完成时，按慢 SQL、内存增长、配置错误和宿主机资源压力的证明项评级，保存可复算的规则报告。慢 SQL 演示使用受控 GitHub API fixture，可从告警追溯到实际部署、Diff 和候选引用，并用 Chrome 验证空卷及已有卷上的调查页面。Worker 已按有界只读 Agent 状态机执行固定采集。可选模型只能在证明约束下参与候选排序，工作台支持执行追溯、映射检查和人工发布登记，飞书和企业微信报告通知可单独或同时启用，默认关闭。本项目用于演示和验证。
+[首次启动](#首次启动) · [架构和数据流](docs/architecture.md) · [三类故障演练](docs/verification.md) · [评测与发布证据](docs/verification.md#交付证据) · [安全边界](docs/security/acceptance.md)
+
+## 首次启动
+
+在专用开发机上安装 Git、Make、Bash、curl、OpenSSL、Python 3.11+ 和 Docker Compose v2（Linux 容器、BuildKit）。第一次运行要下载镜像和依赖。保持 13000、15432、18080、18081 空闲。请先确认 Docker 上没有同名的 `relythra-smoke` 项目或保留卷，脚本退出时会删除该项目及其卷。
+
+```bash
+git clone https://github.com/sunerien/relythra.git
+cd relythra
+RELYTHRA_POSTGRES_PASSWORD="$(openssl rand -hex 32)" make smoke
+```
+
+这条命令从空库启动 PostgreSQL、迁移、API、Worker 和 Web，不需要配置外部账号。脚本检查 `/health/live` 返回 `ok`、`/health/ready` 返回 `ready`，还会验证断库后的行为。看到 `Smoke checks passed` 并且命令成功退出即通过。此后端口会释放。
+
+| 接下来想做什么 | 入口 |
+| --- | --- |
+| 留下服务并打开工作台 | [使用 Compose 启动](#使用-compose-启动)，按 [.env.example](.env.example) 准备两个独立密钥文件 |
+| 观察真实告警和两路测试通知 | [空卷安全验收](#空卷安全验收)，切勿连接真实群 |
+| 修改代码、运行测试 | [本地启动](#本地启动不使用-docker)和[本地检查](#本地检查) |
+| 定位启动或演示失败 | [故障排查](#故障排查)和[按阶段定位](docs/verification.md#按阶段定位) |
 
 ## 工具链
 
@@ -17,11 +36,9 @@ Relythra 是一个面向发布后异常排查的只读诊断系统：关联发�
 
 ## 空卷安全验收
 
-准备 Git、Make、Bash、Python 3.11+、OpenSSL 3、Node.js 24、Chrome 和支持 `!reset` 的 Docker Compose 2.24.4+（Linux 容器、BuildKit、cgroup v2）。首次运行需要下载公开镜像和依赖。使用当前分支的全新克隆，留空本机端口 23000、23001、23100、25432、28080、28081、28090、29090，并确保 Docker 的 192.0.2.0/28 测试网段可用。
+在上面的克隆目录中执行。准备 Git、Make、Bash、Python 3.11+、OpenSSL 3、Node.js 24、Chrome 和支持 `!reset` 的 Docker Compose 2.24.4+（Linux 容器、BuildKit、cgroup v2）。首次运行需要下载公开镜像和依赖。使用当前分支的全新克隆，留空本机端口 23000、23001、23100、25432、28080、28081、28090、29090，并确保 Docker 的 192.0.2.0/28 测试网段可用。
 
 ```bash
-git clone https://github.com/sunerien/relythra.git
-cd relythra
 export RELYTHRA_DEMO_ARTIFACT_DIR="$(mktemp -d)"
 make security-acceptance
 ```
@@ -749,6 +766,8 @@ RELYTHRA_POSTGRES_PASSWORD_FILE=/absolute/path/to/local-password \
 - 依赖或镜像下载失败：先恢复网络，再重新执行相同命令；缓存不是构建成功的必要条件。
 
 ## 仓库边界
+
+当前仓库已完成 Issue #2 的工程骨架、Issue #3 的领域持久化契约、Issue #5 的安全数据边界、Issue #4 的数据源映射管理、Issue #7 的诊断评测案例契约、Issue #8 的部署事件接入，以及 Issue #9 的 Grafana 告警接入：Go API 与 Worker、React 健康状态页、PostgreSQL 领域与不可变审计迁移、受签名保护的部署与告警 Webhook、告警去重/Incident/Investigation 创建、人工告警重映射、部署候选查询、只读追溯 API、SecretRef、脱敏、Prompt allowlist、固定查询模板、受限连接测试、Docker Compose 和 CI。Worker 消费 PostgreSQL 持久化采集任务，并对精确映射的 Prometheus、Loki 固定模板执行有界只读查询。Runtime 采集复用同作用域的 Prometheus/Loki 映射，并要求 Runtime 与底层映射授权完整固定模板包；缺少依赖时记录结构化缺口。GitHub Worker 仅在映射授权完整固定模板包且 Investigation 关联有效 DeploymentEvent 候选时，按候选 Commit SHA 执行有界只读采集并持久化证据；缺候选、查询失败或候选超限时写入结构化 Evidence 缺口。Worker 在调查完成时，按慢 SQL、内存增长、配置错误和宿主机资源压力的证明项评级，保存可复算的规则报告。慢 SQL 演示使用受控 GitHub API fixture，可从告警追溯到实际部署、Diff 和候选引用，并用 Chrome 验证空卷及已有卷上的调查页面。Worker 已按有界只读 Agent 状态机执行固定采集。可选模型只能在证明约束下参与候选排序，工作台支持执行追溯、映射检查和人工发布登记，飞书和企业微信报告通知可单独或同时启用，默认关闭。本项目用于演示和验证。
 
 - `cmd/`：API、Worker 和迁移进程入口。
 - `internal/`：Go 领域模型、事务仓储、HTTP 契约、配置、健康检查与 Worker 能力。
