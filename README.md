@@ -8,12 +8,25 @@ Relythra 是一个面向发布后异常排查的只读诊断系统：关联发�
 
 | 组件 | 最低版本 |
 | --- | --- |
-| Go | 1.26 |
+| Go | 1.26.12 |
 | Node.js | 24 |
 | PostgreSQL | 17 |
 | Docker Compose | v2（含 BuildKit，仅 Compose 方式需要） |
 
 其他依赖由 `go.mod`、`web/package-lock.json` 和容器镜像固定。
+
+## 空卷安全验收
+
+准备 Git、Make、Bash、Python 3.10+、OpenSSL 3、Node.js 24、Chrome 和支持 `!reset` 的 Docker Compose 2.24.4+（Linux 容器、BuildKit、cgroup v2）。首次运行需要下载公开镜像和依赖。使用当前分支的全新克隆，留空本机端口 23000、23001、23100、25432、28080、28081、28090、29090，并确保 Docker 的 192.0.2.0/28 测试网段可用。
+
+```bash
+git clone https://github.com/sunerien/relythra.git
+cd relythra
+export RELYTHRA_DEMO_ARTIFACT_DIR="$(mktemp -d)"
+make security-acceptance
+```
+
+验收使用独立空卷、自动生成的临时凭据和本地 TLS 接收端，无需填写 `.env` 或提供真实机器人。脚本会自动触发告警、验证模型降级和双渠道投递、恢复服务并清除本轮卷。输出目录保留诊断和通知截图、请求 ID、证据及回执。复核步骤与剩余风险见[只读安全验收](docs/security/acceptance.md)。
 
 ## 本地启动（不使用 Docker）
 
