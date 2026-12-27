@@ -17,7 +17,7 @@ Relythra 是一个面向发布后异常排查的只读诊断系统：关联发�
 
 ## 空卷安全验收
 
-准备 Git、Make、Bash、Python 3.10+、OpenSSL 3、Node.js 24、Chrome 和支持 `!reset` 的 Docker Compose 2.24.4+（Linux 容器、BuildKit、cgroup v2）。首次运行需要下载公开镜像和依赖。使用当前分支的全新克隆，留空本机端口 23000、23001、23100、25432、28080、28081、28090、29090，并确保 Docker 的 192.0.2.0/28 测试网段可用。
+准备 Git、Make、Bash、Python 3.11+、OpenSSL 3、Node.js 24、Chrome 和支持 `!reset` 的 Docker Compose 2.24.4+（Linux 容器、BuildKit、cgroup v2）。首次运行需要下载公开镜像和依赖。使用当前分支的全新克隆，留空本机端口 23000、23001、23100、25432、28080、28081、28090、29090，并确保 Docker 的 192.0.2.0/28 测试网段可用。
 
 ```bash
 git clone https://github.com/sunerien/relythra.git

@@ -154,6 +154,15 @@ def partial_failure(directory, api, run):
         return api(hook, raw, expected, {"X-Relythra-Timestamp": stamp,
                                          "X-Relythra-Signature": signature if expected != 401 else "0" * 64})
 
+    def terminal(case):
+        path = "investigations/" + case
+        for _ in range(90):
+            state = api(path)["status"]
+            if state in ("INSUFFICIENT_EVIDENCE", "COMPLETED", "FAILED"):
+                return state
+            time.sleep(2)
+        raise AssertionError("timed out waiting for the investigation")
+
     run("stop", "observability-gateway")
     try:
         stamp = str(int(time.time()))
@@ -163,21 +172,29 @@ def partial_failure(directory, api, run):
         duplicate = send(200, 2)["items"][0]
         case = item["investigation_id"]
         assert item["deployment_count"] == 2 and duplicate["duplicate"] and duplicate["investigation_id"] == case
+        # A policy rejection is terminal. Never present partial evidence as a sealed report.
+        assert terminal(case) == "FAILED"
         path = "investigations/" + case
-        for _ in range(90):
-            state = api(path)["status"]
-            if state in ("INSUFFICIENT_EVIDENCE", "COMPLETED", "FAILED"):
-                break
-            time.sleep(2)
-        assert state == "INSUFFICIENT_EVIDENCE", state
-        report = api(path + "/diagnosis/report")
-        gaps = report["recovery_gaps"]
-        assert "multiple_deployments" in gaps and any(g.startswith(("prometheus_", "loki_")) for g in gaps), gaps
-        assert report["status"] == "INCONCLUSIVE" and not report["candidates"]
-        return {"investigation": case, "deployments": [event["id"], second["id"]],
-                "report": report["report_id"], "status": report["status"], "gaps": gaps}
+        api(path + "/diagnosis/report", expected=404)
+        items = api(path + "/timeline?limit=100")["items"]
+        deployments = {i["query_parameters"]["deployment_event_id"] for i in items if i["source_type"] == "DEPLOYMENT"}
+        assert deployments == {event["id"], second["id"]}
+        missing = [i["id"] for i in items if i["source_type"] == "PROMETHEUS" and i["completeness"] == "MISSING"]
+        assert missing
     finally:
         run("start", "--wait", "observability-gateway")
+
+    # Orders has no source mapping. This expected gap must produce an explicit abstention.
+    alert["labels"].update(service="orders", alertname="AcceptanceMissingMapping")
+    stamp = str(int(time.time()))
+    other = send(201)["items"][0]["investigation_id"]
+    assert other != case and terminal(other) == "INSUFFICIENT_EVIDENCE"
+    report = api("investigations/" + other + "/diagnosis/report")
+    assert "prometheus_missing" in report["recovery_gaps"]
+    assert report["status"] == "INCONCLUSIVE" and not report["candidates"]
+    return {"failed": case, "deployments": sorted(deployments), "missing_evidence": missing,
+            "investigation": other, "report": report["report_id"], "status": report["status"],
+            "gaps": report["recovery_gaps"]}
 
 
 def verify(directory, output, case, compose):

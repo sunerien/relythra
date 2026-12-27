@@ -4,6 +4,13 @@ from demo_security import Receiver, check_content, check_isolation, check_receip
 
 
 class SecurityAcceptanceTest(unittest.TestCase):
+    def test_loki_nanosecond_time_is_usable_on_python_39(self):
+        from demo_assertions import evidence_time
+        for fraction, microseconds in (("2", 200000), ("12345", 123450), ("123456789", 123456)):
+            self.assertEqual(evidence_time("2026-12-27T10:10:10." + fraction + "Z").microsecond, microseconds)
+        with self.assertRaises(AssertionError):
+            evidence_time("2026-12-27T10:10:10.123456789")
+
     def test_refuses_indirect_socket_mounts_and_host_access(self):
         for service in ({"privileged": True}, {"network_mode": "host"},
                         {"pid": "host"}):
