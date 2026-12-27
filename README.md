@@ -487,6 +487,8 @@ docker compose --file deploy/compose/compose.yaml down --volumes
 
 在专用本地 Docker 引擎执行 `make fault-smoke`，可以独立验证慢 SQL、受控内存增长及错误配置的发布和恢复。Inventory 的 `DEMO_STOCK_TIMEOUT` 默认 2 秒，非法时长会使库存请求返回 503。前置条件、场景选择和报告见[独立故障发布演练](docs/demo.md#独立故障发布演练)。
 
+配置专用 PostgreSQL 测试库的 `RELYTHRA_TEST_DATABASE_URL` 后，执行 `make control-eval` 可验证健康发布、宿主机压力和多部署场景。详见[发布归因对照评测](docs/demo.md#发布归因对照评测)。
+
 ## 数据库迁移
 
 迁移通过独立命令执行，API 启动时不会自动修改 schema：

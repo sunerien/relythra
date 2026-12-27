@@ -8,4 +8,5 @@ web/coverage
 secrets
 .env.*
 test/evaluation
+internal/api/release_control*_test.go
 scripts/demo_faults*.py
