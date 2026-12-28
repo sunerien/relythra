@@ -181,6 +181,9 @@ func TestDiagnosisFromPersistedConnectorEvidence(t *testing.T) {
 				t.Fatalf("formal report changed after late evidence: %v, count=%d", err, len(formal.Evidence))
 			}
 			data := report.Data
+			if len(data.Candidates) != 1 || data.Candidates[0].Hypothesis == nil || data.Candidates[0].Hypothesis.AffectedScope != "unknown" || data.Candidates[0].Hypothesis.TriggerChange != "unknown" {
+				t.Fatal("missing explicit unknowns in sealed candidate")
+			}
 			if !slices.Equal(data.RecoveryGaps, []string{"no_deployment"}) || !strings.Contains(data.Summary, "Check the deployment history") || len(data.Candidates) != 1 || data.Candidates[0].TriggerChange != "" {
 				t.Fatalf("slow SQL without a release: gaps=%v summary=%q", data.RecoveryGaps, data.Summary)
 			}
@@ -281,9 +284,39 @@ func verifyHighReport(t *testing.T, db *sql.DB, repo *store.Postgres, id, fault 
 	if err != nil || original.Confidence != diagnosis.ConfidenceHigh || !reflect.DeepEqual(original.RuleReport, &report) {
 		t.Fatalf("persisted report differs from replay for %s: %v", fault, err)
 	}
+	// Reconstruct the old envelope without changing any persisted record.
+	legacy := report
+	legacy.HypothesisVersion = ""
+	legacy.Candidates = slices.Clone(report.Candidates)
+	for i := range legacy.Candidates {
+		legacy.Candidates[i].Hypothesis = nil
+	}
+	current.Snapshot.Report = &legacy
+	if _, err := diagnosissnapshot.ReplayReport(ctx, id, current); err == nil {
+		t.Fatal("accepted a downgraded report under a versioned manifest")
+	}
+	current.Snapshot.HypothesisVersion = ""
+	if replay, err := diagnosissnapshot.ReplayReport(ctx, id, current); err != nil || !reflect.DeepEqual(replay, legacy) {
+		t.Fatalf("legacy report changed during replay: %v", err)
+	}
 	for _, c := range report.Candidates {
 		if c.FaultType != fault {
 			continue
+		}
+		if c.Hypothesis == nil || report.HypothesisVersion != diagnosis.HypothesisVersion || len(c.Hypothesis.MechanismEvidenceIDs) == 0 || len(c.Hypothesis.EntityEvidenceIDs) == 0 {
+			t.Fatal("missing hypothesis evidence")
+		}
+		wantScope, wantTrigger := "unknown", "unknown"
+		switch fault {
+		case diagnosis.ProofFaultSlowSQL:
+			wantScope, wantTrigger = "service_wide", "sql_change_associated"
+		case diagnosis.ProofFaultConfiguration:
+			wantTrigger = "configuration_change_associated"
+		case diagnosis.ProofFaultRuntimeResource, diagnosis.ProofFaultMemoryLeak:
+			wantScope = "single_container"
+		}
+		if c.Hypothesis.AffectedScope != wantScope || c.Hypothesis.TriggerChange != wantTrigger {
+			t.Fatalf("unexpected %s assessment: %+v", fault, c.Hypothesis)
 		}
 		if c.Mechanism == "" || c.EntityType == "" || c.EntityID == "" {
 			t.Fatalf("missing mechanism or scope for %s", fault)
@@ -959,6 +992,21 @@ func TestDiagnosisFromPersistedRuntimeMemoryPeerEvidence(t *testing.T) {
 		!slices.Contains(second.IncreasingContainerIDs, peerContainerID) {
 		t.Fatalf("API merged distinct peer trends instead of preserving snapshot scope: %+v", target.PeerComparison.Snapshots)
 	}
+	sealDiagnosisFixture(t, db, repository, envelope.Data)
+	inputs, err := repository.GetCollectionDiagnosis(ctx, investigationID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	report, err := diagnosissnapshot.ReplayReport(ctx, investigationID, inputs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range report.Candidates {
+		if c.EntityID == targetContainerID && c.Hypothesis != nil && c.Hypothesis.AffectedScope == "multi_instance" && slices.Equal(c.Hypothesis.ScopeEvidenceIDs, []string{second.EvidenceID}) {
+			return
+		}
+	}
+	t.Fatal("concurrent growth lost its scoped citation")
 }
 
 type diagnosisRuntimeMetrics func(datasource.NormalizedQuery) prometheus.Result

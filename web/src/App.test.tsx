@@ -1199,6 +1199,52 @@ describe("historical rule report", () => {
     },
   );
 
+  it.each([true, false])("requires a matching change proof before displaying a deployment (matched=%s)", async (matched) => {
+    const deployment = "10000000-0000-4000-8000-000000000001";
+    const diff = "10000000-0000-4000-8000-000000000002";
+    const candidate = report.candidates[0];
+    const ids = [evidence.id, deployment, diff];
+    mockAPI({
+      [path]: async () => response({
+        ...report, hypothesis_version: "v1", evidence_total: ids.length,
+        input_evidence: ids.map((evidence_id) => ({ evidence_id })),
+        timeline: ids.map((evidence_id, index) => ({
+          ...report.timeline[0], evidence_id, completeness: "COMPLETE",
+          source_type: ["PROMETHEUS", "DEPLOYMENT", "GITHUB"][index],
+        })),
+        candidates: [{
+          ...candidate,
+          hypothesis: {
+            affected_scope: "service_wide", trigger_change: "sql_change_associated",
+            deployment_id: investigationID, entity_evidence_ids: [evidence.id],
+            mechanism_evidence_ids: [evidence.id], scope_evidence_ids: [evidence.id],
+            change_evidence_ids: [deployment, diff],
+          },
+          proof: {
+            ...candidate.proof, support_evidence_ids: ids, contradict_evidence_ids: [],
+            assessments: [
+              { obligation_id: "service_and_query_latency_rise_correlated", status: "satisfied", evidence_ids: [evidence.id] },
+              { obligation_id: "relevant_deployment_change", status: matched ? "satisfied" : "missing",
+                evidence_ids: matched ? [deployment, diff] : [] },
+            ],
+          },
+        }],
+      }),
+    });
+    render(<App />);
+    openInvestigation();
+    openReport();
+    if (!matched) {
+      expect(await screen.findByText("历史报告加载失败")).toBeVisible();
+      expect(screen.queryByRole("button", { name: "导出 JSON" })).toBeNull();
+      return;
+    }
+    expect(await screen.findByText(/影响范围 · 服务整体延迟升高/)).toBeVisible();
+    expect(screen.getByText(/关联不能证明因果关系/)).toBeVisible();
+    expect(screen.getByRole("button", { name: "E01 报告影响范围 " + evidence.id })).toBeVisible();
+    expect(screen.getByRole("button", { name: "E03 报告关联变更 " + diff })).toBeVisible();
+  });
+
   it("keeps alert symptoms separate from candidate support", async () => {
     const alertID = "df856e60-0479-4aa7-97e8-198df8c33f91";
     mockAPI({
@@ -2032,6 +2078,28 @@ describe("diagnosis workspace", () => {
     fireEvent.click(screen.getByText(/逐项核验/));
     expect(screen.getByText(/超过单次 4 个部署的核验上限/)).toBeVisible();
     expect(screen.getByText(/GitHub 证据不完整/)).toBeVisible();
+  });
+
+  it("separates the entity from the observed scope and trigger evidence", async () => {
+    const hypothesis = {
+      affected_scope: "unknown", trigger_change: "unknown",
+      entity_evidence_ids: [evidence.id], mechanism_evidence_ids: [evidence.id],
+      scope_evidence_ids: [], change_evidence_ids: [],
+    };
+    mockAPI({
+      ["/api/v1/investigations/" + investigationID + "/diagnosis/report"]:
+        async () => response({ ...report, hypothesis_version: "v1",
+          candidates: [{ ...report.candidates[0], hypothesis }] }),
+    });
+    render(<App />);
+    openInvestigation();
+    fireEvent.click(await screen.findByRole("button", { name: "历史规则报告" }));
+    await screen.findByText(/影响范围 · 未知/);
+    expect(screen.getByText(/触发变更 · 未知/)).toBeVisible();
+    expect(screen.getByText(/候选实体 · SERVICE/)).toBeVisible();
+    expect(screen.getByRole("button", { name: `E02 报告反证 ${report.timeline[1].evidence_id}` })).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: `E01 报告可能机制 ${evidence.id}` }));
+    await screen.findByText(evidence.query_text);
   });
 
   it("explains gaps without attributing an ambiguous deployment", async () => {

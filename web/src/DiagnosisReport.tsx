@@ -74,6 +74,19 @@ function download(report: Report) {
   window.setTimeout(() => URL.revokeObjectURL(link.href), 1000);
 }
 
+const scopes = {
+  unknown: "未知",
+  single_container: "单个容器出现异常",
+  multi_instance: "多个实例同时出现异常",
+  service_wide: "服务整体延迟升高（不能据此推断每个实例都异常）",
+};
+
+const changes = {
+  unknown: "未知",
+  sql_change_associated: "已部署的 SQL 变更与慢查询指纹匹配",
+  configuration_change_associated: "已部署的配置变更与报错的配置键匹配",
+};
+
 function conclusion(report: Report) {
   if (report.evidence_truncated)
     return `证据超过 ${report.evidence_limit} 条上限，当时未执行分析。`;
@@ -174,12 +187,29 @@ function ReportBody({
                 </span>
               </div>
               <p className="muted mono">
-                候选范围 · {item.entity_type} · {item.entity_id}
+                候选实体 · {item.entity_type} · {item.entity_id}{" "}
+                {item.hypothesis && links(item.hypothesis.entity_evidence_ids, "候选实体")}
               </p>
               {item.mechanism && (
-                <p>可能机制 · {mechanisms.get(item.mechanism) ?? item.mechanism}</p>
+                <p>可能机制 · {mechanisms.get(item.mechanism) ?? item.mechanism}{" "}
+                  {item.hypothesis && links(item.hypothesis.mechanism_evidence_ids, "可能机制")}
+                </p>
               )}
-              <p>{item.trigger_change ? "触发变更 · " + item.trigger_change : "触发变更尚未证实"}</p>
+              {item.hypothesis ? (
+                <>
+                  <p>影响范围 · {scopes[item.hypothesis.affected_scope]}{" "}
+                    {links(item.hypothesis.scope_evidence_ids, "影响范围")}
+                  </p>
+                  <p>触发变更 · {changes[item.hypothesis.trigger_change]}{" "}
+                    {links(item.hypothesis.change_evidence_ids, "关联变更")}
+                  </p>
+                  {item.hypothesis.deployment_id && (
+                    <p className="muted">关联部署 {item.hypothesis.deployment_id}。关联不能证明因果关系。</p>
+                  )}
+                </>
+              ) : (
+                <p>{item.trigger_change ? "触发变更 · " + item.trigger_change : "触发变更尚未证实"}</p>
+              )}
               <div className="report-citations">
                 <span>支持证据</span>
                 {links(item.proof.support_evidence_ids, "支持证据")}

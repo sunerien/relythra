@@ -8,7 +8,7 @@ import (
 	"time"
 )
 
-const valid = `{"candidates":[{"option":1,"entity":"service-1","fault_type":"DATABASE_PERFORMANCE","mechanism":"slow_query","trigger_change":"unconfirmed","impact":"service","support":["00000000-0000-4000-8000-000000000001"],"counter":[],"confidence":"MEDIUM","score":71}]}`
+const valid = `{"candidates":[{"option":1,"entity":"service-1","fault_type":"DATABASE_PERFORMANCE","mechanism":"slow_query","trigger_change":"unknown","impact":"unknown","support":["00000000-0000-4000-8000-000000000001"],"counter":[],"confidence":"MEDIUM","score":71}]}`
 
 func TestModelStrictResponse(t *testing.T) {
 	if p, err := decode([]byte(valid)); err != nil || len(p) != 1 || p[0].Score != 71 {

@@ -61,6 +61,9 @@ func rebuild(result Result, items []store.InvestigationTimelineItem, saved *diag
 		reason = "invalid_context"
 	}
 	req := model.NewRequest(saved.Model, raw)
+	if result.legacyHypotheses {
+		req = model.LegacyRequest(saved.Model, raw)
+	}
 	if saved.Status == "degraded" && reason == "" {
 		if len(saved.Reasons) != 1 {
 			return Report{}
@@ -84,7 +87,11 @@ func rebuild(result Result, items []store.InvestigationTimelineItem, saved *diag
 }
 
 func rank(report Report, request model.Request, options []option, proposals []diagnosis.Proposal, reason string) Report {
-	review := &diagnosis.ModelReview{Provider: model.Provider, Model: request.Model, PromptVersion: model.Version, Temperature: request.Temperature,
+	version := model.Version
+	if report.HypothesisVersion == "" {
+		version = model.LegacyVersion
+	}
+	review := &diagnosis.ModelReview{Provider: model.Provider, Model: request.Model, PromptVersion: version, Temperature: request.Temperature,
 		MaxTokens: request.MaxTokens, InputSHA256: digest(request), Status: "accepted", Reasons: []string{}, Proposals: []diagnosis.Proposal{}}
 	report.ModelReview = review
 	scores := map[*diagnosis.ProofEvaluation]int{}

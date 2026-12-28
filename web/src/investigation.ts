@@ -733,6 +733,55 @@ export function parseDiagnosisReport(value: unknown) {
     }
   }
 
+  const hypothesis_version = row.hypothesis_version === undefined ? undefined :
+    choice(row.hypothesis_version, ["v1"] as const);
+  const coverage = deploymentCoverage(row.deployment_coverage);
+  function assessment(value: unknown) {
+    const check = object(value);
+    return {
+      obligation_id: text(check.obligation_id),
+      status: choice(check.status, ["satisfied", "missing", "contradicted"] as const),
+      evidence_ids: list(check.evidence_ids, reference),
+    };
+  }
+  function hypothesis(value: unknown, support: string[], counter: string[], fault: string,
+    assessments: ReturnType<typeof assessment>[]) {
+    if (!hypothesis_version) return value === undefined ? undefined : invalid();
+    const h = object(value);
+    function citations(raw: unknown, allowCounter = false) {
+      const ids = list(raw, reference);
+      if (new Set(ids).size !== ids.length ||
+          ids.some((ref) => !support.includes(ref) && !(allowCounter && counter.includes(ref)))) return invalid();
+      return ids;
+    }
+    const affected_scope = choice(h.affected_scope, ["unknown", "single_container", "multi_instance", "service_wide"] as const);
+    const trigger_change = choice(h.trigger_change, ["unknown", "sql_change_associated", "configuration_change_associated"] as const);
+    const deployment_id = h.deployment_id === undefined ? undefined : id(h.deployment_id);
+    const entity_evidence_ids = citations(h.entity_evidence_ids);
+    const mechanism_evidence_ids = citations(h.mechanism_evidence_ids);
+    const scope_evidence_ids = citations(h.scope_evidence_ids, true);
+    const change_evidence_ids = citations(h.change_evidence_ids);
+    if (!entity_evidence_ids.length || !mechanism_evidence_ids.length ||
+        (affected_scope === "unknown") !== !scope_evidence_ids.length) return invalid();
+    if (trigger_change === "unknown") {
+      if (deployment_id || change_evidence_ids.length) return invalid();
+    } else {
+      const sources = change_evidence_ids.map((ref) => sourceByID.get(ref));
+      const obligation = trigger_change === "sql_change_associated" ? "relevant_deployment_change" : "matching_configuration_change";
+      const check = assessments.find((item) => item.obligation_id === obligation);
+      if (check?.status !== "satisfied" || check.evidence_ids.length !== change_evidence_ids.length ||
+          change_evidence_ids.some((ref) => !check.evidence_ids.includes(ref) ||
+            timeline.find((item) => item.evidence_id === ref)?.completeness !== "COMPLETE")) return invalid();
+      if (!deployment_id || counter.length || !sources.includes("DEPLOYMENT") || !sources.includes("GITHUB") ||
+          fault !== (trigger_change === "sql_change_associated" ? "DATABASE_PERFORMANCE" : "CONFIGURATION_ERROR_LOG_SIGNAL") ||
+          (coverage && (coverage.omitted || coverage.candidates.length !== 1 ||
+            coverage.candidates[0].status !== "verified" || coverage.candidates[0].deployment_id !== deployment_id ||
+            coverage.candidates[0].evidence_id !== change_evidence_ids.find((ref) => sourceByID.get(ref) === "GITHUB")))) return invalid();
+    }
+    return { affected_scope, trigger_change, deployment_id, entity_evidence_ids,
+      mechanism_evidence_ids, scope_evidence_ids, change_evidence_ids };
+  }
+
   const candidates = list(row.candidates, (value) => {
     const candidate = object(value);
     const entity = choice(candidate.entity_type, ["SERVICE", "HOST", "CONTAINER"] as const);
@@ -741,12 +790,15 @@ export function parseDiagnosisReport(value: unknown) {
     const proof = object(candidate.proof);
     const groups = list(proof.independent_source_groups, text);
     const support = list(proof.support_evidence_ids, reference);
+    const counter = list(proof.contradict_evidence_ids, reference);
     if (
       proof.policy_version !== policy || proof.confidence !== confidence ||
       proof.fault_type !== fault || proof.independent_source_group_count !== groups.length ||
       !support.length || !Array.isArray(proof.assessments) || !proof.assessments.length
     ) return invalid();
+    const assessments = list(proof.assessments, assessment);
     return {
+      hypothesis: hypothesis(candidate.hypothesis, support, counter, fault, assessments),
       entity_type: entity,
       entity_id: candidateEntityID(entity, candidate.entity_id),
       rule_id: text(candidate.rule_id),
@@ -761,24 +813,17 @@ export function parseDiagnosisReport(value: unknown) {
         independent_source_groups: groups,
         independent_source_group_count: groups.length,
         support_evidence_ids: support,
-        contradict_evidence_ids: list(proof.contradict_evidence_ids, reference),
+        contradict_evidence_ids: counter,
         explanation: text(proof.explanation),
         reasons: list(proof.reasons, text),
-        assessments: list(proof.assessments, (value) => {
-          const check = object(value);
-          return {
-            obligation_id: text(check.obligation_id),
-            status: choice(check.status, ["satisfied", "missing", "contradicted"] as const),
-            evidence_ids: list(check.evidence_ids, reference),
-          };
-        }),
+        assessments,
       },
     };
   });
   return {
     investigation_id: id(row.investigation_id),
     report_id: row.report_id === undefined ? undefined : id(row.report_id),
-    deployment_coverage: deploymentCoverage(row.deployment_coverage),
+    hypothesis_version, deployment_coverage: coverage,
     report_version: choice(row.report_version, ["v1"] as const),
     rule_set_version: text(row.rule_set_version),
     threshold_version: text(row.threshold_version),

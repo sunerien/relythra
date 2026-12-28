@@ -124,7 +124,12 @@ func eligibleReport(result Result, items []store.InvestigationTimelineItem) Repo
 		MissingRequirements: append([]string{}, result.MissingRequirements...),
 		Timeline:            make([]ReportObservation, 0, len(items)),
 	}
+	if !result.legacyHypotheses {
+		report.HypothesisVersion = diagnosis.HypothesisVersion
+	}
+	byID := make(map[string]store.InvestigationTimelineItem, len(items))
 	for _, item := range items {
+		byID[item.ID] = item
 		report.Timeline = append(report.Timeline, ReportObservation{
 			EvidenceID:    item.ID,
 			SourceType:    item.SourceType,
@@ -151,7 +156,12 @@ func eligibleReport(result Result, items []store.InvestigationTimelineItem) Repo
 			report.ExcludedReasons = append(report.ExcludedReasons, "unknown_confidence")
 			continue
 		}
+		var hypothesis *diagnosis.Hypothesis
+		if !result.legacyHypotheses {
+			hypothesis = describeHypothesis(c, byID, report.DeploymentCoverage)
+		}
 		report.Candidates = append(report.Candidates, ReportCandidate{
+			Hypothesis:          hypothesis,
 			EntityType:          c.EntityType,
 			EntityID:            c.EntityID,
 			RuleID:              c.RuleID,

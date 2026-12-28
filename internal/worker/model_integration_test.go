@@ -125,6 +125,16 @@ func TestAgentModelReport(t *testing.T) {
 			if err != nil || report.ModelDegraded() != client.fail || len(report.Candidates) != 1 || len(report.Timeline) < 2 || client.calls != calls {
 				t.Fatalf("replay: %v calls %d", err, client.calls)
 			}
+			if inputs.Snapshot.HypothesisVersion != diagnosis.HypothesisVersion || report.Candidates[0].Hypothesis == nil {
+				t.Fatal("missing hypothesis version or candidate")
+			}
+			h := inputs.Snapshot.Report.Candidates[0].Hypothesis
+			original := h.AffectedScope
+			h.AffectedScope = "invented"
+			if _, err := diagnosissnapshot.ReplayReport(ctx, investigationID, inputs); err == nil {
+				t.Fatal("accepted altered impact")
+			}
+			h.AffectedScope = original
 			review := inputs.Snapshot.Report.ModelReview
 			if client.fail {
 				if review.Reasons[0] != scenario {
