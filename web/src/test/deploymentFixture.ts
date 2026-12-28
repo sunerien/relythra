@@ -1,4 +1,4 @@
-import { evidence } from "./investigationFixture";
+import { evidence } from "./investigationFixture.ts";
 
 const eventID = "55555555-5555-4555-8555-555555555555";
 export const deployment = {

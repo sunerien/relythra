@@ -59,11 +59,13 @@ func (repository *Postgres) ListInvestigations(ctx context.Context, f Investigat
     i.status,inc.severity,i.started_at,
     CASE WHEN COALESCE(i.completed_at,statement_timestamp())>=i.started_at
       THEN floor(extract(epoch FROM (COALESCE(i.completed_at,statement_timestamp())-i.started_at))*1000)::bigint END,
-    (SELECT count(*) FROM deployment_candidates dc WHERE dc.incident_id=inc.id AND dc.project_id=inc.project_id),
+    coalesce(cardinality(dm.selected_ids),
+      (SELECT count(*) FROM deployment_candidates dc WHERE dc.incident_id=inc.id AND dc.project_id=inc.project_id)),
     r.confidence
   FROM investigations i
   JOIN incidents inc ON inc.id=i.incident_id
   JOIN projects p ON p.id=inc.project_id
+  LEFT JOIN investigation_deployment_matches dm ON dm.investigation_id=i.id
   LEFT JOIN alerts a ON a.id=inc.alert_id AND a.project_id=inc.project_id
   LEFT JOIN services s ON s.id=i.service_id AND s.project_id=inc.project_id
     AND i.service_id=inc.service_id AND i.environment IS NOT DISTINCT FROM inc.environment

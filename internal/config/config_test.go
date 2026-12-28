@@ -24,6 +24,9 @@ func TestLoadAPIUsesDefaults(t *testing.T) {
 	if err != nil {
 		t.Fatalf("LoadAPI() error = %v", err)
 	}
+	if cfg.DeploymentWindow.Lookback != 30*time.Minute || cfg.DeploymentWindow.Lookahead != 30*time.Minute {
+		t.Fatalf("default deployment window = %+v", cfg.DeploymentWindow)
+	}
 	if cfg.Address != ":8080" {
 		t.Errorf("Address = %q, want :8080", cfg.Address)
 	}
@@ -302,5 +305,31 @@ func TestLoadWorkerRejectsNonPositiveHeartbeatInterval(t *testing.T) {
 	}))
 	if err == nil {
 		t.Fatal("LoadWorker() error = nil, want positive duration error")
+	}
+}
+
+func TestInvalidDeploymentWindows(t *testing.T) {
+	for _, tc := range []struct{ before, after string }{
+		{"0s", "1h"}, {"-1h", ""}, {"", "bad"}, {"500ms", "1h"}, {"12h", "12h1s"}, {"2500000h", "2500000h"},
+	} {
+		_, err := config.LoadAPI(environment(map[string]string{
+			"RELYTHRA_DATABASE_URL":         "postgres://localhost/relythra",
+			"RELYTHRA_DEPLOYMENT_LOOKBACK":  tc.before,
+			"RELYTHRA_DEPLOYMENT_LOOKAHEAD": tc.after,
+		}))
+		if err == nil || !strings.Contains(err.Error(), "RELYTHRA_DEPLOYMENT_") {
+			t.Errorf("accepted invalid window %q, %q: %v", tc.before, tc.after, err)
+		}
+	}
+}
+
+func TestAsymmetricDeploymentWindow(t *testing.T) {
+	cfg, err := config.LoadAPI(environment(map[string]string{
+		"RELYTHRA_DATABASE_URL":         "postgres://localhost/relythra",
+		"RELYTHRA_DEPLOYMENT_LOOKBACK":  "23h",
+		"RELYTHRA_DEPLOYMENT_LOOKAHEAD": "60m",
+	}))
+	if err != nil || cfg.DeploymentWindow.Lookback != 23*time.Hour || cfg.DeploymentWindow.Lookahead != time.Hour {
+		t.Fatalf("window %+v: %v", cfg.DeploymentWindow, err)
 	}
 }

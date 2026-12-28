@@ -55,7 +55,7 @@ func (repository *Postgres) PersistGitHubEvidence(
 		  AND deployment.project_id=incident.project_id
 		  AND deployment.service_id=investigation.service_id
 		  AND deployment.environment=investigation.environment
-		  AND candidate.match_status IN ('MATCHED', 'AMBIGUOUS')
+		  AND candidate.match_status IN ('MATCHED', 'AMBIGUOUS')`+currentDeploymentSelection+`
 		FOR SHARE OF investigation, incident, candidate, deployment
 	`, meta.InvestigationID, result.DeploymentEventID))
 	if errors.Is(err, sql.ErrNoRows) {

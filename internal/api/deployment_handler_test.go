@@ -99,10 +99,10 @@ func (repository *fakeDeploymentRepository) UpdateDeploymentEvent(
 func (repository *fakeDeploymentRepository) FindDeploymentCandidates(
 	_ context.Context,
 	query store.DeploymentCandidateQuery,
-) ([]store.DeploymentEvent, error) {
+) ([]store.DeploymentEvent, int, error) {
 	repository.queryCalls++
 	repository.query = query
-	return repository.candidates, repository.err
+	return repository.candidates, len(repository.candidates), repository.err
 }
 
 func (repository *fakeDeploymentRepository) ClaimDeploymentWebhookSignature(

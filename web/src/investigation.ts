@@ -462,6 +462,21 @@ export function parseEvidenceSummary(value: unknown) {
   return { investigation_id: id(data.investigation_id), rows };
 }
 
+function deploymentMatch(value: unknown) {
+  if (value === undefined) return undefined;
+  const match = object(value);
+  const start = timestamp(match.start);
+  const end = timestamp(match.end);
+  const duration = Date.parse(end) - Date.parse(start);
+  const total = integer(match.total);
+  const selected = integer(match.selected);
+  const truncated = boolean(match.truncated);
+  if (duration <= 0 || duration > 86400000 ||
+      selected !== Math.min(total, 100) || truncated !== (selected < total))
+    return invalid();
+  return { start, end, total, selected, truncated };
+}
+
 export function parseTimeline(value: unknown) {
   const page = object(value);
   const investigation_id = id(page.investigation_id);
@@ -491,7 +506,7 @@ export function parseTimeline(value: unknown) {
     items.length > total
   )
     return invalid();
-  return { investigation_id, items, total, limit, offset, has_more };
+  return { investigation_id, items, total, limit, offset, has_more, match: deploymentMatch(page.deployment_match) };
 }
 
 function candidateEntityID(entityType: "SERVICE" | "HOST" | "CONTAINER", value: unknown): string {

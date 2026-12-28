@@ -57,8 +57,9 @@ type deploymentCorrectionRequest struct {
 }
 
 type deploymentCandidateResponse struct {
-	Items      []store.DeploymentEvent `json:"items"`
-	MatchState string                  `json:"match_state"`
+	DeploymentMatch store.DeploymentMatch   `json:"deployment_match"`
+	Items           []store.DeploymentEvent `json:"items"`
+	MatchState      string                  `json:"match_state"`
 }
 
 func (handler *handler) receiveDeploymentWebhook(w http.ResponseWriter, r *http.Request) {
@@ -252,7 +253,7 @@ func (handler *handler) getDeploymentCandidates(w http.ResponseWriter, r *http.R
 			writeError(w, r, http.StatusBadRequest, "invalid_request", "deployment candidate limit is invalid")
 			return
 		}
-		items, err := handler.deployments.FindDeploymentCandidates(r.Context(), store.DeploymentCandidateQuery{
+		items, total, err := handler.deployments.FindDeploymentCandidates(r.Context(), store.DeploymentCandidateQuery{
 			ProjectID: r.URL.Query().Get("project_id"), ServiceID: r.URL.Query().Get("service_id"),
 			Environment: r.URL.Query().Get("environment"), Start: start, End: end, Limit: limit,
 		})
@@ -261,12 +262,15 @@ func (handler *handler) getDeploymentCandidates(w http.ResponseWriter, r *http.R
 			return
 		}
 		matchState := "MATCHED"
-		if len(items) == 0 {
+		if total == 0 {
 			matchState = "NO_DEPLOYMENT_CONTEXT"
-		} else if len(items) > 1 {
+		} else if total > 1 {
 			matchState = "AMBIGUOUS"
 		}
-		handler.writeData(w, r, http.StatusOK, deploymentCandidateResponse{Items: items, MatchState: matchState})
+		handler.writeData(w, r, http.StatusOK, deploymentCandidateResponse{
+			Items: items, MatchState: matchState,
+			DeploymentMatch: store.DeploymentMatch{Start: start.UTC(), End: end.UTC(), Total: total, Selected: len(items), Truncated: total > len(items)},
+		})
 	})
 }
 

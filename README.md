@@ -682,7 +682,7 @@ API 不接受原始 PromQL、LogQL、SQL、shell、任意 Header 或任意 HTTP 
 | `POST /api/v1/deployment-events/webhook` | 验证签名与来源后接收 CI/CD 事件；重复签名返回 `409 replayed_signature` |
 | `POST /api/v1/deployment-events` | 使用管理 Bearer Token 人工登记部署事实，可显式设置 `register_release=true` 同时登记版本 |
 | `PATCH /api/v1/deployment-events/{id}` | 使用期望版本和修正理由登记人工修正，并追加变更历史 |
-| `GET /api/v1/deployment-events/candidates` | 在限定时间窗内返回全部匹配部署候选，不会含糊选择“最近一次” |
+| `GET /api/v1/deployment-events/candidates` | 按指定窗口查询，按开始时间和 ID 升序返回至多 100 条。即使 `limit=1`，有多个匹配时仍返回 `AMBIGUOUS` |
 
 人工路由使用已配置的单管理员 Token；management actor 是受信任配置标识，不构成多用户身份认证。部署来源回调不会触发部署、回滚或其他运维写操作。Webhook SecretRef 必须由 API 进程通过 `env:NAME` 或 `file:/absolute/path` 读取；不得写入 `.env`、请求体或日志。完整签名、状态转移、审计和回滚边界见 [Issue #8 实施计划](docs/plans/issue-8-deployment-events.md) 与 [ADR 0007](docs/adr/0007-deployment-event-ingestion.md)。
 
@@ -695,6 +695,14 @@ API 不接受原始 PromQL、LogQL、SQL、shell、任意 Header 或任意 HTTP 
 告警通过 `project`、`service`、`env` 标签精确匹配 Project slug、Service slug 和环境。缺少/不匹配 Service 或环境时会记录待映射 Alert/Incident，不猜测服务、不创建 Investigation，也不启动 Agent。缺少有效 Project slug 时返回 `422 needs_mapping`，不写入业务对象。缺失 fingerprint 时使用排序标签和告警开始时间派生版本化 SHA-256 指纹。
 
 相同 fingerprint 在 ±5 分钟窗口中复用 Alert、Incident 和 Investigation；每次接收仍会保留一条经过脱敏的 `alert_deliveries`。resolved 通知更新既有 Alert/Incident，不重新开启诊断。人工映射使用 `POST /api/v1/alerts/{id}/remap`，必须提供 `expected_version`、`service_id` 和 `environment`，并写入管理审计。服务名只接受精确 slug，不能按展示名模糊推断。更详细的边界见 [Issue #9 实施计划](docs/plans/issue-9-grafana-webhook.md) 与 [ADR 0008](docs/adr/0008-grafana-alert-ingestion.md)。
+
+### 部署匹配窗口
+
+API 从已保存的告警开始时间向前查找 `RELYTHRA_DEPLOYMENT_LOOKBACK`、向后查找 `RELYTHRA_DEPLOYMENT_LOOKAHEAD`，默认各 `30m`。例如在 Compose 的 `.env` 中设置前者为 `45m`、后者为 `15m`，重建 API 容器后，12:00 的告警将匹配与 11:15 至 12:15 相交的同项目、服务和环境的部署。两端均包含，缺结束时间的部署按开始时刻判断。两项须为正整数秒的 Go 时长，合计最多 24 小时，配置无效时 API 拒绝启动。
+
+接收告警、人工重映射和重新调查执行匹配时，优先选取开始时间最新的 100 个部署，同一开始时间按 UUID 升序取舍。告警结果和调查时间线的 `deployment_match` 提供 UTC 起止时间（`start`、`end`）、匹配总数（`total`）、选中数（`selected`）与是否截断（`truncated`）。管理查询也返回这组字段，使用调用方指定的窗口和条数上限。
+
+工作台“部署候选”分别显示最近一次匹配和历史快照。窗口缩短或部署修订后，快照数可能与选中数不同。旧调查缺少匹配记录时，匹配总数及截断状态未知。升级前先执行迁移 `000017`，按 [ADR 0008](docs/adr/0008-grafana-alert-ingestion.md) 协调 API 和 Worker 版本。
 
 ## 本地检查
 

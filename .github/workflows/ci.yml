@@ -122,6 +122,8 @@ jobs:
     timeout-minutes: 15
     env:
       RELYTHRA_POSTGRES_PASSWORD: ci-only-not-secret
+      RELYTHRA_DEPLOYMENT_LOOKBACK: 45m
+      RELYTHRA_DEPLOYMENT_LOOKAHEAD: 15m
     steps:
       - name: Check out repository
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4

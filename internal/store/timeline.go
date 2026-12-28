@@ -29,6 +29,7 @@ type InvestigationTimelineFilter struct {
 }
 
 type InvestigationTimeline struct {
+	DeploymentMatch *DeploymentMatch            `json:"deployment_match,omitempty"`
 	InvestigationID string                      `json:"investigation_id"`
 	Items           []InvestigationTimelineItem `json:"items"`
 	Total           int                         `json:"total"`
@@ -80,6 +81,10 @@ func (repository *Postgres) GetInvestigationTimeline(
 		return InvestigationTimeline{}, ErrNotFound
 	}
 
+	match, err := readDeploymentMatch(ctx, tx, investigationID)
+	if err != nil {
+		return InvestigationTimeline{}, fmt.Errorf("read deployment matching window: %w", err)
+	}
 	var total int
 	if err := tx.QueryRowContext(ctx, "SELECT count(*) FROM evidence"+where, arguments...).Scan(&total); err != nil {
 		return InvestigationTimeline{}, fmt.Errorf("count investigation timeline evidence: %w", err)
@@ -119,6 +124,7 @@ func (repository *Postgres) GetInvestigationTimeline(
 		return InvestigationTimeline{}, fmt.Errorf("commit investigation timeline read: %w", err)
 	}
 	return InvestigationTimeline{
+		DeploymentMatch: match,
 		InvestigationID: investigationID,
 		Items:           items,
 		Total:           total,

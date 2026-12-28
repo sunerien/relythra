@@ -880,6 +880,33 @@ describe("deployment snapshots", () => {
   const page = { ...timeline, items: [deployment], limit: 5 };
   const button = "查看部署证据 " + deployment.id;
 
+  const match = {
+    start: "2026-11-18T00:30:00Z", end: "2026-11-18T01:30:00Z",
+    total: 103, selected: 100, truncated: true,
+  };
+
+  it("separates deployment match coverage from snapshot pagination", async () => {
+    mockAPI({ [url + 0]: async () => response({ ...page, deployment_match: match }) });
+    render(<App />);
+    openInvestigation();
+    await screen.findByText(/匹配 103 个部署，选中 100 个/);
+    expect(screen.getByText(/另有 3 个部署未选中/)).toBeVisible();
+    expect(screen.getByText(/2026-11-18 00:30:00/)).toBeVisible();
+    expect(screen.getByText(/2026-11-18 01:30:00/)).toBeVisible();
+    expect(screen.getByText("共 1 份快照")).toBeVisible();
+  });
+
+  it("shows a known empty deployment window", async () => {
+    mockAPI({ [url + 0]: async () => response({
+      ...page, items: [], total: 0,
+      deployment_match: { ...match, total: 0, selected: 0, truncated: false },
+    }) });
+    render(<App />);
+    openInvestigation();
+    await screen.findByText(/匹配 0 个部署，选中 0 个/);
+    expect(screen.queryByText(/未记录匹配窗口/)).toBeNull();
+  });
+
   it("shows revisions separately and jumps to the selected Evidence", async () => {
     const earlier = {
       ...deployment,
@@ -903,6 +930,7 @@ describe("deployment snapshots", () => {
     render(<App />);
     openInvestigation();
     const view = await screen.findByRole("button", { name: button });
+    expect(screen.getByText(/未记录匹配窗口/)).toBeVisible();
     expect(screen.getByText("事件版本 1")).toBeInTheDocument();
     expect(screen.getByText("事件版本 2")).toBeInTheDocument();
     expect(screen.getByText("来源冲突")).toBeInTheDocument();
@@ -991,6 +1019,9 @@ describe("deployment snapshots", () => {
   });
 
   it.each([
+    { deployment_match: { ...match, truncated: false } },
+    { deployment_match: { ...match, selected: 101 } },
+    { deployment_match: { ...match, start: match.end } },
     { items: [evidence] },
     { items: [{ ...deployment, investigation_id: evidence.id }] },
     { items: null },
