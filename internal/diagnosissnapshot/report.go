@@ -26,9 +26,17 @@ func ReplayReport(ctx context.Context, id string, inputs store.CollectionDiagnos
 	return BuildReport(result, inputs.Items), nil
 }
 
-// Project only fixed gap codes from the frozen timeline. Repeated snapshots
-// of one deployment share an independence group, including corrections.
-func recoveryGaps(items []store.InvestigationTimelineItem) []string {
+// Apply the limit and recovery guidance after ranking so model fallback cannot
+// overwrite the guidance. Count corrections in the same deployment group once.
+func finishReport(report Report, items []store.InvestigationTimelineItem, gapVersion string) Report {
+	report.Candidates = report.Candidates[:min(3, len(report.Candidates))]
+	if gapVersion == "" {
+		return report // Sealed before recovery gaps were introduced.
+	}
+	if report.EvidenceTruncated {
+		items = nil
+	}
+	hasDeployment := false
 	var gaps []string
 	deployments := map[string]bool{}
 	for _, item := range items {
@@ -40,7 +48,10 @@ func recoveryGaps(items []store.InvestigationTimelineItem) []string {
 			}
 		}
 		if item.SourceType == "DEPLOYMENT" {
-			if item.IndependenceGroup != "" {
+			hasDeployment = true
+			// v1 counted every group, even for unavailable observations.
+			usable := item.Completeness == "COMPLETE" || item.Completeness == "PARTIAL"
+			if item.IndependenceGroup != "" && (usable || gapVersion == "v1") {
 				deployments[item.IndependenceGroup] = true
 			}
 			var summary struct {
@@ -54,19 +65,35 @@ func recoveryGaps(items []store.InvestigationTimelineItem) []string {
 	if len(deployments) > 1 {
 		gaps = append(gaps, "multiple_deployments")
 	}
+	if gapVersion == store.RecoveryGapVersion {
+		switch {
+		case report.EvidenceTruncated:
+			gaps = append(gaps, "deployment_unavailable")
+			report.Summary += " Deployment context is unavailable. Review the full timeline before attributing a release."
+		case !hasDeployment:
+			gaps = append(gaps, "no_deployment")
+			report.Summary += " No deployment was recorded. Check the deployment history for this service and window before attributing a release."
+		case len(deployments) == 0:
+			gaps = append(gaps, "deployment_unavailable")
+			report.Summary += " Deployment context is unavailable. Recover the deployment records before attributing a release."
+		case len(deployments) > 1:
+			report.Summary += " Multiple releases are possible. Compare each deployment with the incident timeline and affected instances."
+		case slices.Contains(gaps, "deployment_source_conflict"):
+			report.Summary += " Deployment sources disagree. Verify the release against the deployment records."
+		case slices.Contains(gaps, "deployment_partial"):
+			report.Summary += " Deployment details are incomplete. Verify the release version and affected instances."
+		}
+	}
 	slices.Sort(gaps)
-	return slices.Compact(gaps)
+	report.RecoveryGaps = slices.Compact(gaps)
+	return report
 }
 
 // BuildReport projects only analyzed inputs. A truncated page has no members.
 func BuildReport(result Result, items []store.InvestigationTimelineItem) Report {
-	return topThree(eligibleReport(result, items))
+	return finishReport(eligibleReport(result, items), items, store.RecoveryGapVersion)
 }
 
-func topThree(report Report) Report {
-	report.Candidates = report.Candidates[:min(3, len(report.Candidates))]
-	return report
-}
 func eligibleReport(result Result, items []store.InvestigationTimelineItem) Report {
 	if result.EvidenceTruncated {
 		items = nil
@@ -89,7 +116,6 @@ func eligibleReport(result Result, items []store.InvestigationTimelineItem) Repo
 		MissingRequirements: append([]string{}, result.MissingRequirements...),
 		Timeline:            make([]ReportObservation, 0, len(items)),
 	}
-	report.RecoveryGaps = recoveryGaps(items)
 	for _, item := range items {
 		report.Timeline = append(report.Timeline, ReportObservation{
 			EvidenceID:    item.ID,

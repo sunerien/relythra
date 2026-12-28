@@ -26,7 +26,7 @@ func digest(value any) string {
 func Review(ctx context.Context, result Result, items []store.InvestigationTimelineItem, session model.Session, interrupted bool) Report {
 	report := eligibleReport(result, items)
 	if len(report.Candidates) == 0 {
-		return report
+		return finishReport(report, items, store.RecoveryGapVersion)
 	}
 	input, reason := project(report, items)
 	raw, err := json.Marshal(input)
@@ -42,16 +42,16 @@ func Review(ctx context.Context, result Result, items []store.InvestigationTimel
 			proposals, reason = session.Generate(ctx, req)
 		}
 	}
-	return rank(report, req, input.Options, proposals, reason)
+	return finishReport(rank(report, req, input.Options, proposals, reason), items, store.RecoveryGapVersion)
 }
 
 // Reconstruct the entire decision from the immutable evidence and bounded
 // proposals. Fail closed if a saved error, version or binding is unknown.
-func rebuild(result Result, items []store.InvestigationTimelineItem, saved *diagnosis.ModelReview) Report {
-	if saved == nil {
-		return BuildReport(result, items)
-	}
+func rebuild(result Result, items []store.InvestigationTimelineItem, saved *diagnosis.ModelReview, gapVersion string) Report {
 	report := eligibleReport(result, items)
+	if saved == nil {
+		return finishReport(report, items, gapVersion)
+	}
 	if len(report.Candidates) == 0 || !model.ValidName(saved.Model) {
 		return Report{}
 	}
@@ -80,7 +80,7 @@ func rebuild(result Result, items []store.InvestigationTimelineItem, saved *diag
 	if len(saved.Proposals) > 3 || reason == "" && len(raw) > model.MaxInput {
 		return Report{}
 	}
-	return rank(report, req, input.Options, saved.Proposals, reason)
+	return finishReport(rank(report, req, input.Options, saved.Proposals, reason), items, gapVersion)
 }
 
 func rank(report Report, request model.Request, options []option, proposals []diagnosis.Proposal, reason string) Report {
@@ -123,7 +123,7 @@ func rank(report Report, request model.Request, options []option, proposals []di
 		})
 	}
 	review.OutputSHA256 = digest(review)
-	return topThree(report)
+	return report
 }
 
 func (o option) matches(p diagnosis.Proposal) bool {

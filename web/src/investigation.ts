@@ -739,7 +739,7 @@ export function parseDiagnosisReport(value: unknown) {
     evidence_total: total, evidence_limit: limit, evidence_truncated: truncated,
     recovery_gaps: row.recovery_gaps === undefined ? undefined :
       list(row.recovery_gaps, text).filter((code) =>
-        /^(multiple_deployments|deployment_source_conflict|(deployment|grafana|github|prometheus|loki|runtime|mapping|system)_(partial|missing|expired))$/.test(code)),
+        /^(no_deployment|deployment_unavailable|multiple_deployments|deployment_source_conflict|(deployment|grafana|github|prometheus|loki|runtime|mapping|system)_(partial|missing|expired))$/.test(code)),
     excluded_reasons: list(row.excluded_reasons, text),
     missing_requirements: list(row.missing_requirements, text),
     input_evidence: inputs, timeline, candidates,

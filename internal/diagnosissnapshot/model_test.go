@@ -59,12 +59,12 @@ func TestModelAdjudication(t *testing.T) {
 	if len(got.Candidates) != 3 || got.Candidates[0].EntityID != "private-a" || got.Candidates[1].EntityID != "private-d" || got.Candidates[1].Confidence != "MEDIUM" || len(got.ModelReview.Proposals) != 2 || !reflect.DeepEqual(got.ModelReview.Reasons, []string{"confidence_capped", "duplicate_merged"}) {
 		t.Fatalf("ranking: %+v", got.ModelReview)
 	}
-	if !reflect.DeepEqual(rebuild(result, items, got.ModelReview), got) {
+	if !reflect.DeepEqual(rebuild(result, items, got.ModelReview, store.RecoveryGapVersion), got) {
 		t.Fatal("replay differs")
 	}
 	altered := *got.ModelReview
 	altered.PromptVersion = "unknown"
-	if reflect.DeepEqual(rebuild(result, items, &altered).ModelReview, &altered) {
+	if reflect.DeepEqual(rebuild(result, items, &altered, store.RecoveryGapVersion).ModelReview, &altered) {
 		t.Fatal("unknown template replayed")
 	}
 	if got.ModelReview.InputSHA256 != "a940f73038db86d33e90ae3b192fdf07baa003215fa860a71739be36b00ca1c5" {
@@ -91,6 +91,13 @@ func TestModelAdjudication(t *testing.T) {
 	if abstain.ModelReview.Status != "abstained" || !reflect.DeepEqual(abstain.Candidates, BuildReport(result, items).Candidates) {
 		t.Fatal("abstention changed proofs")
 	}
+	// An interrupted review must retain both the model warning and the deployment gap.
+	result.EvidenceTotal = 2
+	degraded := Review(t.Context(), result, items[:2], session, true)
+	if !degraded.ModelDegraded() || !strings.Contains(degraded.Summary, "Model advice") || !strings.Contains(degraded.Summary, "Check the deployment history") {
+		t.Fatalf("missing fallback context: %s", degraded.Summary)
+	}
+	result.EvidenceTotal = len(items)
 	items[0].InvestigationID = c
 	if foreign := run(func(*diagnosis.Proposal) { t.Fatal("sent foreign evidence") }); !foreign.ModelDegraded() {
 		t.Fatal("scope")

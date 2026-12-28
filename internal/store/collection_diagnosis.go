@@ -14,6 +14,9 @@ import (
 // CollectionDiagnosisEvidenceLimit is the single page analyzed by the Worker.
 const CollectionDiagnosisEvidenceLimit = 100
 
+// RecoveryGapVersion selects the report projection sealed by new workers.
+const RecoveryGapVersion = "v2"
+
 // CollectionDiagnosis identifies the exact inputs used at completion. Keep
 // evidence payloads, candidate details and live configuration out of the job.
 type CollectionDiagnosis struct {

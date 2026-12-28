@@ -452,3 +452,55 @@ for (const width of [1280, 320]) {
     },
   );
 }
+
+test("deployment context survives report display and JSON export", async (t) => {
+  const browser = await chromium.launch({ channel: "chrome" });
+  t.after(() => browser.close());
+  for (const candidates of [report.candidates, []]) {
+    const status = candidates.length ? "CANDIDATES_FOUND" : "INCONCLUSIVE";
+    for (const [count, gap, label, summary] of [
+      [0, "no_deployment", "未记录部署", "Check the deployment history for this service and window."],
+      [1, "", "", report.summary],
+      [2, "multiple_deployments", "多个部署候选", "Compare each deployment with the incident timeline."],
+      [1, "deployment_unavailable", "部署证据不可用", "Recover the deployment records before attributing a release."],
+    ] as const) {
+      const deployments = Array.from({ length: count }, (_, index) => ({
+        ...report.timeline[0],
+        evidence_id: "11111111-1111-4111-8111-11111111111" + index,
+        source_type: "DEPLOYMENT",
+        completeness: gap === "deployment_unavailable" ? "EXPIRED" : "COMPLETE",
+      }));
+      const expected = {
+        ...report, summary, candidates, status, analysis_status: status,
+        signal_total: candidates.length, eligible_total: candidates.length,
+        evidence_total: report.evidence_total + count,
+        timeline: [...report.timeline, ...deployments],
+        input_evidence: [...report.input_evidence, ...deployments.map(({ evidence_id }) => ({ evidence_id }))],
+        ...(gap && { recovery_gaps: gap === "deployment_unavailable" ? ["deployment_expired", gap] : [gap] }),
+      };
+      const page = await browser.newPage({ serviceWorkers: "block" });
+      page.setDefaultTimeout(5000);
+      const { errors } = await serveWorkbench(page);
+      await page.route("**/diagnosis/report", (route) => route.fulfill({
+        json: { data: { ...expected, private_field: "omit from export",
+          ...(gap && { recovery_gaps: [...(expected.recovery_gaps ?? []), "private-canary"] }),
+        } },
+      }));
+      await page.goto(origin);
+      const service = page.getByLabel("服务标识");
+      await service.fill("checkout-api");
+      await service.press("Enter");
+      await page.getByRole("button", { name: "查看调查 " + investigationID }).click();
+      await page.getByRole("button", { name: "历史规则报告" }).click();
+      const [file] = await Promise.all([
+        page.waitForEvent("download"),
+        page.getByRole("button", { name: "导出 JSON" }).click(),
+      ]);
+      assert.deepEqual(JSON.parse(await readFile(await file.path(), "utf8")), expected);
+      if (label) assert.ok(await page.getByText(new RegExp(label)).isVisible());
+      else assert.equal(await page.getByText(/未记录部署|多个部署候选|部署证据不可用/).count(), 0);
+      assert.deepEqual(errors, []);
+      await page.close();
+    }
+  }
+});
