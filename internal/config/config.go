@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Weiki886/relythra/internal/domain"
 	"github.com/Weiki886/relythra/internal/security/outbound"
 	"github.com/Weiki886/relythra/internal/security/secrets"
 )
@@ -24,6 +25,7 @@ const (
 )
 
 type API struct {
+	DeploymentWindow        domain.DeploymentWindow
 	Address                 string
 	DatabaseURL             secrets.Secret
 	AdminToken              secrets.Secret
@@ -58,6 +60,18 @@ func LoadAPI(getenv func(string) string) (API, error) {
 	if err != nil {
 		return API{}, err
 	}
+	window := domain.DefaultDeploymentWindow()
+	window.Lookback, err = positiveDuration(getenv, "RELYTHRA_DEPLOYMENT_LOOKBACK", window.Lookback)
+	if err != nil {
+		return API{}, err
+	}
+	window.Lookahead, err = positiveDuration(getenv, "RELYTHRA_DEPLOYMENT_LOOKAHEAD", window.Lookahead)
+	if err != nil {
+		return API{}, err
+	}
+	if !window.Valid() {
+		return API{}, errors.New("RELYTHRA_DEPLOYMENT_LOOKBACK and RELYTHRA_DEPLOYMENT_LOOKAHEAD must be positive whole seconds totaling at most 24h")
+	}
 	adminToken, err := loadAdminToken(getenv)
 	if err != nil {
 		return API{}, err
@@ -76,6 +90,7 @@ func LoadAPI(getenv func(string) string) (API, error) {
 	}
 
 	return API{
+		DeploymentWindow:        window,
 		Address:                 valueOrDefault(getenv("RELYTHRA_API_ADDR"), defaultAPIAddress),
 		DatabaseURL:             databaseURL,
 		AdminToken:              adminToken,

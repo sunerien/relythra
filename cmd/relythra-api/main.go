@@ -148,7 +148,7 @@ func newConfiguredHandlerWithAuditRecorderFactory(
 	if len(filters) > 0 && filters[0] != nil {
 		filter = filters[0]
 	}
-	repository := store.NewPostgres(db)
+	repository := store.NewPostgres(db).WithDeploymentWindow(cfg.DeploymentWindow)
 	dependencies := api.Dependencies{
 		Controls:                repository,
 		Notifications:           repository,

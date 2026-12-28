@@ -112,6 +112,7 @@ export function parseDeploymentPage(value: unknown, offset: number) {
   return {
     investigation_id: page.investigation_id,
     total: page.total,
+    match: page.match,
     hasMore: page.has_more,
     items: page.items.map((item) => ({
       id: item.id,

@@ -108,7 +108,7 @@ func (r *Postgres) ControlInvestigation(ctx context.Context, id string, input In
 		if _, _, err = persistGrafanaAlertEvidenceTx(ctx, tx, alert, GrafanaAlertEvidenceContext{InvestigationID: target, CollectedAt: now}, filter); err != nil {
 			return "", err
 		}
-		if err = linkGrafanaDeploymentsTx(ctx, tx, project, incident, service, environment, startsAt); err != nil {
+		if _, err = r.linkGrafanaDeploymentsTx(ctx, tx, project, incident, target, service, environment, startsAt); err != nil {
 			return "", err
 		}
 		if err = persistGrafanaDeploymentCandidateEvidenceTx(ctx, tx, target, now, filter); err != nil {

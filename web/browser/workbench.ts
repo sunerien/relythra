@@ -11,6 +11,7 @@ import {
   report,
   timeline,
 } from "../src/test/investigationFixture.ts";
+import { deployment } from "../src/test/deploymentFixture.ts";
 import { containerEvidence, mapped } from "../src/test/containerFixture.ts";
 
 const origin = "https://workbench.test";
@@ -132,7 +133,7 @@ const responses = new Map<string, unknown>([
   [
     list + "?limit=20&service=checkout-api",
     {
-      items: [{ ...investigationRow, status: "COMPLETED", deployment_candidate_count: 0 }],
+      items: [{ ...investigationRow, status: "COMPLETED", deployment_candidate_count: 100 }],
       limit: 20,
     },
   ],
@@ -165,10 +166,23 @@ const responses = new Map<string, unknown>([
   [
     detail + "/timeline?limit=5&offset=0&source_type=DEPLOYMENT",
     {
+      deployment_match: {
+        start: "2026-11-18T00:30:00Z", end: "2026-11-18T01:30:00Z",
+        total: 103, selected: 100, truncated: true,
+      },
       ...timeline,
       limit: 5,
-      items: [],
-      total: 0,
+      items: Array.from({ length: 5 }, (_, index) => {
+        const event = "55555555-5555-4555-8555-55555555555" + index;
+        return {
+          ...deployment,
+          id: "66666666-6666-4666-8666-66666666666" + index,
+          query_parameters: { deployment_event_id: event },
+          independence_group: "deployment:" + event,
+        };
+      }),
+      total: 100,
+      has_more: true,
     },
   ],
   [
@@ -296,6 +310,10 @@ for (const width of [1280, 320]) {
       await open.press("Enter");
       await page.getByText("MEDIUM · 定性等级").waitFor();
       await page.getByText(/共 4 条 · 本页 4 条/).waitFor();
+      await page.getByText(/匹配 103 个部署，选中 100 个/).waitFor();
+      await page.getByText(/另有 3 个部署未选中/).waitFor();
+      await page.getByText(/最近匹配窗口 · UTC/).waitFor();
+      await checkWidth(page);
       await button("核对数据源映射").press("Enter");
       assert.ok(!reads.includes(mappingPath));
       const password = page.getByLabel("管理令牌");

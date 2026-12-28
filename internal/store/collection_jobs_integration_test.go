@@ -342,6 +342,13 @@ func TestFinishInvestigationCollectionJobAtomicallySetsTerminalStatus(t *testing
 			t.Fatalf("history guard=%v", err)
 		}
 	}
+	if err := goose.DownContext(ctx, db, "."); err == nil || !strings.Contains(err.Error(), "cannot discard recorded deployment matching windows") {
+		t.Fatalf("deployment match downgrade protection: %v", err)
+	}
+	// Remove only this fixture's projections to exercise the older report guard.
+	if _, err := db.ExecContext(ctx, `DELETE FROM investigation_deployment_matches WHERE investigation_id IN ($1,$2)`, investigation.InvestigationID, other[0].InvestigationID); err != nil {
+		t.Fatal(err)
+	}
 	if err := goose.DownToContext(ctx, db, ".", 14); err != nil {
 		t.Fatal(err)
 	}

@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/Weiki886/relythra/internal/security/redact"
 	"github.com/Weiki886/relythra/internal/security/secrets"
 	"github.com/Weiki886/relythra/internal/store"
 )
@@ -108,6 +109,10 @@ func TestDeploymentAlertInvestigationTimelineIntegration(t *testing.T) {
 		}
 		return result.Data
 	}
+	if item.DeploymentMatch == nil || item.DeploymentMatch.Total != 1 || item.DeploymentMatch.Truncated ||
+		item.DeploymentMatch.Start.Format(time.RFC3339) != "2024-12-31T23:32:00Z" || item.DeploymentMatch.End.Format(time.RFC3339) != "2025-01-01T00:32:00Z" {
+		t.Fatalf("incorrect default webhook coverage: %+v", item.DeploymentMatch)
+	}
 	timeline := readTimeline()
 	if timeline.Total != 2 || len(timeline.Items) != 2 {
 		t.Fatalf("timeline = %+v", timeline)
@@ -135,5 +140,64 @@ func TestDeploymentAlertInvestigationTimelineIntegration(t *testing.T) {
 	}
 	if timeline = readTimeline(); timeline.Total != 2 {
 		t.Fatalf("duplicate created extra evidence: %+v", timeline)
+	}
+}
+
+func TestDeploymentMatchAPI(t *testing.T) {
+	db := openDiagnosisTestDB(t)
+	legacy, service := insertDiagnosisFixture(t, db)
+	var project string
+	err := db.QueryRow("SELECT project_id FROM services WHERE id=$1", service).Scan(&project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = db.Exec(`WITH release AS (
+ INSERT INTO releases(project_id,service_id,version,commit_sha) VALUES($1,$2,'v1',repeat('a',40)) RETURNING *)
+ INSERT INTO deployment_events(project_id,service_id,release_id,environment,source_system,idempotency_key,status,started_at,finished_at,version,commit_sha)
+ SELECT project_id,service_id,id,'prod','manual',n::text,'SUCCEEDED','2026-11-18T02:00:00Z','2026-11-18T02:01:00Z',version,commit_sha
+ FROM release CROSS JOIN generate_series(1,103) n`, project, service)
+	if err != nil {
+		t.Fatal(err)
+	}
+	repo := store.NewPostgres(db)
+	handler := NewHandlerWithDependencies(Dependencies{Reader: repo, Deployments: repo, GrafanaAlerts: repo, AuditRecorder: &capturingAuditRecorder{}, AdminAuthenticator: mustAuthenticator(t, "management-token-canary")}, discardLogger())
+	read := func(id string) store.InvestigationTimeline {
+		t.Helper()
+		w := serve(handler, http.MethodGet, "/api/v1/investigations/"+id+"/timeline?source_type=DEPLOYMENT&limit=5&offset=5")
+		var result struct{ Data store.InvestigationTimeline }
+		if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &result) != nil {
+			t.Fatalf("timeline HTTP %d", w.Code)
+		}
+		return result.Data
+	}
+	if read(legacy).DeploymentMatch != nil {
+		t.Fatal("invented coverage for a legacy investigation")
+	}
+	filter, err := redact.NewFilter()
+	if err != nil {
+		t.Fatal(err)
+	}
+	alerts, err := repo.IngestGrafanaAlerts(t.Context(), []store.GrafanaAlertInput{{
+		ProjectSlug: "diagnosis", ServiceSlug: "checkout-api", Environment: "prod", Fingerprint: "match-api", FingerprintVersion: "sha256-v1", Status: "FIRING", Severity: "ERROR", Summary: "Match test", StartsAt: time.Date(2026, 11, 18, 2, 0, 0, 0, time.UTC), Labels: json.RawMessage(`{}`), Annotations: json.RawMessage(`{}`), RedactedPayload: json.RawMessage(`{}`),
+	}}, "match-api", filter)
+	if err != nil {
+		t.Fatal(err)
+	}
+	page := read(alerts[0].InvestigationID)
+	if page.Total != 100 || len(page.Items) != 5 || !page.HasMore || page.DeploymentMatch == nil || page.DeploymentMatch.Total != 103 || page.DeploymentMatch.Selected != 100 || !page.DeploymentMatch.Truncated {
+		t.Fatalf("snapshot pagination confused with candidate coverage: %d %+v", page.Total, page.DeploymentMatch)
+	}
+	path := fmt.Sprintf("/api/v1/deployment-events/candidates?project_id=%s&service_id=%s&environment=prod&start=2026-11-18T01:30:00Z&end=2026-11-18T02:30:00Z&limit=1", project, service)
+	w := httptest.NewRecorder()
+	handler.ServeHTTP(w, authenticatedJSONRequest(http.MethodGet, path, ""))
+	var response struct {
+		Data struct {
+			MatchState string                `json:"match_state"`
+			Match      store.DeploymentMatch `json:"deployment_match"`
+			Items      []store.DeploymentEvent
+		}
+	}
+	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &response) != nil || response.Data.Match.Total != 103 || response.Data.Match.Selected != 1 || !response.Data.Match.Truncated || len(response.Data.Items) != 1 || response.Data.MatchState != "AMBIGUOUS" {
+		t.Fatalf("manual limit hid total or ambiguity: HTTP %d state=%q match=%+v", w.Code, response.Data.MatchState, response.Data.Match)
 	}
 }

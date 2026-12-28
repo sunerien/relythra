@@ -58,7 +58,7 @@ type DeploymentRepository interface {
 	ClaimDeploymentWebhookSignature(context.Context, []byte, time.Time) (bool, error)
 	CreateDeploymentEvent(context.Context, store.CreateDeploymentEventInput) (store.DeploymentEvent, bool, error)
 	UpdateDeploymentEvent(context.Context, string, store.UpdateDeploymentEventInput) (store.DeploymentEvent, error)
-	FindDeploymentCandidates(context.Context, store.DeploymentCandidateQuery) ([]store.DeploymentEvent, error)
+	FindDeploymentCandidates(context.Context, store.DeploymentCandidateQuery) ([]store.DeploymentEvent, int, error)
 }
 
 type Dependencies struct {

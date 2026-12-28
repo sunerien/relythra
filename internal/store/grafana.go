@@ -35,13 +35,14 @@ type GrafanaAlertInput struct {
 }
 
 type GrafanaAlertResult struct {
-	Alert           Alert  `json:"alert"`
-	IncidentID      string `json:"incident_id"`
-	InvestigationID string `json:"investigation_id,omitempty"`
-	MatchState      string `json:"match_state"`
-	Created         bool   `json:"created"`
-	Duplicate       bool   `json:"duplicate"`
-	DeploymentCount int    `json:"deployment_count"`
+	DeploymentMatch *DeploymentMatch `json:"deployment_match,omitempty"`
+	Alert           Alert            `json:"alert"`
+	IncidentID      string           `json:"incident_id"`
+	InvestigationID string           `json:"investigation_id,omitempty"`
+	MatchState      string           `json:"match_state"`
+	Created         bool             `json:"created"`
+	Duplicate       bool             `json:"duplicate"`
+	DeploymentCount int              `json:"deployment_count"`
 }
 
 type GrafanaAlertRepository interface {
@@ -162,12 +163,11 @@ func (repository *Postgres) RemapGrafanaAlert(
 		}
 	}
 	if updated.Status == "FIRING" {
-		if err := linkGrafanaDeploymentsTx(ctx, tx, updated.ProjectID, incidentID, serviceID, environment, updated.StartsAt); err != nil {
+		result.DeploymentMatch, err = repository.linkGrafanaDeploymentsTx(ctx, tx, updated.ProjectID, incidentID, investigationID, serviceID, environment, updated.StartsAt)
+		if err != nil {
 			return GrafanaAlertResult{}, fmt.Errorf("link remapped deployment candidates: %w", err)
 		}
-		if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM deployment_candidates WHERE incident_id = $1`, incidentID).Scan(&result.DeploymentCount); err != nil {
-			return GrafanaAlertResult{}, fmt.Errorf("count remapped deployment candidates: %w", err)
-		}
+		result.DeploymentCount = result.DeploymentMatch.Selected
 		if err := persistGrafanaDeploymentCandidateEvidenceTx(ctx, tx, investigationID, time.Now().UTC(), filter); err != nil {
 			return GrafanaAlertResult{}, fmt.Errorf("persist deployment candidate evidence after Grafana remapping: %w", err)
 		}
@@ -219,7 +219,7 @@ func (repository *Postgres) IngestGrafanaAlerts(
 	defer func() { _ = tx.Rollback() }()
 	results := make([]GrafanaAlertResult, 0, len(inputs))
 	for _, input := range inputs {
-		result, err := ingestOneGrafanaAlert(ctx, tx, input, requestID, filter)
+		result, err := repository.ingestOneGrafanaAlert(ctx, tx, input, requestID, filter)
 		if err != nil {
 			return nil, err
 		}
@@ -231,7 +231,7 @@ func (repository *Postgres) IngestGrafanaAlerts(
 	return results, nil
 }
 
-func ingestOneGrafanaAlert(
+func (repository *Postgres) ingestOneGrafanaAlert(
 	ctx context.Context,
 	tx *sql.Tx,
 	input GrafanaAlertInput,
@@ -435,46 +435,11 @@ func ingestOneGrafanaAlert(
 		if err := enqueueInvestigationCollectionJobTx(ctx, tx, investigationID); err != nil {
 			return GrafanaAlertResult{}, fmt.Errorf("enqueue Grafana investigation collection: %w", err)
 		}
-		rows, err := tx.QueryContext(ctx, `
-			SELECT id::text FROM deployment_events
-			WHERE project_id = $1 AND service_id = $2 AND environment = $3
-			  AND started_at <= $4::timestamptz + interval '30 minutes'
-			  AND COALESCE(finished_at, started_at) >= $4::timestamptz - interval '30 minutes'
-			ORDER BY started_at DESC LIMIT 100
-		`, projectID, serviceID, environment, alert.StartsAt)
+		result.DeploymentMatch, err = repository.linkGrafanaDeploymentsTx(ctx, tx, projectID, incidentID, investigationID, serviceID, environment, alert.StartsAt)
 		if err != nil {
-			return GrafanaAlertResult{}, fmt.Errorf("query Grafana deployment candidates: %w", err)
+			return GrafanaAlertResult{}, fmt.Errorf("link Grafana deployment candidates: %w", err)
 		}
-		var deploymentIDs []string
-		for rows.Next() {
-			var deploymentID string
-			if err := rows.Scan(&deploymentID); err != nil {
-				rows.Close()
-				return GrafanaAlertResult{}, fmt.Errorf("scan Grafana deployment candidate: %w", err)
-			}
-			deploymentIDs = append(deploymentIDs, deploymentID)
-		}
-		if err := rows.Err(); err != nil {
-			rows.Close()
-			return GrafanaAlertResult{}, fmt.Errorf("read Grafana deployment candidates: %w", err)
-		}
-		rows.Close()
-		matchStatus := "MATCHED"
-		if len(deploymentIDs) == 0 {
-			matchStatus = "MISSING"
-		} else if len(deploymentIDs) > 1 {
-			matchStatus = "AMBIGUOUS"
-		}
-		for _, deploymentID := range deploymentIDs {
-			if _, err := tx.ExecContext(ctx, `
-				INSERT INTO deployment_candidates (project_id, incident_id, deployment_event_id, match_status, match_reason)
-				VALUES ($1, $2, $3, $4, $5) ON CONFLICT (incident_id, deployment_event_id)
-				DO UPDATE SET match_status = EXCLUDED.match_status, match_reason = EXCLUDED.match_reason
-			`, projectID, incidentID, deploymentID, matchStatus, "Grafana alert overlaps bounded deployment window"); err != nil {
-				return GrafanaAlertResult{}, fmt.Errorf("save Grafana deployment candidate: %w", err)
-			}
-		}
-		result.DeploymentCount = len(deploymentIDs)
+		result.DeploymentCount = result.DeploymentMatch.Selected
 	}
 	if result.InvestigationID != "" {
 		collectedAt := time.Now().UTC()
@@ -526,23 +491,4 @@ func validGrafanaEnvironment(value string) bool {
 		}
 	}
 	return true
-}
-
-// Re-evaluate the bounded alert window on remapping and on a new attempt.
-// Historical deployment evidence belongs to its original investigation.
-func linkGrafanaDeploymentsTx(ctx context.Context, tx *sql.Tx, projectID, incidentID, serviceID, environment string, startsAt time.Time) error {
-	_, err := tx.ExecContext(ctx, `
-			INSERT INTO deployment_candidates (project_id, incident_id, deployment_event_id, match_status, match_reason)
-			SELECT $1, $2, deployment.id,
-				CASE WHEN count(*) OVER () > 1 THEN 'AMBIGUOUS' ELSE 'MATCHED' END,
-				'Grafana alert overlaps bounded deployment window'
-			FROM deployment_events deployment
-			WHERE deployment.project_id = $1 AND deployment.service_id = $3 AND deployment.environment = $4
-			  AND deployment.started_at <= $5::timestamptz + interval '30 minutes'
-			  AND COALESCE(deployment.finished_at, deployment.started_at) >= $5::timestamptz - interval '30 minutes'
-			ORDER BY deployment.started_at DESC LIMIT 100
-			ON CONFLICT (incident_id, deployment_event_id) DO UPDATE
-			SET match_status = EXCLUDED.match_status, match_reason = EXCLUDED.match_reason
-		`, projectID, incidentID, serviceID, environment, startsAt)
-	return err
 }

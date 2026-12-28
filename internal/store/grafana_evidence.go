@@ -162,7 +162,7 @@ func persistGrafanaDeploymentCandidateEvidenceTx(
 		  AND deployment.project_id=incident.project_id
 		  AND deployment.service_id=investigation.service_id
 		  AND deployment.environment=investigation.environment
-		  AND candidate.match_status IN ('MATCHED', 'AMBIGUOUS')
+		  AND candidate.match_status IN ('MATCHED', 'AMBIGUOUS')`+currentDeploymentSelection+`
 		ORDER BY deployment.started_at, deployment.id
 		LIMIT 100
 	`, investigationID)

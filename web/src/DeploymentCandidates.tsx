@@ -8,6 +8,7 @@ import { useReadResource } from "./useReadResource";
 import "./deployment.css";
 
 function utc(timestamp: string) {
+  if (timestamp.endsWith("Z")) return timestamp.slice(0, -1).replace("T", " ");
   return new Date(timestamp).toISOString().slice(0, 19).replace("T", " ");
 }
 
@@ -44,6 +45,23 @@ export default function DeploymentCandidates({
           <button onClick={retry}>重试部署候选</button>
         </div>
       )}
+      {page && (page.match ? (
+        <>
+          <p className="muted">
+            最近匹配窗口 · UTC{" "}
+            <time dateTime={page.match.start}>{utc(page.match.start)}</time> 至{" "}
+            <time dateTime={page.match.end}>{utc(page.match.end)}</time>
+          </p>
+          <p>匹配 {page.match.total} 个部署，选中 {page.match.selected} 个。</p>
+          {page.match.truncated && (
+            <p className="notice">
+              另有 {page.match.total - page.match.selected} 个部署未选中。仅选取开始时间最新的 100 个，请核对完整发布记录。
+            </p>
+          )}
+        </>
+      ) : (
+        <p className="muted">未记录匹配窗口，无法确认部署总数或是否截断。</p>
+      ))}
       {page && page.items.length === 0 && (
         <p className="muted">
           {offset

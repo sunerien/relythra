@@ -136,6 +136,13 @@ func TestCollectionWorkerPersistsPrometheusEvidenceBeforeCompletingPostgresJob(t
 	if _, err := diagnosissnapshot.ReplayReport(ctx, alerts[0].InvestigationID, inputs); err == nil {
 		t.Fatal("accepted result drift")
 	}
+	if err := goose.DownContext(ctx, db, "."); err == nil || !strings.Contains(err.Error(), "cannot discard recorded deployment matching windows") {
+		t.Fatalf("deployment match downgrade protection: %v", err)
+	}
+	// Remove only this fixture's projections to exercise the older report guard.
+	if _, err := db.ExecContext(ctx, `DELETE FROM investigation_deployment_matches WHERE investigation_id = $1`, alerts[0].InvestigationID); err != nil {
+		t.Fatal(err)
+	}
 	if err := goose.DownToContext(ctx, db, ".", 14); err != nil {
 		t.Fatal(err)
 	}

@@ -249,7 +249,7 @@ func TestFindDeploymentCandidatesReturnsAllOverlappingDeployments(t *testing.T) 
 			t.Fatalf("create %s: %v", key, err)
 		}
 	}
-	candidates, err := repository.FindDeploymentCandidates(ctx, DeploymentCandidateQuery{
+	candidates, total, err := repository.FindDeploymentCandidates(ctx, DeploymentCandidateQuery{
 		ProjectID:   fixture.projectID,
 		ServiceID:   fixture.serviceID,
 		Environment: "prod",
@@ -260,8 +260,8 @@ func TestFindDeploymentCandidatesReturnsAllOverlappingDeployments(t *testing.T) 
 	if err != nil {
 		t.Fatalf("find deployment candidates: %v", err)
 	}
-	if len(candidates) != 2 {
-		t.Fatalf("candidate count = %d, want both overlapping deployments", len(candidates))
+	if len(candidates) != 2 || total != 2 {
+		t.Fatalf("candidate count = %d/%d, want both overlapping deployments", len(candidates), total)
 	}
 }
 

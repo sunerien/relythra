@@ -17,8 +17,9 @@ import (
 )
 
 type Postgres struct {
-	db      *sql.DB
-	targets []notify.Target
+	deploymentWindow domain.DeploymentWindow
+	db               *sql.DB
+	targets          []notify.Target
 }
 
 func NewPostgres(db *sql.DB) *Postgres {
@@ -475,7 +476,7 @@ func (repository *Postgres) ListInvestigationDeploymentCandidates(
 		  AND deployment.project_id=incident.project_id
 		  AND deployment.service_id=investigation.service_id
 		  AND deployment.environment=investigation.environment
-		  AND candidate.match_status IN ('MATCHED', 'AMBIGUOUS')
+		  AND candidate.match_status IN ('MATCHED', 'AMBIGUOUS')`+currentDeploymentSelection+`
 		ORDER BY deployment.started_at, deployment.id
 		LIMIT 21
 	`, investigationID)
@@ -500,42 +501,48 @@ func (repository *Postgres) ListInvestigationDeploymentCandidates(
 func (repository *Postgres) FindDeploymentCandidates(
 	ctx context.Context,
 	query DeploymentCandidateQuery,
-) ([]DeploymentEvent, error) {
+) ([]DeploymentEvent, int, error) {
 	if !domain.IsID(query.ProjectID) || !domain.IsID(query.ServiceID) || query.Environment == "" ||
 		query.Limit < 1 || query.Limit > 100 {
-		return nil, fmt.Errorf("%w: invalid deployment candidate query", ErrInvalidInput)
+		return nil, 0, fmt.Errorf("%w: invalid deployment candidate query", ErrInvalidInput)
 	}
 	if err := domain.ValidateTimeRange(query.Start, query.End); err != nil {
-		return nil, fmt.Errorf("%w: invalid deployment candidate time window", ErrInvalidInput)
+		return nil, 0, fmt.Errorf("%w: invalid deployment candidate time window", ErrInvalidInput)
 	}
 	if query.End.Sub(query.Start) > 24*time.Hour {
-		return nil, fmt.Errorf("%w: deployment candidate window exceeds 24 hours", ErrInvalidInput)
+		return nil, 0, fmt.Errorf("%w: deployment candidate window exceeds 24 hours", ErrInvalidInput)
 	}
 	rows, err := repository.db.QueryContext(ctx, `
-		SELECT `+deploymentColumns+`
-		FROM deployment_events
-		WHERE project_id = $1 AND service_id = $2 AND environment = $3
-		  AND started_at <= $5
-		  AND COALESCE(finished_at, started_at) >= $4
-		ORDER BY started_at, id
-		LIMIT $6
+		WITH selected AS (
+			SELECT id, count(*) OVER () AS total
+			FROM deployment_events
+			WHERE project_id = $1 AND service_id = $2 AND environment = $3
+			  AND started_at <= $5
+			  AND COALESCE(finished_at, started_at) >= $4
+			ORDER BY started_at, id
+			LIMIT $6
+		)
+		SELECT `+deploymentColumns+`, selected.total
+		FROM selected JOIN deployment_events USING (id)
+		ORDER BY deployment_events.started_at, deployment_events.id
 	`, query.ProjectID, query.ServiceID, query.Environment, domain.NormalizeTime(query.Start), domain.NormalizeTime(query.End), query.Limit)
 	if err != nil {
-		return nil, fmt.Errorf("query deployment candidates: %w", err)
+		return nil, 0, fmt.Errorf("query deployment candidates: %w", err)
 	}
 	defer rows.Close()
+	var total int
 	candidates := make([]DeploymentEvent, 0)
 	for rows.Next() {
-		candidate, scanErr := scanDeploymentEvent(rows)
+		candidate, scanErr := scanDeploymentEvent(rows, &total)
 		if scanErr != nil {
-			return nil, fmt.Errorf("scan deployment candidate: %w", scanErr)
+			return nil, 0, fmt.Errorf("scan deployment candidate: %w", scanErr)
 		}
 		candidates = append(candidates, candidate)
 	}
 	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("iterate deployment candidates: %w", err)
+		return nil, 0, fmt.Errorf("iterate deployment candidates: %w", err)
 	}
-	return candidates, nil
+	return candidates, total, nil
 }
 
 func terminalDeploymentStatus(status string) bool {
@@ -1244,12 +1251,12 @@ type scanner interface {
 	Scan(dest ...any) error
 }
 
-func scanDeploymentEvent(row scanner) (DeploymentEvent, error) {
+func scanDeploymentEvent(row scanner, extra ...any) (DeploymentEvent, error) {
 	var deployment DeploymentEvent
 	var finishedAt sql.NullTime
 	var metadata string
 	var sourceConflicts string
-	err := row.Scan(
+	columns := []any{
 		&deployment.ID,
 		&deployment.ProjectID,
 		&deployment.ServiceID,
@@ -1271,7 +1278,8 @@ func scanDeploymentEvent(row scanner) (DeploymentEvent, error) {
 		&deployment.EventVersion,
 		&deployment.SourceConsistency,
 		&sourceConflicts,
-	)
+	}
+	err := row.Scan(append(columns, extra...)...)
 	if err != nil {
 		return DeploymentEvent{}, err
 	}
