@@ -84,6 +84,7 @@ function InvestigationAction({ data }: { data: Activity }) {
           }}
         >
           <p>
+            {data.status === "COMPLETED" && "本次调查已完成，但最终报告未得出结论。"}
             {cancel
               ? "将停止后续采集，保留已保存的证据。已发出的请求无法撤回。"
               : "将按当前映射新建调查，保留原记录。已启用的报告通知仍会发送。"}

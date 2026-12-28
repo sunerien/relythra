@@ -1884,7 +1884,8 @@ describe("diagnosis workspace", () => {
   it.each([
     ["cancel", "取消调查", "COLLECTING", "已取消调查"],
     ["retry", "重新调查", "FAILED", "新调查已排队"],
-  ])("submits a versioned %s only after confirmation", async (action, label, status, message) => {
+    ["retry", "重新调查", "COMPLETED", "新调查已排队"],
+  ])("submits a versioned %s via %s on %s only after confirmation", async (action, label, status, message) => {
     const path = "/api/v1/investigations/" + investigationID + "/control";
     const fetchMock = mockAPI({
       [activityPath]: async () => response({ ...activity, status, control: action, version: 3,
@@ -1920,6 +1921,18 @@ describe("diagnosis workspace", () => {
     await screen.findByText(new RegExp(label));
     expect(document.body).not.toHaveTextContent("private-canary");
     expect(screen.queryByRole("button",{name: "取消调查"})).toBeNull();
+  });
+
+  it.each([
+    { control: "cancel", version: 3 },
+    { control: "retry", version: undefined },
+  ])("rejects invalid completed activity controls %j", async (fields) => {
+    mockAPI({ [activityPath]: async () => response({ ...activity, status: "COMPLETED", ...fields }) });
+    render(<App />);
+    openInvestigation();
+    fireEvent.click(await screen.findByRole("button", { name: "查看工具调用" }));
+    await screen.findByRole("button", { name: "重试执行记录" });
+    expect(screen.queryByRole("button", { name: /取消调查|重新调查/ })).toBeNull();
   });
 
   it("rejects stale cancellation and keeps the current evidence visible", async () => {
