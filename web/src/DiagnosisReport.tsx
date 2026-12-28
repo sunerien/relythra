@@ -1,3 +1,4 @@
+import DeploymentCoverage from "./DeploymentCoverage";
 import { parseDiagnosisReport } from "./investigation";
 import { useReadResource } from "./useReadResource";
 
@@ -44,6 +45,7 @@ const reviews = new Map([
 function gapLabel(code: string) {
   if (code === "no_deployment") return "未记录部署，请核对该服务在调查时段内的发布记录，暂不能归因于发布";
   if (code === "deployment_unavailable") return "部署证据不可用，请核对完整时间线和发布记录后再判断关联";
+  if (code === "deployment_comparison_incomplete") return "部署核验未完成";
   if (code === "multiple_deployments") return "多个部署候选，请逐项核对时间和版本";
   if (code === "deployment_source_conflict") return "发布来源冲突，请核对发布记录";
   const [source, kind] = code.split("_");
@@ -154,6 +156,7 @@ function ReportBody({
       </div>
       <ModelDecision review={report.model_review} />
       <p>{conclusion(report)}</p>
+      <DeploymentCoverage coverage={report.deployment_coverage} />
       {alerts.length > 0 && (
         <p>告警症状 {links(alerts, "告警症状")}</p>
       )}

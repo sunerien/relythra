@@ -1019,6 +1019,7 @@ describe("deployment snapshots", () => {
   });
 
   it.each([
+    { deployment_coverage: { omitted: 0, candidates: [{ deployment_id: deployment.id, status: "verified", reason: "complete_evidence" }] } },
     { deployment_match: { ...match, truncated: false } },
     { deployment_match: { ...match, selected: 101 } },
     { deployment_match: { ...match, start: match.end } },
@@ -2005,6 +2006,34 @@ describe("diagnosis workspace", () => {
     expect(await screen.findByText(evidence.query_text)).toBeVisible();
     expect(read).toHaveBeenCalledTimes(2);
   });
+  it("shows a bounded comparison without claiming a unique deployment", async () => {
+    const coverage = {
+      observation: {
+        requested_start: "2026-11-17T17:30:00Z", requested_end: "2026-11-18T01:30:00Z",
+        start: "2026-11-17T19:00:00Z", end: "2026-11-18T01:00:00Z", end_bound: "current_time",
+      },
+      candidates: [
+        { deployment_id: investigationID, status: "unexamined", reason: "candidate_limit" },
+        { deployment_id: deployment.id, status: "failed", reason: "partial_evidence" },
+      ],
+      omitted: 3,
+    };
+    mockAPI({
+      ["/api/v1/investigations/" + investigationID + "/diagnosis/report"]:
+        async () => response({ ...report, deployment_coverage: coverage }),
+    });
+    render(<App />);
+    openInvestigation();
+    fireEvent.click(await screen.findByRole("button", { name: "历史规则报告" }));
+    await screen.findByText(/已核验 0 · 失败 1 · 未检查 4/);
+    expect(screen.getByText(/不能唯一归因于某个部署/)).toBeVisible();
+    expect(screen.getByText(/2026-11-17 17:30:00/)).toBeVisible();
+    expect(screen.getByText(/2026-11-17 19:00:00/)).toBeVisible();
+    fireEvent.click(screen.getByText(/逐项核验/));
+    expect(screen.getByText(/超过单次 4 个部署的核验上限/)).toBeVisible();
+    expect(screen.getByText(/GitHub 证据不完整/)).toBeVisible();
+  });
+
   it("explains gaps without attributing an ambiguous deployment", async () => {
     mockAPI({
       ["/api/v1/investigations/" + investigationID + "/diagnosis/report"]:

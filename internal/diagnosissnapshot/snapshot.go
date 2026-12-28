@@ -15,10 +15,11 @@ import (
 const EvidenceLimit = store.CollectionDiagnosisEvidenceLimit
 
 type Result struct {
-	InvestigationID   string `json:"investigation_id"`
-	EvidenceTotal     int    `json:"evidence_total"`
-	EvidenceLimit     int    `json:"evidence_limit"`
-	EvidenceTruncated bool   `json:"evidence_truncated"`
+	DeploymentCoverage *diagnosis.DeploymentCoverage `json:"deployment_coverage,omitempty"`
+	InvestigationID    string                        `json:"investigation_id"`
+	EvidenceTotal      int                           `json:"evidence_total"`
+	EvidenceLimit      int                           `json:"evidence_limit"`
+	EvidenceTruncated  bool                          `json:"evidence_truncated"`
 	diagnosis.AnalysisResult
 }
 
@@ -59,7 +60,13 @@ func analyzeVersion(ctx context.Context, id string, registration store.Investiga
 			Completeness: item.Completeness, IndependenceGroup: item.IndependenceGroup,
 		})
 	}
-	return diagnosis.AnalyzeVersion(ctx, diagnosis.AnalysisInput{InvestigationID: id, Evidence: items, Scope: scope}, version)
+	analysis, err := diagnosis.AnalyzeVersion(ctx, diagnosis.AnalysisInput{InvestigationID: id, Evidence: items, Scope: scope}, version)
+	if timeline.DeploymentCoverage.Incomplete() {
+		for i := range analysis.Candidates {
+			analysis.Candidates[i].TriggerChange = ""
+		}
+	}
+	return analysis, err
 }
 
 // ReplayCollection uses the registration sealed by the Worker. Never fall
@@ -75,7 +82,7 @@ func ReplayCollection(ctx context.Context, id string, inputs store.CollectionDia
 		Service:     &store.ContextEntity{ID: saved.ServiceID, Slug: saved.ServiceSlug},
 		Environment: &saved.Environment,
 	}
-	timeline := store.InvestigationTimeline{InvestigationID: id, Items: inputs.Items, Total: saved.EvidenceTotal, Limit: EvidenceLimit}
+	timeline := store.InvestigationTimeline{DeploymentCoverage: saved.DeploymentCoverage, InvestigationID: id, Items: inputs.Items, Total: saved.EvidenceTotal, Limit: EvidenceLimit}
 	analysis, err := analyzeVersion(ctx, id, registration, timeline, saved.RuleSetVersion)
 	if err != nil {
 		return Result{}, errors.New("cannot analyze saved diagnosis inputs")
@@ -86,11 +93,12 @@ func ReplayCollection(ctx context.Context, id string, inputs store.CollectionDia
 		return Result{}, errors.New("recomputed diagnosis does not match the saved inputs or status")
 	}
 	result := Result{
-		InvestigationID:   id,
-		EvidenceTotal:     saved.EvidenceTotal,
-		EvidenceLimit:     EvidenceLimit,
-		EvidenceTruncated: saved.EvidenceTruncated,
-		AnalysisResult:    analysis,
+		InvestigationID:    id,
+		EvidenceTotal:      saved.EvidenceTotal,
+		EvidenceLimit:      EvidenceLimit,
+		EvidenceTruncated:  saved.EvidenceTruncated,
+		DeploymentCoverage: saved.DeploymentCoverage,
+		AnalysisResult:     analysis,
 	}
 	if saved.GapVersion != "" && (saved.Report == nil || (saved.GapVersion != "v1" && saved.GapVersion != store.RecoveryGapVersion)) {
 		return Result{}, errors.New("unsupported recovery gap manifest")

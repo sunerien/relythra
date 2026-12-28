@@ -462,6 +462,39 @@ export function parseEvidenceSummary(value: unknown) {
   return { investigation_id: id(data.investigation_id), rows };
 }
 
+function deploymentCoverage(value: unknown) {
+  if (value === undefined) return undefined;
+  const data = object(value);
+  const omitted = integer(data.omitted);
+  if (!Array.isArray(data.candidates) || data.candidates.length > 100) return invalid();
+  const candidates = list(data.candidates, (value) => {
+    const row = object(value);
+    const deployment_id = id(row.deployment_id);
+    const status = choice(row.status, ["verified", "failed", "unexamined"] as const);
+    const reason = text(row.reason);
+    const evidence_id = row.evidence_id === undefined ? undefined : id(row.evidence_id);
+    if (!/^[a-z][a-z0-9_]{0,63}$/.test(reason) ||
+        (status === "verified") !== (reason === "complete_evidence") ||
+        (status === "verified" && !evidence_id)) return invalid();
+    return { deployment_id, status, reason, evidence_id };
+  });
+  if (new Set(candidates.map((c) => c.deployment_id)).size !== candidates.length) return invalid();
+  if (data.observation === undefined) return { candidates, omitted };
+  const plan = object(data.observation);
+  const requested_start = timestamp(plan.requested_start);
+  const requested_end = plan.requested_end === undefined ? undefined : timestamp(plan.requested_end);
+  const start = timestamp(plan.start);
+  const end = timestamp(plan.end);
+  const end_bound = choice(plan.end_bound, ["current_time", "recovery"] as const);
+  const github_skip = plan.github_skip === undefined ? undefined :
+    choice(plan.github_skip, ["missing_mapping", "unsupported", "missing_templates"] as const);
+  if (Date.parse(start) < Date.parse(requested_start) || Date.parse(start) >= Date.parse(end) ||
+      Date.parse(end) - Date.parse(start) > 6 * 3600000 ||
+      (requested_end && Date.parse(end) > Date.parse(requested_end)) ||
+      (end_bound === "recovery" && requested_end !== end)) return invalid();
+  return { candidates, omitted, observation: { requested_start, requested_end, start, end, end_bound, github_skip } };
+}
+
 function deploymentMatch(value: unknown) {
   if (value === undefined) return undefined;
   const match = object(value);
@@ -506,7 +539,7 @@ export function parseTimeline(value: unknown) {
     items.length > total
   )
     return invalid();
-  return { investigation_id, items, total, limit, offset, has_more, match: deploymentMatch(page.deployment_match) };
+  return { investigation_id, items, total, limit, offset, has_more, match: deploymentMatch(page.deployment_match), coverage: deploymentCoverage(page.deployment_coverage) };
 }
 
 function candidateEntityID(entityType: "SERVICE" | "HOST" | "CONTAINER", value: unknown): string {
@@ -745,6 +778,7 @@ export function parseDiagnosisReport(value: unknown) {
   return {
     investigation_id: id(row.investigation_id),
     report_id: row.report_id === undefined ? undefined : id(row.report_id),
+    deployment_coverage: deploymentCoverage(row.deployment_coverage),
     report_version: choice(row.report_version, ["v1"] as const),
     rule_set_version: text(row.rule_set_version),
     threshold_version: text(row.threshold_version),
@@ -755,7 +789,7 @@ export function parseDiagnosisReport(value: unknown) {
     evidence_total: total, evidence_limit: limit, evidence_truncated: truncated,
     recovery_gaps: row.recovery_gaps === undefined ? undefined :
       list(row.recovery_gaps, text).filter((code) =>
-        /^(no_deployment|deployment_unavailable|multiple_deployments|deployment_source_conflict|(deployment|grafana|github|prometheus|loki|runtime|mapping|system)_(partial|missing|expired))$/.test(code)),
+        /^(no_deployment|deployment_unavailable|multiple_deployments|deployment_comparison_incomplete|deployment_source_conflict|(deployment|grafana|github|prometheus|loki|runtime|mapping|system)_(partial|missing|expired))$/.test(code)),
     excluded_reasons: list(row.excluded_reasons, text),
     missing_requirements: list(row.missing_requirements, text),
     input_evidence: inputs, timeline, candidates,

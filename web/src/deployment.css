@@ -43,3 +43,7 @@
     grid-column: 1 / -1;
   }
 }
+
+.deployment-coverage {
+  overflow-wrap: anywhere;
+}

@@ -1109,6 +1109,9 @@ func jsonUnmarshal(raw []byte, target any) error {
 	return json.Unmarshal(raw, target)
 }
 
+func (*collectionRepositoryFake) RecordObservationPlan(context.Context, diagnosis.ObservationPlan) error {
+	return nil
+}
 func (r *collectionRepositoryFake) RenewCollection(context.Context, store.InvestigationCollectionJob, time.Duration) (time.Duration, error) {
 	return 15 * time.Minute, nil
 }
