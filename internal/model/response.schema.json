@@ -54,16 +54,18 @@
           "trigger_change": {
             "type": "string",
             "enum": [
-              "unconfirmed",
-              "linked_diff"
+              "unknown",
+              "sql_change_associated",
+              "configuration_change_associated"
             ]
           },
           "impact": {
             "type": "string",
             "enum": [
-              "service",
-              "container",
-              "host"
+              "unknown",
+              "single_container",
+              "multi_instance",
+              "service_wide"
             ]
           },
           "support": {

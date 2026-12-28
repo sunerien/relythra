@@ -33,18 +33,22 @@ type excerpt struct {
 	Signals []string `json:"signals"`
 }
 type option struct {
-	Option    int      `json:"option"`
-	Entity    string   `json:"entity"`
-	FaultType string   `json:"fault_type"`
-	Mechanism string   `json:"mechanism"`
-	Trigger   string   `json:"trigger_change"`
-	Impact    string   `json:"impact"`
-	Support   []string `json:"support"`
-	Counter   []string `json:"counter"`
+	Hypothesis *diagnosis.Hypothesis `json:"hypothesis,omitempty"`
+	Option     int                   `json:"option"`
+	Entity     string                `json:"entity"`
+	FaultType  string                `json:"fault_type"`
+	Mechanism  string                `json:"mechanism"`
+	Trigger    string                `json:"trigger_change"`
+	Impact     string                `json:"impact"`
+	Support    []string              `json:"support"`
+	Counter    []string              `json:"counter"`
 }
 
 func project(report Report, items []store.InvestigationTimelineItem) (projection, string) {
 	p := projection{Version: model.Version, Task: model.Task, InvestigationID: report.InvestigationID, Excerpts: []excerpt{}}
+	if report.HypothesisVersion == "" {
+		p.Version, p.Task = model.LegacyVersion, model.LegacyTask
+	}
 	if !domain.IsID(report.InvestigationID) || len(items) != report.EvidenceTotal || report.EvidenceTruncated {
 		return projection{}, "invalid_context"
 	}
@@ -89,8 +93,8 @@ func project(report Report, items []store.InvestigationTimelineItem) (projection
 		p.Observations = append(p.Observations, obs)
 	}
 	for i, c := range report.Candidates {
-		impact := strings.ToLower(c.EntityType)
-		switch impact {
+		entity := strings.ToLower(c.EntityType)
+		switch entity {
 		case "service", "container", "host":
 		default:
 			return projection{}, "invalid_context"
@@ -106,12 +110,22 @@ func project(report Report, items []store.InvestigationTimelineItem) (projection
 		if len(support) > 32 || len(counter) > 32 {
 			return projection{}, "input_budget"
 		}
-		trigger := "unconfirmed"
+		impact, trigger := entity, "unconfirmed"
+		if h := c.Hypothesis; h != nil {
+			impact, trigger = h.AffectedScope, h.TriggerChange
+			for _, refs := range [][]string{h.EntityEvidenceIDs, h.MechanismEvidenceIDs, h.ScopeEvidenceIDs, h.ChangeEvidenceIDs} {
+				for _, id := range refs {
+					if sources[id] == "" {
+						return projection{}, "invalid_context"
+					}
+				}
+			}
+		}
 		for _, id := range support {
 			if sources[id] == "" {
 				return projection{}, "invalid_context"
 			}
-			if sources[id] == "GITHUB" && !report.DeploymentCoverage.Incomplete() {
+			if report.HypothesisVersion == "" && sources[id] == "GITHUB" && !report.DeploymentCoverage.Incomplete() {
 				trigger = "linked_diff"
 			}
 		}
@@ -120,7 +134,11 @@ func project(report Report, items []store.InvestigationTimelineItem) (projection
 				return projection{}, "invalid_context"
 			}
 		}
-		p.Options = append(p.Options, option{i + 1, fmt.Sprintf("%s-%d", impact, i+1), c.FaultType, mechanism, trigger, impact, sortedIDs(support), sortedIDs(counter)})
+		p.Options = append(p.Options, option{
+			Option: i + 1, Entity: fmt.Sprintf("%s-%d", entity, i+1), FaultType: c.FaultType,
+			Mechanism: mechanism, Trigger: trigger, Impact: impact, Hypothesis: c.Hypothesis,
+			Support: sortedIDs(support), Counter: sortedIDs(counter),
+		})
 	}
 	return p, ""
 }

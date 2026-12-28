@@ -215,6 +215,7 @@ func (repository *Postgres) FinishInvestigationCollectionJob(
 		// callers that construct a diagnosis directly.
 		manifest := *snapshot
 		manifest.GapVersion = RecoveryGapVersion
+		manifest.HypothesisVersion = snapshot.Report.HypothesisVersion
 		encoded, err = json.Marshal(&manifest)
 		if err != nil {
 			return false, fmt.Errorf("encode collection diagnosis: %w", err)

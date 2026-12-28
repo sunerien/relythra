@@ -15,6 +15,8 @@ import (
 const EvidenceLimit = store.CollectionDiagnosisEvidenceLimit
 
 type Result struct {
+	// Only sealed reports without a marker use the original projection.
+	legacyHypotheses   bool
 	DeploymentCoverage *diagnosis.DeploymentCoverage `json:"deployment_coverage,omitempty"`
 	InvestigationID    string                        `json:"investigation_id"`
 	EvidenceTotal      int                           `json:"evidence_total"`
@@ -73,6 +75,9 @@ func analyzeVersion(ctx context.Context, id string, registration store.Investiga
 // back to the current service, mapping or timeline for an incomplete read.
 func ReplayCollection(ctx context.Context, id string, inputs store.CollectionDiagnosisInputs) (Result, error) {
 	saved := inputs.Snapshot
+	if saved.HypothesisVersion != "" && (saved.HypothesisVersion != diagnosis.HypothesisVersion || saved.Report == nil) {
+		return Result{}, errors.New("unsupported hypothesis manifest")
+	}
 	if saved.InvestigationID != id || !saved.ValidEvidenceList() || len(inputs.Items) != len(saved.InputEvidence) {
 		return Result{}, errors.New("collection diagnosis input mismatch")
 	}
@@ -93,6 +98,7 @@ func ReplayCollection(ctx context.Context, id string, inputs store.CollectionDia
 		return Result{}, errors.New("recomputed diagnosis does not match the saved inputs or status")
 	}
 	result := Result{
+		legacyHypotheses:   saved.HypothesisVersion == "",
 		InvestigationID:    id,
 		EvidenceTotal:      saved.EvidenceTotal,
 		EvidenceLimit:      EvidenceLimit,

@@ -206,9 +206,13 @@ GitHub 证据可在提交 Diff 和文件补丁之间切换。文件增删数来�
 | --- | --- |
 | 原始信号和报告结论 | `analysis_status` 和 `signal_total` 来自复算。`eligible_total` 是通过证明评估且评级为 `HIGH`、`MEDIUM` 或 `LOW` 的候选数。没有可列出的候选时，`status` 为 `INCONCLUSIVE`，`candidates` 为空。`summary` 区分空输入、超限跳过和证明不足。 |
 | 候选与依据 | `candidates` 最多列出 3 条假设，按置信等级从高到低排序。同级按故障类型、实体类型、实体 ID、规则 ID 和支持证据 ID 列表升序排列。`proof` 保留证明项、支持与反证引用、独立来源及评级解释。`review` 是固定的人工复查建议。 |
-| 症状、机制与变更 | 完整 Grafana 告警作为症状单列。实体类型和 ID 限定候选范围，`mechanism` 描述可能的故障机制。`trigger_change` 缺省表示触发变更尚未证实。慢 SQL 和错误配置的正向变更证明项必须直接引用 GitHub 证据，不能仅凭同次部署或错误日志满足。 |
+| 症状、实体与机制 | 完整 Grafana 告警作为症状单列。`entity_type` 和 `entity_id` 标识候选实体，`mechanism` 描述可能的故障机制。新版报告在每个候选的 `hypothesis` 中分别列出实体、机制、影响范围和关联变更的证据 ID。 |
+| 影响范围 | `hypothesis.affected_scope` 区分单个容器的异常、多个实例同期异常和服务整体延迟升高。服务级 P95 升高不能证明每个实例都受影响。证据不足时返回 `unknown`。 |
+| 可能关联的变更 | `hypothesis.trigger_change` 记录与慢查询指纹或报错配置键匹配的已部署变更，引用相关证据和部署 ID。仅有时间接近、关联 diff 或存在反证时返回 `unknown`。候选原有的 `trigger_change` 仍保留给已证实的因果关系。 |
 | 缺口与排除原因 | `missing_requirements` 保留分析缺口。各候选也保留自身缺口。`excluded_reasons` 汇总未评级信号和无法下结论的原因。例如只有重启信号且没有对应证明策略时，复算能发现信号，报告仍会返回 `INCONCLUSIVE`。查看全部原始信号可使用 `/diagnosis/replay`。 |
 | 时间线与版本 | `timeline` 按原时间线顺序列出证据 ID、来源、UTC 观测区间和完整度。按 `evidence_id` 查找 `input_evidence` 中的 Runtime 和来源映射版本，再用 `GET /api/v1/evidence/{id}` 读取详情。`report_version=v1` 标识报告格式和排序，独立于规则集、阈值与证明策略版本。 |
+
+工作台和 JSON 导出保留相同的引用。新报告带有 `hypothesis_version=v1`，历史报告缺少该标记时保持原有字段。[候选字段、升级顺序和回退检查](docs/adr/0014-rule-reports.md#候选的证据与影响范围)
 
 离线复查时，在仓库根目录执行 `go run ./cmd/relythra-replay "$report_dir" slow-sql`。`report_dir` 指向包含 `report.json` 的单轮验收目录，Runtime 场景使用 `runtime`。命令读取版本 2 的演示产物，用本地规则重算并逐字段核对保存的诊断结果。[离线重算步骤与限制](docs/demo.md#离线重算诊断)
 

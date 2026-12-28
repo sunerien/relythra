@@ -214,10 +214,10 @@ func testConfigurationDependency(t *testing.T, withTimeout bool) {
 		}
 		// Replay an older manifest over identical inputs. Before the ceiling
 		// was introduced the complete configuration proof was graded HIGH.
-		inputs.Snapshot.Report, inputs.Snapshot.GapVersion = nil, ""
+		inputs.Snapshot.Report, inputs.Snapshot.GapVersion, inputs.Snapshot.HypothesisVersion = nil, "", ""
 		inputs.Snapshot.RuleSetVersion, inputs.Snapshot.ThresholdVersion = "v0.54.0", "v0.54.0"
 		old, err := diagnosissnapshot.ReplayReport(ctx, investigationID, inputs)
-		if err != nil || len(old.Candidates) != 1 || old.Candidates[0].Confidence != diagnosis.ConfidenceHigh {
+		if err != nil || len(old.Candidates) != 1 || old.Candidates[0].Confidence != diagnosis.ConfidenceHigh || old.Candidates[0].Hypothesis != nil {
 			t.Fatalf("legacy replay lost the original grade: %v", err)
 		}
 		return

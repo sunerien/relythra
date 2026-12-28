@@ -14,6 +14,16 @@ import {
 import { deployment } from "../src/test/deploymentFixture.ts";
 import { containerEvidence, mapped } from "../src/test/containerFixture.ts";
 
+const scopedReport = {
+  ...report, hypothesis_version: "v1",
+  candidates: report.candidates.map((candidate) => ({
+    ...candidate, hypothesis: {
+      affected_scope: "unknown", trigger_change: "unknown",
+      entity_evidence_ids: [evidence.id], mechanism_evidence_ids: [evidence.id],
+      scope_evidence_ids: [], change_evidence_ids: [],
+    },
+  })),
+};
 const coverage = {
   observation: {
     requested_start: "2026-11-18T00:55:00Z", start: "2026-11-18T00:55:00Z",
@@ -160,7 +170,7 @@ const responses = new Map<string, unknown>([
     }],
   }],
   [detail + "/diagnosis", diagnosis],
-  [detail + "/diagnosis/report", { ...report, deployment_coverage: coverage, private_field: "omit from export" }],
+  [detail + "/diagnosis/report", { ...scopedReport, deployment_coverage: coverage, private_field: "omit from export" }],
   [
     detail + "/evidence-summary",
     {
@@ -375,12 +385,15 @@ for (const width of [1280, 320]) {
       await button("实时诊断").press("Tab");
       assert.ok(await button("历史规则报告").evaluate((el) => el.matches(":focus")));
       await page.keyboard.press("Enter");
+      await page.getByText(/影响范围 · 未知/).waitFor();
+      await page.getByText(/触发变更 · 未知/).waitFor();
+      await checkWidth(page);
       const [download] = await Promise.all([
         page.waitForEvent("download"),
         button("导出 JSON").press("Enter"),
       ]);
       const exported = await readFile(await download.path(), "utf8");
-      assert.deepEqual(JSON.parse(exported), { ...report, deployment_coverage: coverage });
+      assert.deepEqual(JSON.parse(exported), { ...scopedReport, deployment_coverage: coverage });
       await checkWidth(page);
 
       const citation = button("E01 报告支持证据 " + metric.id);

@@ -20,6 +20,7 @@ const RecoveryGapVersion = "v2"
 // CollectionDiagnosis identifies the exact inputs used at completion. Keep
 // evidence payloads, candidate details and live configuration out of the job.
 type CollectionDiagnosis struct {
+	HypothesisVersion  string                        `json:"hypothesis_version,omitempty"`
 	DeploymentCoverage *diagnosis.DeploymentCoverage `json:"deployment_coverage,omitempty"`
 	GapVersion         string                        `json:"gap_version,omitempty"`
 	// Persisted separately from the job manifest. Nil for legacy jobs.

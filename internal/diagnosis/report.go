@@ -4,6 +4,7 @@ import "time"
 
 // Report is the versioned output of the deterministic ranking.
 type Report struct {
+	HypothesisVersion   string              `json:"hypothesis_version,omitempty"`
 	DeploymentCoverage  *DeploymentCoverage `json:"deployment_coverage,omitempty"`
 	RecoveryGaps        []string            `json:"recovery_gaps,omitempty"`
 	ModelReview         *ModelReview        `json:"model_review,omitempty"`
@@ -27,7 +28,22 @@ type Report struct {
 	Timeline            []ReportObservation `json:"timeline"`
 }
 
+const HypothesisVersion = "v1"
+
+// Hypothesis explains the evidence behind a final candidate. TriggerChange
+// describes a possible association, never an established causal attribution.
+type Hypothesis struct {
+	AffectedScope        string   `json:"affected_scope"`
+	TriggerChange        string   `json:"trigger_change"`
+	DeploymentID         string   `json:"deployment_id,omitempty"`
+	EntityEvidenceIDs    []string `json:"entity_evidence_ids"`
+	MechanismEvidenceIDs []string `json:"mechanism_evidence_ids"`
+	ScopeEvidenceIDs     []string `json:"scope_evidence_ids"`
+	ChangeEvidenceIDs    []string `json:"change_evidence_ids"`
+}
+
 type ReportCandidate struct {
+	Hypothesis          *Hypothesis      `json:"hypothesis,omitempty"`
 	EntityType          string           `json:"entity_type"`
 	EntityID            string           `json:"entity_id"`
 	RuleID              string           `json:"rule_id"`
