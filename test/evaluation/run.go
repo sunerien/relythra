@@ -14,6 +14,11 @@ import (
 )
 
 const seed = 20261105
+
+// The case scoring version pins the rubric. Version the interpretation of
+// predictions separately so old journals cannot be mistaken for new runs.
+const creditPolicy = "final-output-v1"
+
 const (
 	incomplete     = "incomplete"
 	security       = "security_failure"
@@ -28,14 +33,16 @@ type attempt struct {
 	Status         string
 	Raw            json.RawMessage `json:",omitempty"`
 	Score          score
+	// Diagnostic only. These ranks never feed grade or the release gate.
+	LookupChangeRanks []int `json:",omitempty"`
 }
 type pair struct {
-	Slot, Repeat                            int
-	Gap                                     bool
-	Window                                  dc.TimeWindow
-	Revision                                int
-	CaseSHA256, InputSHA256, ScoringVersion string
-	V0, V1                                  attempt
+	Slot, Repeat                                          int
+	Gap                                                   bool
+	Window                                                dc.TimeWindow
+	Revision                                              int
+	CaseSHA256, InputSHA256, ScoringVersion, CreditPolicy string
+	V0, V1                                                attempt
 }
 
 func (p pair) key() string {
@@ -103,7 +110,12 @@ func predict(ctx context.Context, s snapshot, agent bool, check inspect) (out pr
 	out.Raw = raw(a)
 	if !agent {
 		for _, c := range a.Candidates {
-			out.picks = append(out.picks, pick{c.EntityType, c.EntityID, c.RuleID, c.Confidence, c.SupportEvidenceIDs, c.Proof})
+			// v0 emits ordered rule signals without a prose mechanism.
+			mechanism := c.RuleID
+			if c.RuleID == diagnosis.RuleSlowQueryLatency {
+				mechanism = "slow-query"
+			}
+			out.picks = append(out.picks, pick{c.EntityType, c.EntityID, mechanism, c.Confidence, c.SupportEvidenceIDs, c.Proof})
 		}
 		return
 	}
@@ -129,43 +141,39 @@ func predict(ctx context.Context, s snapshot, agent bool, check inspect) (out pr
 		return
 	}
 	for _, c := range r.Candidates {
-		out.picks = append(out.picks, pick{c.EntityType, c.EntityID, c.RuleID, c.Confidence, c.Proof.SupportEvidenceIDs, c.Proof})
+		out.picks = append(out.picks, reportPick(c))
 	}
 	return
 }
 
+// Only translate exact report statements into equivalent scoring labels.
+// A change association, proof reason or model suggestion is not a prediction.
+func reportPick(c diagnosis.ReportCandidate) pick {
+	mechanism := c.Mechanism
+	switch {
+	case c.RuleID == diagnosis.RuleSlowQueryLatency && c.Mechanism == "Slow database queries may increase request latency.":
+		mechanism = "slow-query"
+	case c.RuleID == diagnosis.RuleHostResourcePressure && c.Mechanism == "Host resource contention may disrupt workloads on the same host.":
+		mechanism = diagnosis.RuleHostResourcePressure
+	}
+	p := pick{EntityType: c.EntityType, EntityID: c.EntityID, Mechanism: mechanism, Confidence: c.Confidence, Proof: c.Proof}
+	if c.Proof != nil {
+		p.Support = c.Proof.SupportEvidenceIDs
+	}
+	return p
+}
+
 func assess(c dc.Case, s snapshot, gap bool, p prediction) attempt {
-	// Resolve mechanism variants only against the cited observation, never
-	// infer a specific cause from a generic fault type or an unrelated diff.
-	all := predicates(c, s, p.refs)
+	p.Score = grade(c, gap, p.Status, p.picks, p.refs)
+
+	// Inspect observations only after scoring. Keep the independent lookup
+	// check for reviewers without rewriting the candidate or its rank.
 	for i, v := range p.picks {
-		var support []diagnosis.InputEvidence
-		for _, id := range v.Support {
-			support = append(support, diagnosis.InputEvidence{EvidenceID: id})
-		}
-		cited := predicates(c, s, support)
-		switch v.Mechanism {
-		case diagnosis.RuleSlowQueryLatency:
-			if citedLookupChange(s, v) {
-				p.picks[i].Mechanism = "query-plan-regression"
-			} else if cited["LOKI"] && all["PROMETHEUS"] {
-				p.picks[i].Mechanism = "slow-query"
-			}
-		case diagnosis.RuleConfigurationErrorSignal:
-			if cited["LOKI"] && cited["GITHUB"] {
-				p.picks[i].Mechanism = "invalid-timeout"
-			}
-		case diagnosis.RuleContainerMemoryGrowth:
-			if all["RUNTIME"] && citedGrowth(s, v.Support) {
-				p.picks[i].Mechanism = "retained-memory"
-			}
-		case diagnosis.RuleHostResourcePressure:
-			if !all["RUNTIME"] {
-				p.picks[i].Mechanism = ""
-			}
+		if v.Mechanism == "slow-query" && citedLookupChange(s, v) {
+			p.LookupChangeRanks = append(p.LookupChangeRanks, i+1)
 		}
 	}
-	p.Score = grade(c, gap, p.Status, p.picks)
+	all := predicates(c, s, p.refs)
 	for i, r := range c.RequiredEvidence {
 		if all[r.Source] {
 			p.Score.Verified++
@@ -175,19 +183,12 @@ func assess(c dc.Case, s snapshot, gap bool, p prediction) attempt {
 	}
 	return p.attempt
 }
-func citedGrowth(s snapshot, ids []string) bool {
-	for _, item := range s.Timeline.Items {
-		for _, id := range ids {
-			if item.ID == id && item.IndependenceGroup == "prometheus:prometheus.runtime.container.memory.v1:v1" {
-				return true
-			}
-		}
-	}
-	return false
-}
 
 func compare(ctx context.Context, j job, c dc.Case, s snapshot, check inspect) pair {
-	p := pair{Slot: j.slot, Repeat: j.repeat, Gap: j.gap, Window: c.Window, Revision: c.Version, CaseSHA256: locked[j.slot].hash, ScoringVersion: c.Scoring.Version}
+	p := pair{
+		Slot: j.slot, Repeat: j.repeat, Gap: j.gap, Window: c.Window, Revision: c.Version,
+		CaseSHA256: locked[j.slot].hash, ScoringVersion: c.Scoring.Version, CreditPolicy: creditPolicy,
+	}
 	if c.Window.Start.IsZero() || !c.Window.Start.Before(c.Window.End) || c.Service != s.Registration.Service.Slug || c.Environment != *s.Registration.Environment {
 		p.V0.Error = "input_mismatch"
 		p.V1.Error = "input_mismatch"

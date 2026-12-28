@@ -25,7 +25,7 @@ type metric struct {
 	Verdict     string
 }
 type report struct {
-	State, Gate, GitSHA, ImageID                          string
+	State, Gate, GitSHA, ImageID, CreditPolicy            string
 	Model, Prompt, PromptSHA256, Rules, Proof, Thresholds string
 	Temperature, MaxTokens, Seed, Expected, Recorded      int
 	Started, Ended                                        time.Time
@@ -34,7 +34,7 @@ type report struct {
 }
 
 func manifest(git, image string, total int) report {
-	return report{State: incomplete, Gate: "blocked", Started: time.Now().UTC(), GitSHA: git, ImageID: image,
+	return report{State: incomplete, CreditPolicy: creditPolicy, Gate: "blocked", Started: time.Now().UTC(), GitSHA: git, ImageID: image,
 		Model: modelName, Prompt: model.Version, PromptSHA256: hash(raw(model.NewRequest(modelName, raw(model.Task)))),
 		Rules: diagnosis.RuleSetVersion, Proof: diagnosis.ProofPolicyVersion, Thresholds: diagnosis.RuleSetVersion,
 		MaxTokens: model.MaxTokens, Seed: seed, Expected: total}
@@ -140,7 +140,7 @@ func (r *report) finish(suite []dc.Case, pairs []pair, state string) {
 		c := suite[j.slot]
 		if p.Slot != j.slot || j.gap != p.Gap || j.repeat != p.Repeat ||
 			p.CaseSHA256 != locked[j.slot].hash || p.Window != c.Window || p.Revision != c.Version ||
-			p.ScoringVersion != c.Scoring.Version || p.V0.Error != "" || p.V1.Error != "" ||
+			p.ScoringVersion != c.Scoring.Version || p.CreditPolicy != r.CreditPolicy || p.V0.Error != "" || p.V1.Error != "" ||
 			len(p.InputSHA256) != 64 || prior != "" && prior != p.InputSHA256 || !r.compatible(p) {
 			r.State = infrastructure
 			return
@@ -250,6 +250,9 @@ func publish(dir string, r report, suite []dc.Case, pairs []pair) error {
 	for i, m := range r.V0 {
 		fmt.Fprintf(&md, "| %s | %s | %s | %s |\n", m.Name, m.Threshold, format(m), format(r.V1[i]))
 	}
+	if r.State == complete {
+		writeCaseHits(&md, suite, pairs)
+	}
 	fmt.Fprintln(&md, "\n## 未命中与执行失败\n\n行号对应 [逐对原始记录](pairs.jsonl)，含候选、证据引用和缺失谓词序号。全部结果见 [CSV](trials.csv)。\n\n| 行 | 案例摘要 | 重复 | v0 | v1 |\n|---|---|---|---|---|")
 	w := csv.NewWriter(&table)
 	_ = w.Write([]string{"line", "case_sha256", "revision", "gap", "repeat", "arm", "status", "top1", "top3", "false_high", "abstained", "verified", "required", "duration_ms", "failure"})
@@ -272,4 +275,36 @@ func publish(dir string, r report, suite []dc.Case, pairs []pair) error {
 		return invalid
 	}
 	return write(dir, "report.json", raw(r))
+}
+
+// Use the same short digests as the failure table. Keep control samples
+// and missing-evidence repeats outside the fault hit denominator.
+func writeCaseHits(md *bytes.Buffer, suite []dc.Case, pairs []pair) {
+	type counts struct {
+		trials     int
+		top1, top3 [2]int
+	}
+	rows := make([]counts, len(suite))
+	for _, p := range pairs {
+		if p.Gap || suite[p.Slot].ScenarioType != "fault" {
+			continue
+		}
+		row := &rows[p.Slot]
+		row.trials++
+		for arm, s := range []score{p.V0.Score, p.V1.Score} {
+			if s.Top1 {
+				row.top1[arm]++
+			}
+			if s.Top3 {
+				row.top3[arm]++
+			}
+		}
+	}
+	fmt.Fprintf(md, "\n## 各故障案例命中次数 · %s\n\n仅统计原样本。两列均按 Top-1 / Top-3 列出命中次数。\n\n", creditPolicy)
+	fmt.Fprintln(md, "| 案例摘要 | 轮次 | v0 | v1 |\n|---|---|---|---|")
+	for slot, row := range rows {
+		if row.trials > 0 {
+			fmt.Fprintf(md, "| %s | %d | %d / %d | %d / %d |\n", locked[slot].hash[:10], row.trials, row.top1[0], row.top3[0], row.top1[1], row.top3[1])
+		}
+	}
 }

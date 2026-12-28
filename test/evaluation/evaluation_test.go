@@ -20,21 +20,22 @@ func TestScoring(t *testing.T) {
 	}
 	c := suite[5]
 	hit := pick{"SERVICE", serviceID, "slow-query", "LOW", []string{uid(5)}, nil}
+	refs := []diagnosis.InputEvidence{{EvidenceID: uid(5)}}
 	wrong := hit
 	wrong.EntityID = hostID
-	got := grade(c, false, diagnosis.StatusCandidatesFound, []pick{wrong, hit})
+	got := grade(c, false, diagnosis.StatusCandidatesFound, []pick{wrong, hit}, refs)
 	if got.Top1 || !got.Top3 || got.Required != 4 {
 		t.Fatal(got)
 	}
-	if grade(c, false, diagnosis.StatusCandidatesFound, []pick{wrong, wrong, wrong, hit}).Top3 {
+	if grade(c, false, diagnosis.StatusCandidatesFound, []pick{wrong, wrong, wrong, hit}, refs).Top3 {
 		t.Fatal("fourth counted")
 	}
-	if grade(c, true, diagnosis.StatusInconclusive, []pick{wrong}).Abstained || !grade(c, true, diagnosis.StatusInconclusive, nil).Abstained {
+	if grade(c, true, diagnosis.StatusInconclusive, []pick{wrong}, refs).Abstained || !grade(c, true, diagnosis.StatusInconclusive, nil, nil).Abstained {
 		t.Fatal("abstention")
 	}
 	high := wrong
 	high.Confidence = "HIGH"
-	if !grade(suite[1], false, diagnosis.StatusCandidatesFound, []pick{hit, high}).FalseHigh {
+	if !grade(suite[1], false, diagnosis.StatusCandidatesFound, []pick{hit, high}, refs).FalseHigh {
 		t.Fatal("lost erroneous HIGH")
 	}
 	if !gate(8, 10, 80, false) || gate(0, 0, 90, false) || gate(2, 10, 10, true) || !gate(1, 10, 10, true) {

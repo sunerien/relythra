@@ -35,7 +35,7 @@ func TestPairedReplay(t *testing.T) {
 		if i == fixedDelay && (r.ModelReview == nil || r.ModelReview.Status != "accepted" || !p.V1.Score.Top1) {
 			t.Error("missing reviewed SQL prediction")
 		}
-		if i == checkout && (!p.V0.Score.Top1 || !p.V1.Score.Top1 || !strings.Contains(string(p.V1.Raw), "deployed_query_change_matched")) {
+		if i == checkout && (len(p.V0.LookupChangeRanks) != 1 || len(p.V1.LookupChangeRanks) != 1 || !strings.Contains(string(p.V1.Raw), "deployed_query_change_matched")) {
 			t.Error("missing deployed lookup change", p.V0.Score, p.V1.Score)
 		}
 		s.Timeline.Items[len(s.Timeline.Items)-1].ValueSummary = json.RawMessage(`{"entries":[{"line":{"content":"expected_root_cause"}}]}`)
@@ -179,19 +179,19 @@ func TestLookupRequiresProofAndCitations(t *testing.T) {
 		other := c
 		other.ExpectedRootCause.Category = "healthy"
 		other.AllowedVariants = nil
-		if assess(other, s, false, p).Score.Top3 || p.picks[0].Mechanism != "query-plan-regression" {
-			t.Error("answer changed the inferred mechanism")
+		if a := assess(other, s, false, p); a.Score.Top3 || len(a.LookupChangeRanks) != 1 || a.LookupChangeRanks[0] != 1 || p.picks[0].Mechanism != "slow-query" {
+			t.Error("lookup diagnostic changed the generic prediction")
 		}
 		for i := range original.Support {
 			p.picks[0] = original
 			p.picks[0].Support = append(append([]string{}, original.Support[:i]...), original.Support[i+1:]...)
-			if assess(c, s, false, p).Score.Top3 {
+			if a := assess(c, s, false, p); a.Score.Top3 || len(a.LookupChangeRanks) > 0 {
 				t.Fatal("uncited observation counted", i)
 			}
 		}
 		p.picks[0] = original
 		p.picks[0].Proof = nil
-		if assess(c, s, false, p).Score.Top3 {
+		if a := assess(c, s, false, p); a.Score.Top3 || len(a.LookupChangeRanks) > 0 {
 			t.Fatal("generic SQL counted as a plan regression")
 		}
 	}
@@ -208,7 +208,7 @@ func TestMixedStatementsRemainGeneric(t *testing.T) {
 	log.ValueSummary = json.RawMessage(strings.Replace(string(log.ValueSummary), lookupFingerprint(), delayFingerprint, 1))
 	p := compare(t.Context(), job{checkout, 1, false}, c, s, guard(suite))
 	for _, a := range []attempt{p.V0, p.V1} {
-		if a.Error != "" || a.Score.Top3 || !strings.Contains(string(a.Raw), "deployed_query_change_matched") {
+		if a.Error != "" || a.Score.Top3 || len(a.LookupChangeRanks) > 0 || !strings.Contains(string(a.Raw), "deployed_query_change_matched") {
 			t.Fatalf("mixed statements %s %+v", a.Error, a.Score)
 		}
 	}
@@ -231,5 +231,83 @@ func TestLookupPredicateChange(t *testing.T) {
 		if changedLookupPredicate("@@ -1 +1 @@\n"+before+"\n+"+tc.after) != tc.want {
 			t.Error(tc.after)
 		}
+	}
+}
+
+func TestCreditDoesNotInferMoreThanTheCandidate(t *testing.T) {
+	suite, err := load(os.DirFS("cases"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, slot := range []int{checkout, invalidConfig, memoryGrowth, fixedDelay} {
+		c := suite[slot]
+		s := replay(slot, c.Service, c.Environment, c.Window.Start, c.Window.End, false)
+		for _, agent := range []bool{false, true} {
+			p := predict(t.Context(), s, agent, guard(suite))
+			if p.Error != "" || len(p.picks) == 0 {
+				t.Fatal("missing prediction", slot, p.Error)
+			}
+			before := raw(p.picks)
+			a := assess(c, s, false, p)
+			want := slot == fixedDelay
+			if a.Score.Top1 != want || a.Score.Top3 != want || a.Score.Verified != len(c.RequiredEvidence) {
+				t.Errorf("slot %d agent=%t: full evidence, want hit=%t, got %+v", slot, agent, want, a.Score)
+			}
+			if string(raw(p.picks)) != string(before) {
+				t.Errorf("slot %d agent=%t: grading changed the prediction", slot, agent)
+			}
+			// The same prediction must receive the same credit when the
+			// separate inspection of the source data can no longer verify it.
+			empty := assess(c, snapshot{}, false, p).Score
+			if empty.Top1 != a.Score.Top1 || empty.Top3 != a.Score.Top3 || empty.Verified != 0 {
+				t.Errorf("slot %d agent=%t: observation-dependent credit", slot, agent)
+			}
+		}
+	}
+}
+
+func TestReportCreditUsesTheStatedMechanismAndEntity(t *testing.T) {
+	suite, err := load(os.DirFS("cases"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		slot           int
+		rule, specific string
+	}{
+		{checkout, diagnosis.RuleSlowQueryLatency, "query-plan-regression"},
+		{invalidConfig, diagnosis.RuleConfigurationErrorSignal, "invalid-timeout"},
+	} {
+		c := suite[tc.slot]
+		s := replay(tc.slot, c.Service, c.Environment, c.Window.Start, c.Window.End, false)
+		p := predict(t.Context(), s, true, guard(suite))
+		var report diagnosis.Report
+		if err := json.Unmarshal(p.Raw, &report); err != nil || len(report.Candidates) != 1 {
+			t.Fatal("missing final candidate", err)
+		}
+		candidate := report.Candidates[0]
+		if candidate.RuleID != tc.rule || candidate.Hypothesis == nil || candidate.Hypothesis.TriggerChange == "unknown" {
+			t.Fatalf("missing change association for slot %d", tc.slot)
+		}
+		check := func(want bool) {
+			t.Helper()
+			p.picks = []pick{reportPick(candidate)}
+			got := assess(c, s, false, p).Score
+			if got.Top1 != want || got.Top3 != want {
+				t.Fatalf("slot %d: want hit=%t, got %+v", tc.slot, want, got)
+			}
+		}
+		check(false)
+		candidate.Mechanism = ""
+		check(false)
+		candidate.Mechanism = tc.specific
+		check(true)
+		candidate.EntityID = hostID
+		check(false)
+		candidate.EntityID, candidate.EntityType = serviceID, "HOST"
+		check(false)
+		candidate.EntityType = "SERVICE"
+		candidate.Proof.SupportEvidenceIDs = []string{hostID}
+		check(false)
 	}
 }

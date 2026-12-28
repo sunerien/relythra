@@ -584,7 +584,7 @@ docker compose -f deploy/compose/compose.yaml -f deploy/compose/feishu.yaml -f d
 
 配置专用 PostgreSQL 测试库的 `RELYTHRA_TEST_DATABASE_URL` 后，执行 `make control-eval` 可验证健康发布、宿主机压力和多部署场景。详见[发布归因对照评测](docs/demo.md#发布归因对照评测)。
 
-用 `make evaluation` 对当前已提交版本运行 [v0/v1 固定集评测](test/evaluation/README.md)，查看逐轮证据和未命中样本。发布验收另跑 `make evaluation-gate`。评测使用合成观测和本地确定性排序器。
+用 `make evaluation` 对当前已提交版本运行 [v0/v1 固定集评测](test/evaluation/README.md)，查看逐轮证据和未命中样本。发布验收另跑 `make evaluation-gate`。评测使用合成观测和本地确定性排序器。[当前计分口径](test/evaluation/README.md#最终输出与证据分析)只计候选明确给出的机制和实体。证据完整也可能未命中，报告模式成功不能替代发布门禁。
 
 ## 数据库迁移
 

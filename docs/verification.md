@@ -76,7 +76,7 @@ make evaluation-gate
 
 - 对照先预检两轮，再各跑十轮。健康发布和共享依赖中断时的多部署应避免错误归因，宿主压力应进入前三且不产生错误高置信。检查 `relythra-controls-*/summary.json` 中的分子和分母。
 - [固定集评测](../test/evaluation/README.md)用同一观测分别运行 v0 原序规则和 v1 证明过滤与本地排序。七例各十轮，加四十轮缺证据对照，共 110 对。重复轮次验证稳定性，不能外推到真实模型或其他服务。
-- 每条评测命令都会打印自己的目录。看 `report.json` 中的 State、Gate、Expected 和 Recorded，再由 `report.md` 的未命中行号查 `pairs.jsonl` 和 `trials.csv`。报告生成成功不等于通过。发布要求 complete、110/110、pass 和门禁命令成功退出。
+- 每条评测命令都会打印自己的目录。先核对 `report.json` 中的 CreditPolicy（当前为 `final-output-v1`），查看 State、Gate、Expected 和 Recorded，再由 `report.md` 的未命中行号查 `pairs.jsonl` 和 `trials.csv`。报告生成成功不等于通过。发布要求 complete、110/110、pass 和门禁命令成功退出。
 
 ## 交付证据
 
@@ -107,4 +107,4 @@ make evaluation-gate
 - **启动失败**。先看脚本打印的失败服务和端口。若手动演示状态异常，用 `./scripts/demo.sh status` 定位，检查密钥路径、权限和卷对应的旧密码。不要用删除卷解决口令不一致。
 - **采样不全**。查失败目录的 `README.txt`、服务状态和 Prometheus 目标。桌面引擎的指标来自 Linux VM。若不支持绑定 Linux 的 `/proc` 或 `/sys`，改用上述空卷安全验收的容器内核视图。原始 cgroup 不证明容器身份。
 - **报告或截图缺失**。先查调查是否终态、时间线是否完整，再看 Chrome 是否可用。保留本轮私有目录，切勿把原始日志、密钥或评测答案贴到公开评论。
-- **发布被阻塞**。评测负责人跟进 [#227](https://github.com/sunerien/relythra/issues/227)。部署负责人核对外部账号、群权限和内网边界，维护者复扫目标镜像，见[剩余风险](security/acceptance.md#剩余风险与复查)。Kubernetes 和公网多租户鉴权不在 v1 交付范围。
+- **发布被阻塞**。评测负责人按[当前计分口径](../test/evaluation/README.md#最终输出与证据分析)复核各案例的最终候选和缺失机制。历史通过记录不能替代同口径复验。部署负责人核对外部账号、群权限和内网边界，维护者复扫目标镜像，见[剩余风险](security/acceptance.md#剩余风险与复查)。Kubernetes 和公网多租户鉴权不在 v1 交付范围。
