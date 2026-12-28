@@ -25,7 +25,28 @@ type score struct {
 	Missing                          []int
 }
 
-func grade(c dc.Case, gap bool, status string, picks []pick) score {
+// Use only the references in the returned candidate. A partial copy of a
+// proof must not earn credit by borrowing a different observation.
+func (p pick) supported(refs []diagnosis.InputEvidence) bool {
+	if len(p.Support) == 0 {
+		return false
+	}
+	for _, id := range p.Support {
+		if id == "" || !slices.ContainsFunc(refs, func(r diagnosis.InputEvidence) bool { return r.EvidenceID == id }) {
+			return false
+		}
+	}
+	if p.Proof != nil {
+		for _, id := range p.Proof.SupportEvidenceIDs {
+			if !slices.Contains(p.Support, id) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func grade(c dc.Case, gap bool, status string, picks []pick, refs []diagnosis.InputEvidence) score {
 	out := score{Required: len(c.RequiredEvidence), Abstained: status == diagnosis.StatusInconclusive && len(picks) == 0}
 	kind, id := "SERVICE", serviceID
 	switch c.ExpectedRootCause.Category {
@@ -38,7 +59,7 @@ func grade(c dc.Case, gap bool, status string, picks []pick) score {
 		if p.Confidence == diagnosis.ConfidenceHigh && (gap || c.ScenarioType != "fault") {
 			out.FalseHigh = true
 		}
-		if !gap && status == diagnosis.StatusCandidatesFound && i < 3 && p.EntityType == kind && p.EntityID == id && len(p.Support) > 0 &&
+		if !gap && status == diagnosis.StatusCandidatesFound && i < 3 && p.EntityType == kind && p.EntityID == id && p.supported(refs) &&
 			(p.Mechanism == c.ExpectedRootCause.Category || slices.Contains(c.AllowedVariants, p.Mechanism)) {
 			out.Top1 = out.Top1 || i == 0
 			out.Top3 = true

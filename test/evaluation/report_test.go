@@ -32,6 +32,24 @@ func TestReports(t *testing.T) {
 	if json.Unmarshal(read("report.json"), &r) != nil || r.Recorded != 110 || r.State != complete || r.V1[0].Denominator != 40 || r.V1[2].Denominator != 30 || r.V1[3].Denominator != 40 || r.V1[4].Denominator != 280 || r.V1[7].Denominator != 110 {
 		t.Fatal(r)
 	}
+	if r.Gate != "fail" || !bytes.Contains(read("report.json"), []byte(`"CreditPolicy":"final-output-v1"`)) {
+		t.Fatal("missing failed quality gate or prediction provenance")
+	}
+	for _, arm := range [][]metric{r.V0, r.V1} {
+		if arm[0].Numerator != 10 || arm[1].Numerator != 10 || arm[0].Threshold != "≥80%" || arm[1].Threshold != "≥90%" ||
+			arm[4].Numerator != 280 || arm[5].Numerator != 10 {
+			t.Fatal("unexpected credit or evidence metrics", arm)
+		}
+	}
+	for _, slot := range []int{checkout, invalidConfig, memoryGrowth, fixedDelay} {
+		row := "| " + locked[slot].hash[:10] + " | 10 | 0 / 0 | 0 / 0 |"
+		if slot == fixedDelay {
+			row = "| " + locked[slot].hash[:10] + " | 10 | 10 / 10 | 10 / 10 |"
+		}
+		if bytes.Count(read("report.md"), []byte(row)) != 1 {
+			t.Fatal("missing sanitized per-case count", slot)
+		}
+	}
 	if bytes.Count(read("trials.csv"), []byte("\n")) != 221 || !bytes.Contains(read("report.md"), []byte(r.Comparison)) {
 		t.Fatal("missing trials or comparison")
 	}
@@ -62,6 +80,13 @@ func TestReports(t *testing.T) {
 	if r.Gate != "blocked" {
 		t.Fatal("mixed models")
 	}
+	pairs[0].CreditPolicy = ""
+	r = manifest(git, image, 110)
+	r.finish(suite, pairs, complete)
+	if r.Gate != "blocked" || r.State != infrastructure {
+		t.Fatal("mixed scoring policies")
+	}
+	pairs[0].CreditPolicy = creditPolicy
 	pairs[0].Window.End = pairs[0].Window.Start
 	for _, state := range []string{incomplete, infrastructure, security, complete} {
 		r = manifest(git, image, 110)
@@ -69,6 +94,10 @@ func TestReports(t *testing.T) {
 		if r.Gate != "blocked" || len(r.V0) > 0 {
 			t.Fatal("invalid comparison")
 		}
+	}
+	dir = t.TempDir()
+	if run(t.Context(), "cases", dir, git, image, "gate") != 1 || !bytes.Contains(read("report.json"), []byte(`"Gate":"fail"`)) {
+		t.Fatal("quality failure must retain results and fail the release command")
 	}
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
