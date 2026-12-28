@@ -2,6 +2,7 @@ package worker_test
 
 import (
 	"errors"
+	"slices"
 	"testing"
 	"time"
 
@@ -55,6 +56,31 @@ func TestRecoveryAfterRepeatedTimeout(t *testing.T) {
 	if _, err = diagnosissnapshot.ReplayReport(ctx, job.InvestigationID, inputs); err != nil {
 		t.Fatal(err)
 	}
+	if inputs.Snapshot.GapVersion != "v2" {
+		t.Fatalf("gap projection version %q", inputs.Snapshot.GapVersion)
+	}
+	inputs.Snapshot.GapVersion = "unknown"
+	if _, err = diagnosissnapshot.ReplayReport(ctx, job.InvestigationID, inputs); err == nil {
+		t.Fatal("accepted an unknown recovery gap version")
+	}
+	inputs.Snapshot.GapVersion = "v2"
+	report := inputs.Snapshot.Report
+	const legacySummary = "No signal met the minimum proof requirements. The cause remains unresolved."
+	original := report.Summary
+	report.Summary = legacySummary
+	if _, err = diagnosissnapshot.ReplayReport(ctx, job.InvestigationID, inputs); err == nil {
+		t.Fatal("accepted removed deployment guidance")
+	}
+	report.Summary = original
+	report.RecoveryGaps = slices.DeleteFunc(report.RecoveryGaps, func(code string) bool { return code == "no_deployment" })
+	if _, err = diagnosissnapshot.ReplayReport(ctx, job.InvestigationID, inputs); err == nil {
+		t.Fatal("accepted removed deployment gap")
+	}
+	report.Summary = legacySummary
+	inputs.Snapshot.GapVersion = "v1"
+	if _, err = diagnosissnapshot.ReplayReport(ctx, job.InvestigationID, inputs); err != nil {
+		t.Fatal("v1 gap replay", err)
+	}
 	// Simulate a v1 report sealed before recovery gaps were added.
 	inputs.Snapshot.Report.RecoveryGaps = nil
 	if _, err = diagnosissnapshot.ReplayReport(ctx, job.InvestigationID, inputs); err == nil {
@@ -66,7 +92,7 @@ func TestRecoveryAfterRepeatedTimeout(t *testing.T) {
 	}
 	var ok bool
 	err = f.db.QueryRow(`SELECT confidence='INCONCLUSIVE' AND result_status='INSUFFICIENT_EVIDENCE'
- AND data_gaps ? 'prometheus_missing' AND rule_report::text NOT LIKE '%private-canary%'
+ AND data_gaps ? 'no_deployment' AND data_gaps ? 'prometheus_missing' AND rule_report::text NOT LIKE '%private-canary%'
  AND (SELECT count(*) FROM evidence WHERE source_type='LOKI' AND completeness='COMPLETE')=1
  AND (SELECT count(*) FROM tool_calls WHERE status='FAILED' AND error_code='prometheus_timeout')=5
  AND (SELECT count(*) FROM evidence WHERE source_type='PROMETHEUS' AND completeness='MISSING')=1

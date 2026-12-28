@@ -327,7 +327,7 @@ func TestFinishInvestigationCollectionJobAtomicallySetsTerminalStatus(t *testing
 	var got CollectionDiagnosis
 	manifest := *snapshot
 	manifest.Report = nil
-	manifest.GapVersion = "v1"
+	manifest.GapVersion = "v2"
 	if err := json.Unmarshal(raw, &got); err != nil || !reflect.DeepEqual(&got, &manifest) {
 		t.Fatalf("snapshot=%s err=%v", raw, err)
 	}

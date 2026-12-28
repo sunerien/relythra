@@ -181,6 +181,9 @@ func TestDiagnosisFromPersistedConnectorEvidence(t *testing.T) {
 				t.Fatalf("formal report changed after late evidence: %v, count=%d", err, len(formal.Evidence))
 			}
 			data := report.Data
+			if !slices.Equal(data.RecoveryGaps, []string{"no_deployment"}) || !strings.Contains(data.Summary, "Check the deployment history") || len(data.Candidates) != 1 || data.Candidates[0].TriggerChange != "" {
+				t.Fatalf("slow SQL without a release: gaps=%v summary=%q", data.RecoveryGaps, data.Summary)
+			}
 			if report.RequestID == "" || report.RequestID != response.Header().Get("X-Request-ID") ||
 				data.InvestigationID != investigationID || data.ReportVersion != "v1" || data.Summary == "" ||
 				data.Status != diagnosis.StatusCandidatesFound || data.EligibleTotal != 1 || len(data.Candidates) != 1 ||

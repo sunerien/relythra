@@ -214,7 +214,7 @@ func (repository *Postgres) FinishInvestigationCollectionJob(
 		// All writers seal the projection version, including non-Worker
 		// callers that construct a diagnosis directly.
 		manifest := *snapshot
-		manifest.GapVersion = "v1"
+		manifest.GapVersion = RecoveryGapVersion
 		encoded, err = json.Marshal(&manifest)
 		if err != nil {
 			return false, fmt.Errorf("encode collection diagnosis: %w", err)
