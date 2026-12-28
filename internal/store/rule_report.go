@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"reflect"
 	"slices"
 
 	"github.com/Weiki886/relythra/internal/diagnosis"
@@ -15,7 +16,7 @@ import (
 // trigger can still roll back the report and the terminal transition.
 func insertRuleReport(ctx context.Context, tx *sql.Tx, jobID string, snapshot *CollectionDiagnosis, status domain.InvestigationStatus) error {
 	r := snapshot.Report
-	if r.InvestigationID != snapshot.InvestigationID || r.AnalysisStatus != snapshot.AnalysisStatus() || (r.ModelDegraded() && status != domain.InvestigationInsufficientEvidence) ||
+	if !reflect.DeepEqual(r.DeploymentCoverage, snapshot.DeploymentCoverage) || r.InvestigationID != snapshot.InvestigationID || r.AnalysisStatus != snapshot.AnalysisStatus() || (r.ModelDegraded() && status != domain.InvestigationInsufficientEvidence) ||
 		r.RuleSetVersion != snapshot.RuleSetVersion || r.ThresholdVersion != snapshot.ThresholdVersion ||
 		r.ProofPolicyVersion != snapshot.ProofPolicyVersion || r.ReportVersion != "v1" ||
 		r.EvidenceLimit != CollectionDiagnosisEvidenceLimit || r.EvidenceTotal != snapshot.EvidenceTotal ||

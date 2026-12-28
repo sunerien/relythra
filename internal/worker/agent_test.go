@@ -1,7 +1,9 @@
 package worker
 
 import (
+	"github.com/Weiki886/relythra/internal/store"
 	"testing"
+	"time"
 
 	"github.com/Weiki886/relythra/internal/datasource"
 )
@@ -31,5 +33,27 @@ func TestAgentRejectsUnregisteredAndPaidOperations(t *testing.T) {
 	req.costMicros = 1
 	if req.allowed() {
 		t.Fatal("cost budget exceeded")
+	}
+}
+
+func TestObservationPlanClipping(t *testing.T) {
+	now := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		name     string
+		recovery time.Duration
+		bound    string
+		end      time.Time
+	}{
+		{"recovered", -time.Hour, "recovery", now.Add(-55 * time.Minute)},
+		{"current", -time.Minute, "current_time", now},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ended := now.Add(tc.recovery)
+			alert := &store.ContextAlert{StartsAt: now.Add(-8 * time.Hour), EndsAt: &ended}
+			plan, ok := collectionWindow(alert, now)
+			if !ok || plan.RequestedStart != alert.StartsAt.Add(-5*time.Minute) || plan.RequestedEnd == nil || *plan.RequestedEnd != ended.Add(5*time.Minute) || plan.EndBound != tc.bound || plan.End != tc.end || plan.Start != tc.end.Add(-6*time.Hour) {
+				t.Fatalf("plan=%+v", plan)
+			}
+		})
 	}
 }

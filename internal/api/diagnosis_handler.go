@@ -84,10 +84,11 @@ func (handler *handler) getInvestigationDiagnosis(w http.ResponseWriter, r *http
 		return
 	}
 	response := investigationDiagnosis{
-		InvestigationID:   id,
-		EvidenceTotal:     timeline.Total,
-		EvidenceLimit:     diagnosissnapshot.EvidenceLimit,
-		EvidenceTruncated: diagnosissnapshot.Truncated(timeline),
+		InvestigationID:    id,
+		EvidenceTotal:      timeline.Total,
+		EvidenceLimit:      diagnosissnapshot.EvidenceLimit,
+		EvidenceTruncated:  diagnosissnapshot.Truncated(timeline),
+		DeploymentCoverage: timeline.DeploymentCoverage,
 	}
 	// A selected prefix cannot establish the absence of counterevidence.
 	if response.EvidenceTruncated {

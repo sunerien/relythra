@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/Weiki886/relythra/internal/diagnosis"
 	"github.com/Weiki886/relythra/internal/domain"
 )
 
@@ -29,13 +30,14 @@ type InvestigationTimelineFilter struct {
 }
 
 type InvestigationTimeline struct {
-	DeploymentMatch *DeploymentMatch            `json:"deployment_match,omitempty"`
-	InvestigationID string                      `json:"investigation_id"`
-	Items           []InvestigationTimelineItem `json:"items"`
-	Total           int                         `json:"total"`
-	Limit           int                         `json:"limit"`
-	Offset          int                         `json:"offset"`
-	HasMore         bool                        `json:"has_more"`
+	DeploymentCoverage *diagnosis.DeploymentCoverage `json:"deployment_coverage,omitempty"`
+	DeploymentMatch    *DeploymentMatch              `json:"deployment_match,omitempty"`
+	InvestigationID    string                        `json:"investigation_id"`
+	Items              []InvestigationTimelineItem   `json:"items"`
+	Total              int                           `json:"total"`
+	Limit              int                           `json:"limit"`
+	Offset             int                           `json:"offset"`
+	HasMore            bool                          `json:"has_more"`
 }
 
 type InvestigationTimelineItem struct {
@@ -85,6 +87,10 @@ func (repository *Postgres) GetInvestigationTimeline(
 	if err != nil {
 		return InvestigationTimeline{}, fmt.Errorf("read deployment matching window: %w", err)
 	}
+	coverage, err := readDeploymentCoverage(ctx, tx, investigationID, match)
+	if err != nil {
+		return InvestigationTimeline{}, fmt.Errorf("read deployment coverage: %w", err)
+	}
 	var total int
 	if err := tx.QueryRowContext(ctx, "SELECT count(*) FROM evidence"+where, arguments...).Scan(&total); err != nil {
 		return InvestigationTimeline{}, fmt.Errorf("count investigation timeline evidence: %w", err)
@@ -124,13 +130,14 @@ func (repository *Postgres) GetInvestigationTimeline(
 		return InvestigationTimeline{}, fmt.Errorf("commit investigation timeline read: %w", err)
 	}
 	return InvestigationTimeline{
-		DeploymentMatch: match,
-		InvestigationID: investigationID,
-		Items:           items,
-		Total:           total,
-		Limit:           limit,
-		Offset:          offset,
-		HasMore:         offset+len(items) < total,
+		DeploymentMatch:    match,
+		DeploymentCoverage: coverage,
+		InvestigationID:    investigationID,
+		Items:              items,
+		Total:              total,
+		Limit:              limit,
+		Offset:             offset,
+		HasMore:            offset+len(items) < total,
 	}, nil
 }
 

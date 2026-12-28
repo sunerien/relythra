@@ -84,6 +84,13 @@ func finishReport(report Report, items []store.InvestigationTimelineItem, gapVer
 			report.Summary += " Deployment details are incomplete. Verify the release version and affected instances."
 		}
 	}
+	if report.DeploymentCoverage.Incomplete() {
+		gaps = append(gaps, "deployment_comparison_incomplete")
+		report.Summary += " GitHub checks are incomplete. The evidence cannot establish an exclusive deployment cause."
+		for i := range report.Candidates {
+			report.Candidates[i].TriggerChange = ""
+		}
+	}
 	slices.Sort(gaps)
 	report.RecoveryGaps = slices.Compact(gaps)
 	return report
@@ -99,6 +106,7 @@ func eligibleReport(result Result, items []store.InvestigationTimelineItem) Repo
 		items = nil
 	}
 	report := Report{
+		DeploymentCoverage:  result.DeploymentCoverage,
 		ReportVersion:       "v1",
 		InvestigationID:     result.InvestigationID,
 		RuleSetVersion:      result.RuleSetVersion,

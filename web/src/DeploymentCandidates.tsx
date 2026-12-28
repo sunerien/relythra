@@ -1,3 +1,4 @@
+import DeploymentCoverage from "./DeploymentCoverage";
 import { useCallback, useState } from "react";
 import {
   deploymentPageSize,
@@ -62,6 +63,7 @@ export default function DeploymentCandidates({
       ) : (
         <p className="muted">未记录匹配窗口，无法确认部署总数或是否截断。</p>
       ))}
+      {page && <DeploymentCoverage coverage={page.coverage} />}
       {page && page.items.length === 0 && (
         <p className="muted">
           {offset

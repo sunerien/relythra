@@ -111,7 +111,7 @@ func project(report Report, items []store.InvestigationTimelineItem) (projection
 			if sources[id] == "" {
 				return projection{}, "invalid_context"
 			}
-			if sources[id] == "GITHUB" {
+			if sources[id] == "GITHUB" && !report.DeploymentCoverage.Incomplete() {
 				trigger = "linked_diff"
 			}
 		}

@@ -34,7 +34,7 @@ const (
 	collectionMaxPoints             = int(datasource.MaxQueryWindow/collectionQueryStep) + 1
 	collectionRuntimeLines          = 20
 	collectionRuntimeBytes          = 32 * 1024
-	collectionGitHubCandidates      = 4
+	collectionGitHubCandidates      = store.GitHubCandidateLimit
 	collectionGitHubMaxFiles        = 4
 	collectionGitHubDiffBytes       = 8 << 10
 	collectionGitHubPatchBytes      = 2 << 10
@@ -48,6 +48,7 @@ var (
 )
 
 type collectionRepository interface {
+	RecordObservationPlan(context.Context, diagnosis.ObservationPlan) error
 	RenewCollection(context.Context, store.InvestigationCollectionJob, time.Duration) (time.Duration, error)
 	FailCollection(context.Context, store.InvestigationCollectionJob, string) error
 	StartAgentTool(context.Context, string, store.ToolArguments) (string, error)
@@ -156,7 +157,7 @@ func (processor *CollectionProcessor) process(ctx context.Context, job store.Inv
 	}
 
 	if investigation.Status == domain.InvestigationCollecting {
-		windowStart, windowEnd, ok := collectionWindow(investigation.Alert, processor.now())
+		plan, ok := collectionWindow(investigation.Alert, processor.now())
 		if !ok {
 			return processor.retry(ctx, job, "investigation_context_unavailable")
 		}
@@ -169,7 +170,19 @@ func (processor *CollectionProcessor) process(ctx context.Context, job store.Inv
 				return processor.retry(ctx, job, "mapping_scope_conflict")
 			}
 		}
-		if err := processor.collect(ctx, job, investigation, mappings, windowStart, windowEnd); err != nil {
+		m, count := findMapping(mappings, datasource.SourceGitHub)
+		switch {
+		case count == 0:
+			plan.GitHubSkip = "missing_mapping"
+		case processor.githubConnector == nil:
+			plan.GitHubSkip = "unsupported"
+		case !hasTemplateBundle(m.Templates, m.SourceType, githubBundleTemplates):
+			plan.GitHubSkip = "missing_templates"
+		}
+		if err := processor.repository.RecordObservationPlan(ctx, plan); err != nil {
+			return processor.retry(ctx, job, persistenceFailure(err).code)
+		}
+		if err := processor.collect(ctx, job, investigation, mappings, plan.Start, plan.End); err != nil {
 			return err
 		}
 	}
@@ -261,11 +274,14 @@ func (processor *CollectionProcessor) analyzeInvestigation(
 		Status:             analysis.Status,
 		EvidenceTotal:      timeline.Total,
 		EvidenceTruncated:  diagnosissnapshot.Truncated(timeline),
+		DeploymentCoverage: timeline.DeploymentCoverage,
 		InputEvidence:      analysis.InputEvidence,
 	}
 	result := diagnosissnapshot.Result{
 		InvestigationID: snapshot.InvestigationID, EvidenceTotal: timeline.Total, EvidenceLimit: diagnosissnapshot.EvidenceLimit,
-		EvidenceTruncated: snapshot.EvidenceTruncated, AnalysisResult: analysis,
+		DeploymentCoverage: snapshot.DeploymentCoverage,
+		EvidenceTruncated:  snapshot.EvidenceTruncated,
+		AnalysisResult:     analysis,
 	}
 	var report diagnosissnapshot.Report
 	switch {
@@ -835,22 +851,21 @@ type collectionFailure struct {
 
 func (failure *collectionFailure) Error() string { return failure.code }
 
-func collectionWindow(alert *store.ContextAlert, now time.Time) (time.Time, time.Time, bool) {
+func collectionWindow(alert *store.ContextAlert, now time.Time) (diagnosis.ObservationPlan, bool) {
 	if alert == nil || alert.StartsAt.IsZero() || now.IsZero() || alert.StartsAt.After(now) {
-		return time.Time{}, time.Time{}, false
+		return diagnosis.ObservationPlan{}, false
 	}
-	end := now.UTC()
+	plan := diagnosis.ObservationPlan{RequestedStart: alert.StartsAt.UTC().Add(-collectionLookback), End: now.UTC(), EndBound: "current_time"}
 	if alert.EndsAt != nil {
-		postAlertEnd := alert.EndsAt.UTC().Add(collectionLookahead)
-		if postAlertEnd.Before(end) {
-			end = postAlertEnd
+		recovery := alert.EndsAt.UTC().Add(collectionLookahead)
+		plan.RequestedEnd = &recovery
+		if !recovery.After(plan.End) {
+			plan.End = recovery
+			plan.EndBound = "recovery"
 		}
 	}
-	start := alert.StartsAt.UTC().Add(-collectionLookback)
-	if end.Sub(start) > datasource.MaxQueryWindow {
-		start = end.Add(-datasource.MaxQueryWindow)
-	}
-	return start, end, end.After(start)
+	plan.Start = maxStart(plan.RequestedStart, plan.End, datasource.MaxQueryWindow)
+	return plan, plan.End.After(plan.Start)
 }
 
 func parseSecretReference(raw string) (*secrets.Reference, error) {

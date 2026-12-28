@@ -14,6 +14,15 @@ import {
 import { deployment } from "../src/test/deploymentFixture.ts";
 import { containerEvidence, mapped } from "../src/test/containerFixture.ts";
 
+const coverage = {
+  observation: {
+    requested_start: "2026-11-18T00:55:00Z", start: "2026-11-18T00:55:00Z",
+    end: "2026-11-18T01:02:00Z", end_bound: "current_time",
+  },
+  candidates: [{ deployment_id: deployment.query_parameters.deployment_event_id,
+    status: "unexamined", reason: "missing_mapping" }],
+  omitted: 0,
+};
 const origin = "https://workbench.test";
 const list = "/api/v1/investigations";
 const detail = list + "/" + investigationID;
@@ -151,7 +160,7 @@ const responses = new Map<string, unknown>([
     }],
   }],
   [detail + "/diagnosis", diagnosis],
-  [detail + "/diagnosis/report", { ...report, private_field: "omit from export" }],
+  [detail + "/diagnosis/report", { ...report, deployment_coverage: coverage, private_field: "omit from export" }],
   [
     detail + "/evidence-summary",
     {
@@ -371,7 +380,7 @@ for (const width of [1280, 320]) {
         button("导出 JSON").press("Enter"),
       ]);
       const exported = await readFile(await download.path(), "utf8");
-      assert.deepEqual(JSON.parse(exported), report);
+      assert.deepEqual(JSON.parse(exported), { ...report, deployment_coverage: coverage });
       await checkWidth(page);
 
       const citation = button("E01 报告支持证据 " + metric.id);

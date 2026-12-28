@@ -342,7 +342,7 @@ func TestFinishInvestigationCollectionJobAtomicallySetsTerminalStatus(t *testing
 			t.Fatalf("history guard=%v", err)
 		}
 	}
-	if err := goose.DownContext(ctx, db, "."); err == nil || !strings.Contains(err.Error(), "cannot discard recorded deployment matching windows") {
+	if err := goose.DownToContext(ctx, db, ".", 16); err == nil || !strings.Contains(err.Error(), "cannot discard recorded deployment matching windows") {
 		t.Fatalf("deployment match downgrade protection: %v", err)
 	}
 	// Remove only this fixture's projections to exercise the older report guard.

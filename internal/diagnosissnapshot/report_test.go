@@ -48,6 +48,20 @@ func TestReportRanksProofsWithoutPromotingSignals(t *testing.T) {
 	if got := BuildReport(result, nil); len(got.Candidates) != 1 || got.Candidates[0].Confidence != diagnosis.ConfidenceLow {
 		t.Fatal("a proof-backed low confidence hypothesis should retain its grade")
 	}
+	low.TriggerChange = "deploy-a"
+	result.Candidates = []diagnosis.Candidate{low}
+	for _, coverage := range []*diagnosis.DeploymentCoverage{
+		{Omitted: 1},
+		{Candidates: []diagnosis.DeploymentCheck{{Status: "verified"}, {Status: "unexamined", Reason: "agent_budget_exhausted"}}},
+		{Candidates: []diagnosis.DeploymentCheck{{Status: "failed", Reason: "timeout"}}},
+	} {
+		result.DeploymentCoverage = coverage
+		partial := BuildReport(result, nil)
+		if partial.Candidates[0].TriggerChange != "" || !slices.Contains(partial.RecoveryGaps, "deployment_comparison_incomplete") {
+			t.Fatal("attributed a trigger with unchecked deployments")
+		}
+	}
+	result.DeploymentCoverage = nil
 	result.Candidates = []diagnosis.Candidate{signal, conflict}
 	got := BuildReport(result, nil)
 	if got.Status != diagnosis.StatusInconclusive || got.AnalysisStatus != diagnosis.StatusCandidatesFound ||
