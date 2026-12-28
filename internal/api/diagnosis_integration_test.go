@@ -205,6 +205,13 @@ func TestDiagnosisFromPersistedConnectorEvidence(t *testing.T) {
 					t.Fatalf("report exposed %s", private)
 				}
 			}
+			t.Run("definitive report rejects retry", func(t *testing.T) {
+				h := controlHandlerWithAlert(t, db)
+				a := completedActivity(t, h, investigationID)
+				if a.Control != "" || retryRequest(h, investigationID, a.Version, true).Code != http.StatusConflict {
+					t.Fatal("a supported slow SQL hypothesis must not permit retry")
+				}
+			})
 		})
 	}
 }
@@ -688,7 +695,11 @@ func insertDiagnosisFixture(t *testing.T, db *sql.DB) (investigationID, serviceI
 }
 
 func TestDiagnosisFromPersistedContainerRestartEvidence(t *testing.T) {
-	db := openDiagnosisTestDB(t)
+	persistRestartSignal(t, openDiagnosisTestDB(t))
+}
+
+func persistRestartSignal(t *testing.T, db *sql.DB) investigationDiagnosis {
+	t.Helper()
 	ctx := context.Background()
 	investigationID, serviceID := insertDiagnosisFixture(t, db)
 	repository := store.NewPostgres(db)
@@ -783,6 +794,7 @@ func TestDiagnosisFromPersistedContainerRestartEvidence(t *testing.T) {
 			t.Fatalf("diagnosis leaked %q", private)
 		}
 	}
+	return result
 }
 
 func TestDiagnosisFromPersistedRuntimeMemoryPeerEvidence(t *testing.T) {

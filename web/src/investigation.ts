@@ -563,8 +563,9 @@ export function parseActivity(value: unknown) {
   const version = row.version === undefined ? undefined : integer(row.version);
   const control = row.control === undefined ? undefined : choice(row.control, ["cancel", "retry"] as const);
   const status = choice(row.status, investigationStatuses);
-  const retryable = status === "FAILED" || status === "INSUFFICIENT_EVIDENCE";
-  if (control && (!version || status === "COMPLETED" || (control === "retry") !== retryable))
+  // The server checks the sealed report and current alert before offering retry.
+  const terminal = status === "COMPLETED" || status === "FAILED" || status === "INSUFFICIENT_EVIDENCE";
+  if (control && (!version || (control === "retry") !== terminal))
     return invalid();
   const total = row.evidence_total === undefined ? undefined : integer(row.evidence_total);
   const complete = row.evidence_complete === undefined ? undefined : integer(row.evidence_complete);

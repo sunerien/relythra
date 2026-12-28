@@ -17,14 +17,26 @@ type InvestigationControl struct {
 
 // Both the activity view and the locked command use this policy. A retry
 // starts a new attempt using current registered ownership, never client input.
+// A completed analysis can contain only raw signals. In that case require
+// the sealed final report itself to have no supported hypothesis.
 const availableControl = `CASE
  WHEN j.status IN ('RUNNING','PENDING') AND i.completed_at IS NULL THEN 'cancel'
- WHEN i.status IN ('FAILED','INSUFFICIENT_EVIDENCE') AND j.status IN ('FAILED','COMPLETED')
+ WHEN j.status IN ('FAILED','COMPLETED') AND (
+   i.status IN ('FAILED','INSUFFICIENT_EVIDENCE')
+   OR (i.status='COMPLETED' AND j.status='COMPLETED' AND j.diagnosis_snapshot IS NOT NULL
+       AND EXISTS (
+         SELECT 1 FROM reports r WHERE r.investigation_id=i.id
+         AND r.result_status='COMPLETED' AND r.confidence='INCONCLUSIVE'
+         AND r.rule_report->>'status'='INCONCLUSIVE' AND r.rule_report->'candidates'='[]'::jsonb
+       ))
+ )
  AND NOT EXISTS (SELECT 1 FROM investigations newer WHERE newer.incident_id=i.incident_id AND newer.attempt>i.attempt)
  AND EXISTS (
  SELECT 1 FROM incidents inc JOIN alerts a ON a.id=inc.alert_id AND a.project_id=inc.project_id
+ JOIN projects p ON p.id=inc.project_id AND p.deleted_at IS NULL
  JOIN services s ON s.id=inc.service_id AND s.project_id=inc.project_id AND s.deleted_at IS NULL
- WHERE inc.id=i.incident_id AND a.status='FIRING' AND a.service_id=i.service_id AND inc.service_id=i.service_id
+ WHERE inc.id=i.incident_id AND inc.status IN ('OPEN','INVESTIGATING') AND inc.ended_at IS NULL
+ AND a.status='FIRING' AND a.ends_at IS NULL AND a.service_id=i.service_id AND inc.service_id=i.service_id
  AND a.environment=i.environment AND inc.environment=i.environment
  ) THEN 'retry' ELSE '' END`
 

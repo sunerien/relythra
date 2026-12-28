@@ -504,3 +504,77 @@ test("deployment context survives report display and JSON export", async (t) => 
     }
   }
 });
+
+test("only server-authorized completed investigations can be retried", async (t) => {
+  const browser = await chromium.launch({ channel: "chrome" });
+  t.after(() => browser.close());
+  for (const scenario of ["definitive", "resolved", "remapped", "stale", "duplicate"]) {
+    const page = await browser.newPage({ serviceWorkers: "block" });
+    page.setDefaultTimeout(5000);
+    const { errors } = await serveWorkbench(page);
+    const button = (name: string) => page.getByRole("button", { name, exact: true });
+    const allowed = scenario === "stale" || scenario === "duplicate";
+    const context = {
+      ...investigationContext, status: "COMPLETED", completed_at: "2026-11-18T01:06:00Z",
+      ...(scenario === "resolved" && { alert: {
+        ...investigationContext.alert, status: "RESOLVED", ends_at: "2026-11-18T01:07:00Z",
+      } }),
+      ...(scenario === "remapped" && { service: null, environment: null, mapping_status: "CONFLICT" }),
+    };
+    await page.route(origin + detail, (route) => route.fulfill({ json: { data: context } }));
+    await page.route(origin + detail + "/agent-activity", (route) => route.fulfill({ json: { data: {
+      investigation_id: investigationID, status: "COMPLETED", version: 7, attempts: 1,
+      calls: [], failure: "", ...(allowed && { control: "retry" }),
+    } } }));
+    if (scenario !== "definitive") {
+      await page.route(origin + detail + "/diagnosis/report", (route) => route.fulfill({ json: { data: {
+        ...report, status: "INCONCLUSIVE", eligible_total: 0, candidates: [],
+        excluded_reasons: ["no_proof_policy"], summary: "No signal met the minimum proof requirements.",
+      } } }));
+    }
+    let posts = 0;
+    await page.route(origin + control, (route) => {
+      posts++;
+      assert.equal(route.request().headers().authorization, "Bearer " + syntheticToken);
+      assert.deepEqual(route.request().postDataJSON(), { action: "retry", version: 7 });
+      return scenario === "stale"
+        ? route.fulfill({ status: 409, json: { error: "conflict" } })
+        : route.fulfill({ status: 202, json: { data: { action: "retry", investigation_id: evidence.id } } });
+    });
+    await page.goto(origin);
+    const service = page.getByLabel("服务标识");
+    await service.fill("checkout-api");
+    await service.press("Enter");
+    await button("查看调查 " + investigationID).click();
+    await button("历史规则报告").click();
+    await page.getByText(scenario === "definitive" ? /展示 1 \/ 1 个候选/ : /证据不足 · INCONCLUSIVE/).waitFor();
+    await button("查看工具调用").click();
+    await page.getByText(/当前步骤 · 已完成/).waitFor();
+    assert.equal(await button("取消调查").count(), 0);
+    assert.equal(posts, 0);
+    if (allowed) {
+      await button("重新调查").click();
+      await page.getByText(/最终报告未得出结论/).waitFor();
+      const token = page.getByLabel("调查管理令牌");
+      await token.fill(syntheticToken);
+      await button("确认重新调查").evaluate((el) => {
+        (el as HTMLButtonElement).click();
+        (el as HTMLButtonElement).click();
+      });
+      const link = page.getByRole("link", { name: "打开新调查" });
+      if (scenario === "stale") {
+        await page.getByText(/调查状态已变化/).waitFor();
+        assert.equal(await link.count(), 0);
+      } else {
+        assert.equal(await link.getAttribute("href"), "/investigations/" + evidence.id);
+        assert.ok(await button("确认重新调查").isDisabled());
+      }
+      assert.equal(posts, 1);
+      assert.equal(await token.inputValue(), "");
+    } else {
+      assert.equal(await button("重新调查").count(), 0);
+    }
+    assert.deepEqual(errors, []);
+    await page.close();
+  }
+});
