@@ -137,8 +137,22 @@ class MatrixTests(unittest.TestCase):
             self.assertIn("if: always() &&", section)
             self.assertIn("steps.demo-smoke.outcome == 'failure'", section)
 
-    def test_run_binds_six_reports_to_one_attempt_and_all_eight_successes(self):
+    def test_diagnosis_jobs_gate_compose_smoke(self):
+        workflow = (ROOT / ".github/workflows/ci.yml").read_text()
+        self.assertIn("  compose-smoke-drill:", workflow)
+        matrix, gate = workflow.split("  compose-smoke-drill:")[1].split("  compose-smoke:")
+        self.assertIn("fail-fast: false", matrix)
+        self.assertIn("scenario: [memory-growth]", matrix)
+        self.assertIn("volume: [clean, persistent]", matrix)
+        self.assertIn("scripts/demo_drill.py", matrix)
+        self.assertIn("if-no-files-found: error", matrix)
+        self.assertIn("- compose-smoke-drill", gate)
+        self.assertIn("needs.compose-smoke-drill.result", gate)
+        self.assertIn('test "$DRILL_RESULT" = success', gate)
+
+    def test_run_binds_six_reports_to_one_attempt_and_all_jobs(self):
         names = ["Backend", "Frontend", "Compose basic smoke", "Compose smoke"]
+        names.extend(f"Compose diagnosis (memory-growth, {mode})" for mode in ("clean", "persistent"))
         root = self.root / "artifacts"
         number = 0
         for scenario in ("runtime", "slow-sql"):
@@ -157,7 +171,7 @@ class MatrixTests(unittest.TestCase):
         args = ("run", root, path, COMMIT)
         path.write_text(json.dumps(run))
         output = self.check_cli(True, *args)
-        self.assertIn("6 reports", output)
+        self.assertIn("6 reports, 10 jobs", output)
         self.assertIn("71s", output)
         self.assertIn("Backend | 10s | 50s", output)
         for patch in ({"attempt": 1}, {"databaseId": 321}, {"headSha": "b" * 40},

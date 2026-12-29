@@ -10,3 +10,7 @@ secrets
 test/evaluation
 internal/api/release_control*_test.go
 scripts/demo_faults*.py
+scripts/demo_drill*.py
+deploy/compose/diagnosis.yaml
+deploy/demo/drills
+web/browser/drill.ts

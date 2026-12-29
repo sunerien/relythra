@@ -215,6 +215,41 @@ jobs:
           if-no-files-found: error
           retention-days: 3
 
+  compose-smoke-drill:
+    name: Compose diagnosis (${{ matrix.scenario }}, ${{ matrix.volume }})
+    strategy:
+      fail-fast: false
+      matrix:
+        scenario: [memory-growth]
+        volume: [clean, persistent]
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Set up Node.js for browser acceptance
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - name: Install browser test dependencies
+        run: make web-install
+      - name: Verify deployment through recovery
+        id: drill
+        env:
+          SCENARIO: ${{ matrix.scenario }}
+          VOLUME: ${{ matrix.volume }}
+        run: python3 -B scripts/demo_drill.py --scenario "$SCENARIO" --volumes "$VOLUME"
+      - name: Preserve bounded receipts and browser captures
+        if: always() && (steps.drill.outcome == 'success' || steps.drill.outcome == 'failure')
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: diagnosis-${{ matrix.scenario }}-${{ matrix.volume }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/relythra-drill-receipts-*/
+          if-no-files-found: error
+          retention-days: 3
+
   compose-smoke:
     name: Compose smoke
     runs-on: ubuntu-latest
@@ -226,6 +261,7 @@ jobs:
       - compose-smoke-basic
       - compose-smoke-clean
       - compose-smoke-persistent
+      - compose-smoke-drill
     steps:
       - name: Require all acceptance jobs to succeed
         env:
@@ -233,6 +269,7 @@ jobs:
           FRONTEND_RESULT: ${{ needs.frontend.result }}
           BASIC_RESULT: ${{ needs.compose-smoke-basic.result }}
           CLEAN_RESULT: ${{ needs.compose-smoke-clean.result }}
+          DRILL_RESULT: ${{ needs.compose-smoke-drill.result }}
           PERSISTENT_RESULT: ${{ needs.compose-smoke-persistent.result }}
         run: |
           printf 'Backend=%s Frontend=%s Basic=%s Clean=%s Persistent=%s\n' \
@@ -242,3 +279,4 @@ jobs:
           test "$BASIC_RESULT" = success
           test "$CLEAN_RESULT" = success
           test "$PERSISTENT_RESULT" = success
+          test "$DRILL_RESULT" = success

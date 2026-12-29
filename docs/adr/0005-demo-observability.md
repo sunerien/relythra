@@ -54,3 +54,9 @@ node_exporter 只读挂载 proc/sys，不启用额外 collectors。cAdvisor 不�
 - 两端都必须有相同的 `project`、`service`（有权查看事件的调查目标）、`env`、`host_id` 和 `mount_id="app-data"`。使用项目隔离的只读端点，禁止外部输入覆盖这些标签。身份绑定及采集时钟由运维方负责。不要上报原始路径、设备号、客户标识和凭据。接口只能选择模板，不能传入挂载点或查询文本。
 
 在仓库根目录执行 `go test -count=1 -v ./internal/connector/prometheus ./internal/connector/loki ./internal/diagnosissnapshot -run TestDisk`。时间线夹具不需要数据库或宿主机文件。将 Prometheus 3.15.1 的 `promtool` 加入 PATH 后，同一命令还会用该引擎检查查询的时间边界，未安装时单独跳过这个子测试。生产接入仍需单独验证采集器的来源和授权，不能根据夹具推断真实主机的容量或故障。
+
+## #245 私有工作集与诊断验收
+
+在[内存增长演练](../demo.md#内存增长诊断演练)中，库存容器仅在打开 `DEMO_OBSERVE_WORKING_SET` 且私有 cgroup v2 根路径与 256 MiB 限额匹配时暴露自身 `memory.current - inactive_file`，缺失或异常不补零。独立抓取配置只包含两个库存副本，保留容器标识和版本，避免与 cAdvisor 重复计数。普通 Demo 与 Runtime 的身份授权规则不变。评测只在项目外部验证容器身份、配置和分配次数。应用不接收场景答案。
+
+Grafana 在同一时间序列上比较 330 秒前的工作集，再取最大增量。这个偏移给现有五分钟回看窗口留出基线，未修改产品的时间窗或诊断阈值。Worker 的服务级增长候选只能引用采集到的趋势。独立对照和人工登记的部署供验收复核，不能据此提升报告置信等级。回滚由演练脚本显式执行，线上 Worker 不执行写操作。

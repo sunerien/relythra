@@ -1,0 +1,40 @@
+apiVersion: 1
+groups:
+  - orgId: 1
+    name: demo-telemetry
+    folder: Relythra Demo
+    interval: 10s
+    rules:
+      - uid: demo-observation
+        title: Inventory resource deviation
+        condition: threshold
+        data:
+          - refId: A
+            datasourceUid: demo-prometheus
+            relativeTimeRange: {from: 360, to: 0}
+            model:
+              refId: A
+              # Offset aligns the alert with a full five-minute lookback.
+              # Subtract before aggregating to keep observations on the same instance.
+              expr: 'max(container_memory_working_set_bytes{job="demo",service="inventory",env="demo"} - container_memory_working_set_bytes{job="demo",service="inventory",env="demo"} offset 330s) or vector(0)'
+              instant: true
+              intervalMs: 1000
+              maxDataPoints: 43200
+          - refId: threshold
+            datasourceUid: __expr__
+            model:
+              refId: threshold
+              type: threshold
+              expression: A
+              conditions:
+                - evaluator: {type: gt, params: [20971520]}
+                  operator: {type: and}
+                  reducer: {type: last}
+                  type: query
+        noDataState: OK
+        execErrState: Error
+        for: 0s
+        labels: {project: relythra-demo, service: inventory, env: demo, severity: warning, smoke_run_id: demo-manual}
+        annotations:
+          summary: Inventory observation exceeded its recent baseline.
+        isPaused: false
