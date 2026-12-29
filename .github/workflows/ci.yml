@@ -220,7 +220,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        scenario: [memory-growth]
+        scenario: [memory-growth, invalid-config]
         volume: [clean, persistent]
     runs-on: ubuntu-latest
     timeout-minutes: 35

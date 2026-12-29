@@ -18,9 +18,11 @@ import urllib.request
 import uuid
 
 from demo_artifacts import NoRedirect, redact
-from demo_assertions import prometheus_mapping_payload
-from demo_drill_assertions import (BASE, MEMORY, MIB, READY, TARGET, check_deployment, check_memory,
-                                   check_continuity, check_report, epoch, find, metric, require, uid)
+from demo_assertions import loki_mapping_payload, prometheus_mapping_payload
+from demo_drill_assertions import (BASE, CONFIG_ERRORS, ERROR_RATIO, INVALID, MEMORY, MIB, READY, TARGET,
+                                   check_configuration, check_continuity, check_deployment, check_healthy,
+                                   check_memory, check_report,
+                                   epoch, find, metric, require, uid)
 
 ROOT = Path(__file__).resolve().parents[1]
 FIXTURES = ROOT / "test/evaluation/faults"
@@ -38,10 +40,11 @@ def now():
 
 
 def release_config(release):
-    require(release in (BASE, TARGET), "unsupported release")
+    require(release in (BASE, TARGET, INVALID), "unsupported release")
     enabled = "true" if release == TARGET else "false"
+    timeout = "invalid" if release == INVALID else "2s"
     expected = ["DEMO_RELEASE=" + release, "DEMO_ENABLE_FAULTS=false",
-                "DEMO_MEMORY_GROWTH_ENABLED=" + enabled, "DEMO_STOCK_TIMEOUT=2s"]
+                "DEMO_MEMORY_GROWTH_ENABLED=" + enabled, "DEMO_STOCK_TIMEOUT=" + timeout]
     require((FIXTURES / (release + ".env")).read_text().splitlines() == expected, "fixture drift")
     return expected
 
@@ -83,7 +86,9 @@ def wait_until(check, timeout, reason):
 
 
 class Drill:
-    def __init__(self, tmp, output, commit):
+    def __init__(self, tmp, output, commit, scenario):
+        require(scenario in ("memory-growth", "invalid-config"), "unknown scenario")
+        self.target = INVALID if scenario == "invalid-config" else TARGET
         self.tmp = tmp.resolve()
         self.output = output
         self.commit = commit
@@ -110,7 +115,8 @@ class Drill:
         print(now(), stage, flush=True)
 
     def compose(self, *args, **kwargs):
-        return run("docker", "compose", "-p", self.project, "--env-file", FIXTURES / (self.release + ".env"),
+        profile = ["--profile", "logs"] if self.target == INVALID else []
+        return run("docker", "compose", *profile, "-p", self.project, "--env-file", FIXTURES / (self.release + ".env"),
                    "-f", "deploy/compose/compose.yaml", "-f", "deploy/compose/demo.yaml",
                    "-f", "deploy/compose/diagnosis.yaml", *args, env=self.env, **kwargs)
 
@@ -127,7 +133,7 @@ class Drill:
         (self.tmp / "rules").chmod(0o755)
         for name in ["contact-points.yaml", "notification-policies.yaml"]:
             shutil.copyfile(DEMO / "grafana/alerting" / name, self.tmp / "rules" / name)
-        for release in (BASE, TARGET):
+        for release in (BASE, self.target):
             release_config(release)
             self.release = release
             config = json.loads(self.compose("config", "--format", "json"))
@@ -197,8 +203,12 @@ class Drill:
         WHERE p.slug='relythra-demo' AND s.slug='inventory';""").split("|")
         self.project_id, self.service_id = uid(project), uid(service)
         mapping = prometheus_mapping_payload(project, service)
-        mapping["template_ids"] = [MEMORY, READY]
+        mapping["template_ids"] = [ERROR_RATIO if self.target == INVALID else MEMORY, READY]
         self.configure(mapping)
+        if self.target == INVALID:
+            logs = loki_mapping_payload(project, service)
+            logs["template_ids"] = [CONFIG_ERRORS]
+            self.configure(logs)
 
     def configure(self, mapping):
         path = "data-source-mappings"
@@ -244,14 +254,17 @@ class Drill:
         require(0 < value <= 256 * MIB, "invalid local reading")
         return value
 
-    def deploy(self, release):
-        self.mark("deploy " + release)
+    def deploy(self, release, name="inventory"):
+        require((name == "inventory" and release in (BASE, self.target))
+                or (name == PEER and self.target == INVALID and release == BASE), "unexpected rollout")
+        self.mark("deploy " + name + " " + release)
         started = now()
-        self.release = release
+        if name == "inventory":
+            self.release = release
         self.compose("up", "--wait", "--wait-timeout", "90", "--no-deps", "--no-build",
-                     "--force-recreate", "inventory", timeout=115)
+                     "--force-recreate", name, timeout=115)
         finished = now()
-        replica = self.replica("inventory", release)
+        replica = self.replica(name, release)
         rid = self.sql(f"SELECT id FROM releases WHERE service_id='{self.service_id}' AND version='{release}'")
         registration = dict(register_release=True, project_id=self.project_id, service_id=self.service_id,
                             release_id=uid(rid) if rid else str(uuid.uuid4()), environment="demo",
@@ -292,15 +305,20 @@ class Drill:
             AND a.labels->>'smoke_run_id'='{uid(run_id)}' AND a.service_id='{self.service_id}'""")
         return uid(row) if row else None
 
-    def terminal(self, path):
+    def terminal(self, path, expected):
         status = self.api(path)["status"]
-        require(status not in ("FAILED", "INSUFFICIENT_EVIDENCE"), "worker did not produce a supported report")
-        return status == "COMPLETED"
+        if status in ("FAILED", "INSUFFICIENT_EVIDENCE", "COMPLETED"):
+            require(status == expected, "unexpected worker outcome")
+            return True
+        return False
 
     def start(self, mode):
         self.mark(mode + " startup")
         run_id = str(uuid.uuid4())
-        alert = (DEMO / "drills/working-set.yaml").read_text().replace("demo-manual", run_id)
+        template = "request-alerts.yaml" if self.target == INVALID else "working-set.yaml"
+        self.control_id = str(uuid.uuid4())
+        alert = (DEMO / "drills" / template).read_text().replace("demo-manual", run_id)
+        alert = alert.replace("demo-control", self.control_id)
         (self.tmp / "rules/demo.yaml").write_text(alert)
         # Linux mounts preserve ownership. Only public templates go to the Grafana UID.
         for file in (self.tmp / "rules").iterdir():
@@ -313,13 +331,14 @@ class Drill:
         self.register()
         return run_id
 
-    def snapshot(self, investigation, status):
+    def snapshot(self, investigation, status, *, healthy=False):
+        expected = "INSUFFICIENT_EVIDENCE" if healthy else "COMPLETED"
         path = "investigations/" + uid(investigation)
         context = self.api(path)
         alert = context["alert"]
         require(context["investigation_id"] == investigation and context["mapping_status"] == "MATCHED"
                 and context["project"]["id"] == self.project_id and context["service"]["id"] == self.service_id
-                and context["environment"] == "demo" and context["status"] == "COMPLETED"
+                and context["environment"] == "demo" and context["status"] == expected
                 and alert["status"] == status and alert["severity"] == "WARNING", "wrong alert or scope")
         page = self.api(path + "/timeline?limit=100")
         items = page["items"]
@@ -342,23 +361,103 @@ class Drill:
             require(epoch(delivery["observed_end"]) == epoch(alert["ends_at"]), "wrong recovery time")
         return alert, items, self.api(path + "/diagnosis/report"), delivery["id"]
 
-    def browser(self, folder, alert, record):
+    def browser(self, folder, alert, record, *, healthy=False):
         self.mark("browser " + alert["status"])
         # No credentials, proxy configuration, saved profile or raw response files.
         env = {key: self.env[key] for key in ("PATH", "HOME", "TMPDIR") if key in self.env}
-        run("node", "web/browser/drill.ts", folder, record["investigation"], alert["id"], alert["status"],
-            record["confidence"], record["support"], record["deployment_evidence"], env=env, timeout=90)
+        kind = "healthy" if healthy else ("invalid-config" if self.target == INVALID else "memory-growth")
+        run("node", "web/browser/drill.ts", folder, kind, record["investigation"], alert["id"], alert["status"],
+            record["deployment_evidence"], record.get("confidence", ""), record.get("support", ""),
+            record.get("unrelated", ""), record.get("error_ratio", ""), env=env, timeout=90)
+
+    def collect(self, token, timeout, *, healthy=False):
+        investigation = wait_until(lambda: self.find_alert(token), timeout, "missing firing delivery")
+        path = "investigations/" + investigation
+        expected = "INSUFFICIENT_EVIDENCE" if healthy else "COMPLETED"
+        wait_until(lambda: self.terminal(path, expected), 100, "worker timeout")
+        self.mark("worker evidence")
+        require(self.sql(f"SELECT status FROM investigation_collection_jobs WHERE investigation_id='{investigation}'")
+                == "COMPLETED", "collection job not completed")
+        alert, items, report, firing = self.snapshot(investigation, "FIRING", healthy=healthy)
+        record = dict(run_id=token, investigation=investigation, alert=alert["id"], starts_at=alert["starts_at"],
+                      firing=firing, report=uid(report["report_id"]), report_sha256=digest(report))
+        return record, alert, items, report
+
+    def resolution(self, record, items, rollout, *, healthy=False):
+        path = "investigations/" + record["investigation"]
+        wait_until(lambda: self.api(path)["alert"]["status"] == "RESOLVED", 115, "missing resolved delivery")
+        resolved, after, sealed, delivery = self.snapshot(record["investigation"], "RESOLVED", healthy=healthy)
+        require(resolved["id"] == record["alert"] and delivery != record["firing"]
+                and self.find_alert(record["run_id"]) == record["investigation"]
+                and epoch(resolved["ends_at"]) >= epoch(rollout["rollout_start"])
+                and {e["id"] for e in after} == {e["id"] for e in items} | {delivery}
+                and digest(sealed) == record["report_sha256"], "recovery changed the sealed report")
+        record.update(resolved=delivery, ends_at=resolved["ends_at"], timeline_sha256=digest(after))
+        return resolved
+
+    def verify_snapshot(self, previous, *, healthy=False):
+        alert, items, report, delivery = self.snapshot(previous["investigation"], "RESOLVED", healthy=healthy)
+        require(previous["alert"] == alert["id"] and delivery == previous["resolved"]
+                and digest(report) == previous["report_sha256"]
+                and digest(items) == previous["timeline_sha256"], "previous investigation changed")
 
     def check_history(self):
         if not self.previous:
             return
-        point = self.previous["growth"]["target"][-1]
-        require(self.measured(self.previous["target"], at=point["timestamp"]) == point["value"],
-                "previous working-set sample missing from retained storage")
-        alert, items, report, delivery = self.snapshot(self.previous["investigation"], "RESOLVED")
-        require(self.previous["alert"] == alert["id"] and delivery == self.previous["resolved"]
-                and digest(report) == self.previous["report_sha256"]
-                and digest(items) == self.previous["timeline_sha256"], "previous investigation changed")
+        if self.target == INVALID:
+            self.verify_snapshot(self.previous["healthy"], healthy=True)
+        else:
+            point = self.previous["growth"]["target"][-1]
+            require(self.measured(self.previous["target"], at=point["timestamp"]) == point["value"],
+                    "previous working-set sample missing from retained storage")
+        self.verify_snapshot(self.previous)
+
+    def stock_totals(self, name, ok, failed):
+        metrics = self.compose("exec", "-T", name, "wget", "-T", "4", "-qO-", LOCAL + "8080/metrics")
+        counts = {}
+        for line in metrics.splitlines():
+            if line.startswith("demo_http_requests_total{"):
+                match = re.fullmatch(r'demo_http_requests_total\{service="inventory",route="/stock",status="(200|503)"\} (\d+)', line)
+                require(match and match[1] not in counts, "unexpected request counter")
+                counts[match[1]] = int(match[2])
+        require(counts.get("200", 0) == ok and counts.get("503", 0) == failed, "wrong stock outcomes")
+
+    def observe_healthy(self, folder, base):
+        self.mark("healthy traffic control")
+        # Allow a current readiness sample and keep old failures outside this five-minute log query.
+        wait = 70
+        if self.previous:
+            wait = max(wait, epoch(self.previous["phases"][-1]["finished"]) + 310 - time.time())
+        require(wait <= 320, "invalid control clock")
+        time.sleep(wait)
+        for _ in range(2):
+            self.probe("inventory", BASE)
+        self.stock_totals("inventory", 3, 0)
+        record, alert, items, report = self.collect(self.control_id, 80, healthy=True)
+        deployment = check_deployment(items, base, self.commit, self.project_id)
+        empty = check_healthy(items, report, record["investigation"], {record["firing"], deployment["id"]})
+        record.update(empty_log=empty, stock_200=3, stock_503=0, diagnosis="INCONCLUSIVE",
+                      deployment_evidence=deployment["id"])
+        self.browser(folder, alert, record, healthy=True)
+        return record, items
+
+    def failed_requests(self, since):
+        phases = []
+        # Keep each logged failure between grid samples 1 and 2. The counter
+        # needs a scrape between increases for the fixed rate query.
+        for seconds in (80, 115, 130):
+            time.sleep(max(0, since + seconds - time.monotonic()))
+            self.mark("check failed stock request")
+            at = now()
+            self.compose("exec", "-T", "inventory", "sh", "-ec", """
+                result=$(wget -T 4 -S -O /dev/null http://127.0.0.1:8080/stock 2>&1) && exit 1
+                echo "$result" | grep -q 'HTTP/1.1 503'
+            """)
+            phases.append(dict(at=at, finished=now(), status=503))
+            self.probe(PEER, BASE)
+        self.stock_totals("inventory", 0, 3)
+        self.stock_totals(PEER, 3, 0)
+        return phases
 
     def exercise(self, mode):
         folder = self.output / mode
@@ -366,42 +465,55 @@ class Drill:
         token = self.start(mode)
         self.mark("healthy baseline")
         self.check_history()
-        base = self.replica("inventory", BASE)
+        config = self.target == INVALID
+        base = self.deploy(BASE) if config else self.replica("inventory", BASE)
         peer = self.replica(PEER, BASE)
         self.probe("inventory", BASE)
         control = self.probe(PEER, BASE)
         baseline = wait_until(lambda: self.measured(base), 60, "no baseline scrape")
+        if config:
+            healthy, benign_items = self.observe_healthy(folder, base)
+            healthy.update(control=peer, control_bytes=control)
         require(not self.find_alert(token), "unexpected baseline alert")
-        target = self.deploy(TARGET)
+        target = self.deploy(self.target)
         require(target["binary"] == peer["binary"] == base["binary"]
                 and target["container"] != base["container"] and target["image_id"] == base["image_id"],
                 "unexpected rollout binary or replica")
-        phases = self.inject()
+        if config:
+            # A later, harmless rollout of the same service is a real distractor.
+            previous_peer = peer
+            peer = self.deploy(BASE, PEER)
+            require(previous_peer["container"] != peer["container"] and peer["binary"] == target["binary"]
+                    and previous_peer["configuration"] == peer["configuration"], "invalid peer rollout")
+            since = time.monotonic()
+            self.resolution(healthy, benign_items, target, healthy=True)
+            phases = self.failed_requests(since)
+        else:
+            phases = self.inject()
         self.mark("wait for signed alert")
-        investigation = wait_until(lambda: self.find_alert(token), 210, "missing firing delivery")
-        path = "investigations/" + investigation
-        wait_until(lambda: self.terminal(path), 100, "worker timeout")
-        self.mark("worker evidence")
-        require(self.sql(f"SELECT status FROM investigation_collection_jobs WHERE investigation_id='{investigation}'")
-                == "COMPLETED", "collection job not completed")
-        alert, items, report, firing = self.snapshot(investigation, "FIRING")
+        record, alert, items, report = self.collect(token, 280 if config else 210)
         require(epoch(target["rollout_end"]) < epoch(alert["starts_at"]) - 300, "deployment outside observation")
         deployment = check_deployment(items, target, self.commit, self.project_id)
-        memory, ready = metric(items, MEMORY), metric(items, READY)
-        growth = check_memory(memory["value_summary"]["series"], ready["value_summary"]["series"],
-                              target["container"], peer["container"], alert["starts_at"], phases)
-        confidence = check_report(report, investigation, self.service_id,
-                                  {firing, deployment["id"], ready["id"]}, memory["id"])
-        check_continuity(target, self.replica("inventory", TARGET))
-        require(self.replica(PEER, BASE) == peer, "control changed during observation")
-        record = dict(source_commit=self.commit, volume_mode=mode, run_id=token, baseline=base, baseline_bytes=baseline,
-                      target=target, control=peer, phases=phases, control_before=control, cap_rejected=True,
-                      investigation=investigation, alert=alert["id"], starts_at=alert["starts_at"], firing=firing,
-                      service=self.service_id, fault_type="CONTAINER_MEMORY_GROWTH_SIGNAL",
-                      satisfied="same_container_memory_growth", trigger_change="unknown",
-                      deployment_evidence=deployment["id"], support=memory["id"], readiness=ready["id"], growth=growth,
-                      report=uid(report["report_id"]), report_sha256=digest(report), confidence=confidence,
+        ready = metric(items, READY)
+        record.update(source_commit=self.commit, volume_mode=mode, baseline=base, baseline_bytes=baseline,
+                      target=target, control=peer, phases=phases, service=self.service_id,
+                      deployment_evidence=deployment["id"], readiness=ready["id"], trigger_change="unknown",
                       previous=self.previous["investigation"] if self.previous else None)
+        required = {record["firing"], deployment["id"], ready["id"]}
+        if config:
+            other = check_deployment(items, peer, self.commit, self.project_id)
+            record.update(check_configuration(items, record, ready), healthy=healthy, unrelated=other["id"])
+            required.update([other["id"], record["error_ratio"]])
+        else:
+            memory = metric(items, MEMORY)
+            growth = check_memory(memory["value_summary"]["series"], ready["value_summary"]["series"],
+                                  target["container"], peer["container"], alert["starts_at"], phases)
+            record.update(growth=growth, support=memory["id"], satisfied="same_container_memory_growth",
+                          control_before=control, cap_rejected=True, fault_type="CONTAINER_MEMORY_GROWTH_SIGNAL")
+        record["confidence"] = check_report(report, record["investigation"], self.service_id, required,
+                                            record["support"], CONFIG_ERRORS if config else MEMORY)
+        check_continuity(target, self.replica("inventory", self.target))
+        check_continuity(peer, self.replica(PEER, BASE))
         self.browser(folder, alert, record)
         rollback = self.deploy(BASE)
         require(rollback["container"] not in {target["container"], base["container"]}
@@ -411,22 +523,23 @@ class Drill:
         self.mark("recovery")
         self.probe("inventory", BASE)
         restored = wait_until(lambda: self.measured(rollback), 60, "missing restored metric")
-        wait_until(lambda: self.api(path)["alert"]["status"] == "RESOLVED", 115, "missing resolved delivery")
-        resolved, after, sealed, delivery = self.snapshot(investigation, "RESOLVED")
-        require(resolved["id"] == alert["id"] and delivery != firing and self.find_alert(token) == investigation
-                and epoch(resolved["ends_at"]) >= epoch(rollback["rollout_start"])
-                and {e["id"] for e in after} == {e["id"] for e in items} | {delivery}
-                and digest(sealed) == record["report_sha256"], "recovery changed the sealed report")
+        resolved = self.resolution(record, items, rollback)
         control_after = self.probe(PEER, BASE)
-        require(self.replica(PEER, BASE) == peer and abs(control_after - control) <= 8 * MIB
-                and growth["target"][-1]["value"] - restored >= 16 * MIB and restored <= baseline + 8 * MIB,
-                "failed recovery or control drift")
+        check_continuity(peer, self.replica(PEER, BASE))
+        if config:
+            self.stock_totals("inventory", 1, 0)
+            self.stock_totals(PEER, 4, 0)
+            self.verify_snapshot(healthy, healthy=True)
+            record.update(peer_200=4, restored_200=1)
+        else:
+            require(abs(control_after - control) <= 8 * MIB
+                    and growth["target"][-1]["value"] - restored >= 16 * MIB and restored <= baseline + 8 * MIB,
+                    "failed recovery or control drift")
         self.browser(folder, resolved, record)
         check_continuity(rollback, self.replica("inventory", BASE))
         self.check_history()
-        require(record["previous"] != investigation, "reused investigation")
-        record.update(rollback=rollback, restored_bytes=restored, control_after=control_after, resolved=delivery,
-                      ends_at=resolved["ends_at"], timeline_sha256=digest(after), browser=["FIRING", "RESOLVED"])
+        require(record["previous"] != record["investigation"], "reused investigation")
+        record.update(rollback=rollback, restored_bytes=restored, control_after=control_after, browser=["FIRING", "RESOLVED"])
         (folder / "receipt.json").write_text(encode_receipt(record, self.secrets.values()))
         self.previous = record
         self.mark(mode + " passed")
@@ -464,7 +577,7 @@ def interrupt(*_):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--scenario", choices=["memory-growth"], required=True)
+    parser.add_argument("--scenario", choices=["memory-growth", "invalid-config"], required=True)
     parser.add_argument("--volumes", choices=["clean", "persistent"], required=True)
     args = parser.parse_args()
     os.umask(0o077)
@@ -475,7 +588,7 @@ def main():
     output = Path(tempfile.mkdtemp(prefix="relythra-drill-receipts-", dir=os.getenv("RUNNER_TEMP") or None))
     print("Drill receipts:", output, flush=True)
     with tempfile.TemporaryDirectory(prefix="relythra-private-") as tmp:
-        drill = Drill(Path(tmp), output, commit)
+        drill = Drill(Path(tmp), output, commit, args.scenario)
         print("Isolated project:", drill.project, flush=True)
         passed = False
         try:
