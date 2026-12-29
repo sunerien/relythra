@@ -57,17 +57,21 @@ class DrillTests(unittest.TestCase):
         service = "00000000-0000-4000-8000-000000000001"
         key = "00000000-0000-4000-8000-000000000002"
         other = "00000000-0000-4000-8000-000000000003"
-        proof = dict(confidence="LOW", support_evidence_ids=[key], assessments=[
-            dict(obligation_id="same_container_memory_growth", status="satisfied", evidence_ids=[key]),
-        ])
+        growth = dict(obligation_id="same_container_memory_growth", status="satisfied", evidence_ids=[key])
+        proof = dict(confidence="LOW", fault_type="CONTAINER_MEMORY_GROWTH_SIGNAL",
+                     support_evidence_ids=[key], assessments=[growth])
         item = dict(entity_type="SERVICE", entity_id=service, fault_type="CONTAINER_MEMORY_GROWTH_SIGNAL",
                     rule_id="container-memory-growth-trend.v1", confidence="LOW", proof=proof,
-                    missing_requirements=["memory_leak_causality_unproven"], hypothesis=dict(trigger_change="unknown"))
+                    missing_requirements=["memory_leak_causality_unproven"],
+                    hypothesis=dict(trigger_change="unknown", mechanism_evidence_ids=[key], entity_evidence_ids=[key]))
         report = dict(status="CANDIDATES_FOUND", analysis_status="CANDIDATES_FOUND", candidates=[item],
                       investigation_id=other, input_evidence=[dict(evidence_id=key)], evidence_truncated=False)
         check_report(report, other, service, {key}, key)
         for patch in [dict(entity_id=other), dict(confidence="HIGH"),
-                      dict(hypothesis=dict(trigger_change="deployment")), dict(missing_requirements=[]),
+                      dict(hypothesis=dict(item["hypothesis"], trigger_change="deployment")),
+                      dict(missing_requirements=[]),
+                      dict(hypothesis=dict(item["hypothesis"], mechanism_evidence_ids=[other])),
+                      dict(proof=dict(proof, fault_type="CONFIGURATION_ERROR_LOG_SIGNAL")),
                       dict(proof=dict(proof, support_evidence_ids=[other])),
                       dict(proof=dict(proof, assessments=[dict(proof["assessments"][0], status="missing")])),
                       dict(proof=dict(proof, assessments=[dict(proof["assessments"][0], evidence_ids=[other])]))]:
@@ -212,11 +216,14 @@ class DrillTests(unittest.TestCase):
         log = dict(obligation_id="configuration_error_log", status="satisfied", evidence_ids=[key])
         named = dict(log, obligation_id="configuration_key_identified")
         diff = dict(obligation_id="matching_configuration_change", status="missing", evidence_ids=[])
-        proof = dict(confidence="LOW", support_evidence_ids=[key], assessments=[log, named, diff])
+        proof = dict(confidence="LOW", fault_type="CONFIGURATION_ERROR_LOG_SIGNAL",
+                     support_evidence_ids=[key], assessments=[log, named, diff])
+        hypothesis = dict(trigger_change="unknown", change_evidence_ids=[],
+                          mechanism_evidence_ids=[key], entity_evidence_ids=[key])
         item = dict(entity_type="SERVICE", entity_id=service, fault_type="CONFIGURATION_ERROR_LOG_SIGNAL",
                     rule_id="configuration-error-log-signal.v1", confidence="LOW", proof=proof,
                     missing_requirements=["configuration_error_causality_unproven"],
-                    hypothesis=dict(trigger_change="unknown", change_evidence_ids=[]))
+                    hypothesis=hypothesis)
 
         def check(**patch):
             report = dict(status="CANDIDATES_FOUND", analysis_status="CANDIDATES_FOUND",
@@ -225,8 +232,11 @@ class DrillTests(unittest.TestCase):
             return check_report(report, "case", service, {later}, key, CONFIG_ERRORS)
 
         self.assertEqual(check(), "LOW")
-        for bad in [dict(hypothesis=dict(trigger_change="unknown", deployment_id=later)),
-                    dict(hypothesis=dict(trigger_change="unknown", change_evidence_ids=[later])),
+        for bad in [dict(hypothesis=dict(hypothesis, deployment_id=later)),
+                    dict(hypothesis=dict(hypothesis, mechanism_evidence_ids=[later])),
+                    dict(hypothesis=dict(hypothesis, entity_evidence_ids=[later])),
+                    dict(proof=dict(proof, fault_type="CONTAINER_MEMORY_GROWTH_SIGNAL")),
+                    dict(hypothesis=dict(hypothesis, change_evidence_ids=[later])),
                     dict(fault_type="CONTAINER_MEMORY_GROWTH_SIGNAL"),
                     dict(proof=dict(proof, assessments=[log, diff])),
                     dict(proof=dict(proof, assessments=[log, dict(named, evidence_ids=[later]), diff])),

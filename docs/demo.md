@@ -326,11 +326,11 @@ make slow-sql-e2e
 
 三轮 `make demo-smoke-repeat` 生成三份报告，卷模式依次为 `clean`、`persistent-first`、`existing-volume`。第一轮初始化独立空卷，第二轮初始化持久项目并保留卷，第三轮复用第二轮的项目、卷和凭据，报告附上复跑前已核验的历史 Investigation ID。历史证据和指标保留、容器重建导致的 cgroup 短暂重叠属于已有卷场景的预期差异；每轮继续执行相同的故障、恢复和证据断言。
 
-Backend、Frontend、基础冒烟、四条场景验收链和两条[内存增长诊断演练](#内存增长诊断演练)可以同时启动。各 Compose 任务从同一提交独立构建镜像，不依赖前后端测试产物。基础冒烟执行 `make smoke`。干净环境与持久卷 Job 均使用 `runtime`、`slow-sql` 固定矩阵，形成四条独立演示链。干净环境执行 `RELYTHRA_DEMO_SMOKE_SCENARIO=<scenario> make demo-smoke`；持久卷执行同一场景的 `./scripts/demo-repeat-smoke.sh --persistent-only`，在同一 runner 顺序完成初始化与既有卷复跑，并复用项目、卷和凭据。
+Backend、Frontend、基础冒烟、四条场景验收链以及[内存增长](#内存增长诊断演练)与[错误配置](#错误配置诊断演练)各两条诊断演练可以同时启动。各 Compose 任务从同一提交独立构建镜像，不依赖前后端测试产物。基础冒烟执行 `make smoke`。干净环境与持久卷 Job 均使用 `runtime`、`slow-sql` 固定矩阵，形成四条独立演示链。干净环境执行 `RELYTHRA_DEMO_SMOKE_SCENARIO=<scenario> make demo-smoke`；持久卷执行同一场景的 `./scripts/demo-repeat-smoke.sh --persistent-only`，在同一 runner 顺序完成初始化与既有卷复跑，并复用项目、卷和凭据。
 
 `RELYTHRA_DEMO_SMOKE_SCENARIO` 仅接受 `all`、`runtime`、`slow-sql`，默认 `all`。Runtime 场景保留内存历史窗口、增长采样、目标不可用告警与恢复；慢 SQL 场景保留真实发布、延迟告警、Deployment/GitHub/指标/日志/Runtime Evidence 与规则诊断。权限、数据库隔离、故障恢复和重启断言在两个场景都执行。Runtime 持久卷复跑要求历史调查采集完成、告警恢复、Prometheus/Loki/Runtime 三类来源及至少 8 条 Runtime Evidence；慢 SQL 和默认 all 保留五类来源要求。每种卷模式下两场景的断言并集覆盖原完整演示。CI 使用场景隔离拓扑，默认本地 `make demo-smoke-repeat` 继续顺序执行三轮全部场景，用于检查两个故障顺序执行的兼容性。
 
-必需检查 `Compose smoke` 汇总 Backend、Frontend、基础冒烟和三个矩阵的结果，只有六项全部成功才通过。三个矩阵均使用 `fail-fast: false`，任何场景失败、取消或跳过都会阻止汇总通过；整次工作流被取消时，需要完成新一轮验收。最多可同时启动九个任务，实际启动时间取决于可用 runner。即使前后端检查失败，Compose 任务也可能已在运行。
+必需检查 `Compose smoke` 汇总 Backend、Frontend、基础冒烟和三个矩阵的结果，只有六项全部成功才通过。三个矩阵均使用 `fail-fast: false`，任何场景失败、取消或跳过都会阻止汇总通过；整次工作流被取消时，需要完成新一轮验收。最多可同时启动十一个任务，实际启动时间取决于可用 runner。即使前后端检查失败，Compose 任务也可能已在运行。
 
 仅在 `runtime` 场景中，延迟样本预热后先执行权限、数据库隔离、缺表和停库恢复检查。期间 Prometheus 持续采集 cAdvisor 样本。两次恢复均成功且内存历史满足 240 秒要求后，才记录基线并注入内存增长。增长验证后的 90 秒等待、告警与恢复、最终重启检查保持不变。`slow-sql` 和默认 `all` 仍在故障演练结束后执行数据库检查。
 
@@ -358,7 +358,7 @@ gh run download "$run_id" --pattern "demo-smoke-artifacts-*-$run_id-$attempt" --
 python3 scripts/demo_matrix.py run "$out/artifacts" "$out/run.json" "$checkout_sha"
 ```
 
-整轮校验要求同一运行和尝试中 Runtime 与慢 SQL 的四份产物、六个不同调查以及全部十个成功的任务。内存增长演练在各自任务内验证，两份独立产物不放入上述校验目录。只重跑失败任务可能在不同尝试间分散产物，这时无法给出单次完整验收证明。命令不改变 GitHub 上的检查结果，失败时不输出原始快照。耗时取运行的 `startedAt` 至 `updatedAt`，任务起始偏移包含调度和依赖等待。工具不验证产物签名，完整诊断字段可按下节单独复算。
+整轮校验要求同一运行和尝试中 Runtime 与慢 SQL 的四份产物、六个不同调查以及全部十二个成功的任务（含汇总）。内存增长和错误配置演练在各自任务内验证，四份独立产物不放入上述校验目录。只重跑失败任务可能在不同尝试间分散产物，这时无法给出单次完整验收证明。命令不改变 GitHub 上的检查结果，失败时不输出原始快照。耗时取运行的 `startedAt` 至 `updatedAt`，任务起始偏移包含调度和依赖等待。工具不验证产物签名，完整诊断字段可按下节单独复算。
 
 ### 离线重算诊断
 
@@ -399,6 +399,24 @@ python3 -B scripts/demo_drill.py --scenario memory-growth --volumes persistent
 每条命令打印独立的 `relythra-drill-receipts-*` 目录。先核对退出码和 `summary.json` 中的 `passed`、`cleaned`，再按卷模式查看 `receipt.json`、`alert-*.png`、`FIRING.png` 和 `RESOLVED.png`。回执只记录筛选后的标识、时间、观测值与摘要，截图仅保留告警状态、候选标题、等级、证据编号和证明项。CI 单独上传 `diagnosis-memory-growth-<volume>-<run_id>-<attempt>`，保留三天。不得上传原始环境、私有目录或完整 API 响应。
 
 成功、断言失败或可捕获的中断都会尝试清理本次项目，并检查容器、网络和卷是否清空。强制杀进程后，先根据日志中的随机项目名和 Compose 标签逐项核验归属，保留回执，禁止清理其他项目或运行全局 prune。停用演练只需停止运行此入口。
+
+## 错误配置诊断演练
+
+沿用[内存增长诊断演练](#内存增长诊断演练)的干净检出、Docker 环境、依赖、端口、资源限制及清理方式。在仓库根目录逐条执行。每轮要等待真实采样和告警，预留约十分钟，另计镜像构建时间。持久卷命令连续跑两轮。
+
+```bash
+make web-install
+python3 -B scripts/demo_drill.py --scenario invalid-config --volumes clean
+python3 -B scripts/demo_drill.py --scenario invalid-config --volumes persistent
+```
+
+1. 先登记健康的 `release-100`。目标三次读取库存均为 200，返回库存 42。Grafana 根据成功请求数发出单独的流量通知。Worker 在对应调查中成功查询配置错误日志，结果为空，封存报告为 `INCONCLUSIVE` 且无候选。Chrome 回读结果和部署。健康对照以真实请求为准，初期就绪历史可能不完整，空日志本身无法证明健康。
+2. 在目标上发布 `release-103`，保留非法的 `DEMO_STOCK_TIMEOUT`。再重建并登记同一服务的健康副本，仍使用 `release-100` 和 2 秒超时。两边二进制相同。流量通知恢复后，在副本部署结束约 80、115、130 秒时分别核对目标返回 503、健康副本返回 200。配置错误只影响库存读取，两个副本的就绪检查都应通过。
+3. Grafana 检测到三次失败并确认目标存在至少 350 秒的同标签历史后，通过签名 Webhook 触发新的调查。以告警开始时间为准，两个副本在前 300、180、60 秒均须就绪。首次采样在故障请求之前，`/stock` 错误率可以缺失或为实测零，后两次必须大于零。错误率来自服务级五分钟速率，包含健康流量。演练另行核对每个副本的实际计数。
+4. 对照 `loki.service.config_errors.v1` 的三条日志与每次失败的时间、目标容器、版本和配置键。封存报告只能有一个 `LOW` 级 `CONFIGURATION_ERROR_LOG_SIGNAL` 候选。故障机制、服务实体和证明项 `configuration_error_log`、`configuration_key_identified` 须引用同一份日志。两次部署均可回查，但手工登记没有匹配的配置差异，`matching_configuration_change` 必须缺失，触发变更保持未知。
+5. Chrome 在告警中和恢复后分别打开同一调查，核对证明项、日志引用、错误率趋势和两次部署。脚本将目标回滚到 `release-100`，确认库存恢复、对照继续成功、原告警已恢复、封存报告不变。复用卷时，脚本等上一轮失败离开五分钟日志窗口，复跑前后核对原健康调查、故障调查与证据摘要。
+
+在命令打印的目录确认 `summary.json` 的 `passed` 和 `cleaned` 均为真。每轮的 `receipt.json` 包含 `healthy` 对照、`target` 与 `control` 的部署顺序、请求时间、`error_times` 与 `error_samples`、报告摘要和回滚记录。`healthy.png` 保存对照结论，其余四张截图与内存演练用途相同。CI 产物 `diagnosis-invalid-config-<volume>-<run_id>-<attempt>` 保留三天。只保留脱敏回执与局部截图，不上传原始日志或凭据。
 
 ## 独立故障发布演练
 

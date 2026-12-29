@@ -90,15 +90,17 @@ def check_report(report, investigation, service, required, support, template=MEM
     require(len(report["candidates"]) == 1 and report["candidates"][0]["rule_id"] == rule,
             "missing or competing mechanism")
     item = report["candidates"][0]
-    proof = item["proof"]
+    proof, hypothesis = item["proof"], item["hypothesis"]
     require(item["entity_type"] == "SERVICE" and item["entity_id"] == service
-            and item["fault_type"] == fault
+            and item["fault_type"] == proof["fault_type"] == fault
             and item["confidence"] == proof["confidence"] == "LOW"
-            and gap in item["missing_requirements"] and not item["hypothesis"].get("change_evidence_ids")
-            and item["hypothesis"]["trigger_change"] == "unknown" and not item["hypothesis"].get("deployment_id"),
+            and gap in item["missing_requirements"] and not hypothesis.get("change_evidence_ids")
+            and hypothesis["trigger_change"] == "unknown" and not hypothesis.get("deployment_id"),
             "wrong scope or unsupported causal conclusion")
+    require(hypothesis["mechanism_evidence_ids"] == hypothesis["entity_evidence_ids"]
+            == proof["support_evidence_ids"] == [support], "wrong hypothesis citation")
     checks = {a["obligation_id"]: a for a in proof["assessments"]}
-    require(proof["support_evidence_ids"] == [support] and len(checks) == len(proof["assessments"])
+    require(len(checks) == len(proof["assessments"])
             and all(k in checks and checks[k]["status"] == "satisfied" and checks[k]["evidence_ids"] == [support]
                     for k in obligations), "unproven signal")
     if template == CONFIG_ERRORS:
