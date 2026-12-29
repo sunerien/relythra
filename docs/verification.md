@@ -66,41 +66,79 @@ python3 -B scripts/demo_matrix.py job "$RELYTHRA_DEMO_ARTIFACT_DIR" slow-sql cle
 
 ## 对照与质量门禁
 
-配置仅供测试的 PostgreSQL 17，账户须能创建和删除独立 schema。把连接串通过本地环境变量 `RELYTHRA_TEST_DATABASE_URL` 注入，禁止指向共享库。运行下列第一条命令核对[发布归因对照](demo.md#发布归因对照评测)。后两条只需 Go、Git 和 Docker，读取已提交版本。
+在要核验的提交上执行。固定集需要 Go、Git 和 Linux 容器模式的 Docker，无需外部模型或数据库。两个命令分别从 `git archive HEAD` 构建并打印自己的产物目录，未提交的改动不会进入评测。
 
 ```bash
-make control-eval
+git rev-parse HEAD
 make evaluation
 make evaluation-gate
 ```
 
-- 对照先预检两轮，再各跑十轮。健康发布和共享依赖中断时的多部署应避免错误归因，宿主压力应进入前三且不产生错误高置信。检查 `relythra-controls-*/summary.json` 中的分子和分母。
-- [固定集评测](../test/evaluation/README.md)用同一观测分别运行 v0 原序规则和 v1 证明过滤与本地排序。七例各十轮，加四十轮缺证据对照，共 110 对。重复轮次验证稳定性，不能外推到真实模型或其他服务。
-- 每条评测命令都会打印自己的目录。先核对 `report.json` 中的 CreditPolicy（当前为 `final-output-v1`），查看 State、Gate、Expected 和 Recorded，再由 `report.md` 的未命中行号查 `pairs.jsonl` 和 `trials.csv`。报告生成成功不等于通过。发布要求 complete、110/110、pass 和门禁命令成功退出。
+- `make evaluation` 负责生成报告。即使质量未达标，也能成功退出。Backend CI 使用这个入口。
+- `make evaluation-gate` 重新跑完整套评测，只有 v1 四项指标全部达标才能通过。核对退出码为零、`report.json` 中 `GitSHA` 等于当前提交、`State=complete`、`Expected=Recorded=110`、`Gate=pass`。用 `report.md` 的未命中行号回查 `pairs.jsonl` 和 `trials.csv`。新旧计分口径分开保存。
+- [发布归因对照](demo.md#发布归因对照评测)另跑 `make control-eval`。用 `RELYTHRA_TEST_DATABASE_URL` 指向仅供测试的 PostgreSQL 17，账户须能创建和删除独立 schema。两轮预检后，每种场景正式跑十轮。核对 `relythra-controls-*/summary.json`，不要把这些轮次计入固定集。
 
 ## 交付证据
 
+2026-12-29 复跑主干 [b00a682](https://github.com/sunerien/relythra/commit/b00a682d1301a154bbb2160d3c7e24eff1e82c80)，**v1 通过固定集门禁**。真实群投递、真实模型效果、候选镜像及部署环境仍[待验收](security/acceptance.md#剩余风险与复查)。本次没有发布版本。
+
+[固定集](../test/evaluation/README.md#评分口径)包含七个合成案例，每例十轮，另加四十轮缺证据对照，共 110 对。Top-1 和 Top-3 只计算四种故障的四十轮。重复运行用来检查稳定性。本次 `report.json` 记录的规则集为 `v0.57.0`，证明策略为 `v1.17.0`，提示模板为 `ranking-v3`。
+
+| 指标 | v0 原序规则 | v1 最终报告 | v1 要求 |
+| --- | ---: | ---: | ---: |
+| Top-1 | 10/40 | 40/40 | ≥80% |
+| Top-3 | 10/40 | 40/40 | ≥90% |
+| 对照中出现错误 HIGH | 0/30 | 0/30 | ≤10% |
+| 缺证据时正确弃答 | 40/40 | 40/40 | ≥90% |
+
+在下列七个提交中，只有 Top-1 和 Top-3 的得分发生变化。两条路径的错误高置信均为 0/30，缺证据正确弃答均为 40/40。另有三项观察值保持一致，分别为输入证据完整性 280/280、宿主机压力前三命中 10/10、健康与多发布场景正确弃答 20/20。证据完整性衡量七十轮原始样本中的证据要求，无法保证最终报告命中。
+
+### 固定集复验记录
+
+按[上面的两个命令](#对照与质量门禁)分别复跑每行提交。七个提交的报告和门禁都完成了 110/110 对。每个版本的 Top-1 与 Top-3 命中数相同，表中每格代表这两项各自的成绩。`fail` 表示完整比较后门禁命令返回非零。
+
+| 主干提交 | 规则集与计分口径 | v0 | v1 | v1 门禁 | CI 运行 / 产物 ID | 结果 SHA-256 前缀 |
+| --- | --- | ---: | ---: | --- | --- | --- |
+| [36890f4](https://github.com/sunerien/relythra/commit/36890f4ba7ede92118aae7f71ad6387cacf1fa32) | v0.54.0 · 旧口径 | 30/40 | 30/40 | `fail` | [52100829169](https://github.com/sunerien/relythra/actions/runs/52100829169) / `17973010622` | `65b5d866ba06` |
+| [c297c8d](https://github.com/sunerien/relythra/commit/c297c8d120e0e921e118d05152f3b4ac0f839687) | v0.54.0 · 旧口径 | 40/40 | 40/40 | `pass` | [52107806586](https://github.com/sunerien/relythra/actions/runs/52107806586) / `17975377556` | `a39b27c48a99` |
+| [97dbe30](https://github.com/sunerien/relythra/commit/97dbe3069630acbc9214fa5df3abc756a6d567f5) | v0.55.0 · 旧口径 | 40/40 | 40/40 | `pass` | [52239037209](https://github.com/sunerien/relythra/actions/runs/52239037209) / `18027986157` | `8d0387ab6ac4` |
+| [6ab1545](https://github.com/sunerien/relythra/commit/6ab154576aaff8a402b5f591a287db5c228255df) | v0.55.0 · `final-output-v1` | 10/40 | 10/40 | `fail` | [52258716803](https://github.com/sunerien/relythra/actions/runs/52258716803) / `18034447708` | `0a3bc2573645` |
+| [b357940](https://github.com/sunerien/relythra/commit/b3579408d81bc062281376a08608f0b1b100d07e) | v0.56.0 · `final-output-v1` | 10/40 | 10/40 | `fail` | [52431153348](https://github.com/sunerien/relythra/actions/runs/52431153348) / `18105444929` | `e597e924510c` |
+| [5ff5469](https://github.com/sunerien/relythra/commit/5ff5469579f48a76f2a24f9e0b4908a179d738ba) | v0.57.0 · `final-output-v1` | 10/40 | 40/40 | `pass` | [52436058525](https://github.com/sunerien/relythra/actions/runs/52436058525) / `18108489933` | `5dc548be1734` |
+| [b00a682](https://github.com/sunerien/relythra/commit/b00a682d1301a154bbb2160d3c7e24eff1e82c80) | v0.57.0 · `final-output-v1` | 10/40 | 40/40 | `pass` | [52497797106](https://github.com/sunerien/relythra/actions/runs/52497797106) / `18135675740` | `5dc548be1734` |
+
+打开表中的 CI 运行，下载 `paired-evaluation-<运行号>-1`。产物保留三天，过期后可在独立检出中按表中提交复跑。在含 `pairs.jsonl` 的目录执行[摘要命令](../test/evaluation/README.md#复核与恢复)。表末列是去掉两条路径计时字段后计算的 SHA-256 前 12 位（jq 1.8.2）。逐行核对后，每个提交的本地报告、门禁与 CI 三份配对结果除计时字段外均一致。
+
+1. 在 `36890f4` 上，两条路径都漏掉了查询条件变更的十轮，命中 30/40（75%），见[历史问题 #227](https://github.com/sunerien/relythra/issues/227)。[修复 #229](https://github.com/sunerien/relythra/pull/229) 补充部署与查询关联，十轮故障和十轮对应缺证据对照的 `InputSHA256` 发生变化。旧评测器能根据证据补出具体机制，40/40 不能说明报告写出了该机制。
+2. 对比 `97dbe30` 与 [#238](https://github.com/sunerien/relythra/issues/238) 合入后的 `6ab1545`，110 对输入和两条路径的 `Raw` 输出相同。[现行口径](../test/evaluation/README.md#最终输出与证据分析)标记为 `CreditPolicy=final-output-v1`。一个候选要得分，输出必须明确指出机制、匹配实体且具有有效支持引用。通用慢查询命中十轮，另三类未命中，两条路径降至 10/40（25%）。缺少该标记的旧结果仅作历史记录。
+3. 对比 `b357940` 与 [#262](https://github.com/sunerien/relythra/issues/262) 合入后的 `5ff5469`，案例、输入、计分口径、候选顺序和置信等级保持一致。v1 在[额外证据满足要求](adr/0014-rule-reports.md#具体机制与证据边界262)时明确提出无效超时、查询计划可能退化或内存可能滞留。评测器将对应规则的明确表述映射到机制标签。三类各新增十次命中，v0 没有变化。`b00a682` 复现了这组结果。
+
+### 排序与真实环境
+
+固定集的 v1 使用本地参考排序器 `offline-support-v1`。v0 与 v1 在证明过滤和机制表述上也有差异，不能把命中数差距归因于排序。在 `b00a682` 上单独执行以下命令，查看 `TestHeldOutRanking` 的 `all distinct=20` 汇总行和[各组记录](../test/evaluation/README.md#独立排序对照)。
+
+```bash
+go test -count=1 -v ./test/evaluation -run '^TestHeldOut'
+```
+
+这组对照有 20 个不同窗口，每个重复三次，共 60 对，每个窗口只计一票。在有目标的 12 个窗口中，规则排序首位命中 6/12，辅助排序 5/12，前三均为 11/12。辅助排序使首位由错变对三次、由对变错四次。没有观察到首位净提升。真实服务的质量、耗时、费用与回退仍须由 [#248](https://github.com/sunerien/relythra/issues/248) 实测。
+
+### 历史交付与产物
+
 [产品提案 #1](https://github.com/sunerien/relythra/issues/1) · [M4](https://github.com/sunerien/relythra/milestone/4) · [交付任务 #27](https://github.com/sunerien/relythra/issues/27) · [架构与 ADR](architecture.md) · [安全验收 #226](https://github.com/sunerien/relythra/pull/226)
 
-以下是主干 [36890f4](https://github.com/sunerien/relythra/commit/36890f4ba7ede92118aae7f71ad6387cacf1fa32) 的本地复验记录。该提交没有通过发布质量门禁。保留这份基线用于核对 [#227](https://github.com/sunerien/relythra/issues/227) 的修复效果。
+`36890f4` 的[本地空卷验收记录](https://github.com/sunerien/relythra/blob/abf6f3393b6a6bd6db9a82b725e7e6a709a43c44/docs/verification.md#L94)中，调查 `e6ffcbdf-85a8-47e0-8b61-53d248577549` 关联报告 `93f1f41d-6088-4556-8fb3-e27a6b5a77a9`，保留 23 条证据。模型降级后调查状态为 `INSUFFICIENT_EVIDENCE`，服务恢复后告警状态为 `RESOLVED`。本地卷已清理。CI 和[复跑](#正式报告与通知)会产生自己的 ID。
 
-| 指标 | v0 | v1 | v1 要求 |
-| --- | --- | --- | --- |
-| Top-1 | 30/40 | 30/40 | ≥80% |
-| Top-3 | 30/40 | 30/40 | ≥90% |
-| 错误高置信率 | 0/30 | 0/30 | ≤10% |
-| 缺证据正确弃答率 | 40/40 | 40/40 | ≥90% |
+在[历史基线](https://github.com/sunerien/relythra/actions/runs/52100829169)和[本次主干](https://github.com/sunerien/relythra/actions/runs/52497797106)中，按下表查找同一提交的产物。核对运行尝试次数和实际检出的提交。PR 的测试合并提交可能与分支头不同。
 
-空卷调查 `e6ffcbdf-85a8-47e0-8b61-53d248577549` 关联报告 `93f1f41d-6088-4556-8fb3-e27a6b5a77a9`，保留 23 条证据。模型降级后调查状态为 `INSUFFICIENT_EVIDENCE`，服务恢复后告警状态为 `RESOLVED`。这些 ID 来自本地一次性验收，卷已清理，复跑应使用新回执中的 ID。
-
-三种业务故障各一轮，九个阶段均通过。发布对照正确弃答 20/20、错误高置信 0/30、宿主压力前三命中 10/10。固定集证据完整率为 280/280，仍有十轮故障未命中。
-
-| 查什么 | 从哪里复核 |
+| 命令 | 产物与结论边界 |
 | --- | --- |
-| 远端运行 | [基线 CI](https://github.com/sunerien/relythra/actions/runs/52100829169) 与[全部运行](https://github.com/sunerien/relythra/actions/workflows/ci.yml)。先核对 SHA 和运行尝试次数，再检查每项结果 |
-| 业务与评测 | Backend 的 `inventory-evaluation-*`、`release-controls-*`、`paired-evaluation-*`。CI 运行报告模式，不能代替发布门禁 |
-| 调查与投递 | `demo-smoke-artifacts-clean-slow-sql-*` 含报告、回执和截图。其余空卷和持久卷见[并行产物复核](demo.md#核验并行验收产物)。工件只保留三天，过期后按该提交复跑 |
-| 镜像与发布 | 每轮 `images.txt` 和评测报告记录本地镜像身份。发布时按 [Tags](https://github.com/sunerien/relythra/tags) 与 [Releases](https://github.com/sunerien/relythra/releases) 核对提交、目标平台镜像摘要、SBOM 和来源证明。文档改动不产生镜像，本地 ID 不能当作注册表摘要或签名 |
+| `make fault-smoke` | `inventory-evaluation-*` 的三种故障各一轮，基线、故障、恢复共九个阶段均通过。仅验证业务行为 |
+| `make control-eval` | `release-controls-*` 中的 `summary.json` 记录正确弃答 20/20、错误高置信 0/30、宿主机压力前三命中 10/10 |
+| `make security-acceptance` | 对照 `demo-smoke-artifacts-clean-slow-sql-*` 的 `report.json`、`security.json` 与截图。测试接收端的成功回执无法验证[真实群投递](https://github.com/sunerien/relythra/issues/247) |
+| [并行产物复核](demo.md#核验并行验收产物) | 当前矩阵的任务数与早期版本不同。复核旧运行时使用相应提交的脚本和任务清单 |
+
+[候选镜像验收 #250](https://github.com/sunerien/relythra/issues/250) 还需要目标架构镜像摘要、SBOM、来源证明、扫描和回滚记录。`images.txt` 和评测报告仅给出本地镜像身份。核对 [Tags](https://github.com/sunerien/relythra/tags) 与 [Releases](https://github.com/sunerien/relythra/releases) 时，应使用获批的候选提交和发布物。
 
 ## 按阶段定位
 

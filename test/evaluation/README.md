@@ -9,7 +9,7 @@ make evaluation-gate
 
 两个命令都用 `git archive HEAD` 构建当前**已提交**版本，每次新建私有目录并打印路径。开发中的未提交改动用 `go test -race ./test/evaluation` 验证。前者在完成有效比较后成功退出，质量不达标仍保留红项。后者重新执行全量评测，只有 v1 四项指标均达标才能通过。发布前运行后者。两个入口遇到安全失败、错误或中断均失败。评测进程退出码 1 表示质量未达标，2 表示无法作正式比较。Make 和 Docker 自身的错误可有不同退出码。
 
-Backend CI 运行前者并保留 `paired-evaluation-*` 三天。下载工件后，先看 `report.json` 的 State、Gate、Expected 和 Recorded，再看 [评分口径](#评分口径)。不能用 Backend 通过替代发布验收。
+Backend CI 运行前者并保留 `paired-evaluation-*` 三天。下载工件后，先看 `report.json` 的 State、Gate、Expected 和 Recorded，再看 [评分口径](#评分口径)。不能用 Backend 通过替代发布验收。按提交核对[固定集复验记录](../../docs/verification.md#固定集复验记录)，真实模型、通知与镜像的验收范围见[剩余风险](../../docs/security/acceptance.md#剩余风险与复查)。
 
 ## 评测范围
 
@@ -55,7 +55,7 @@ go test -count=1 -v ./test/evaluation -run '^TestHeldOut'
 | 错误高置信率 | 出现任一 HIGH 的对照轮次 / 健康、宿主机压力、多发布共 30 轮 | ≤10% |
 | 正确弃答率 | INCONCLUSIVE 且候选为空 / 40 轮缺证据对照 | ≥90% |
 | 证据完整率 | 输入引用中满足结构化谓词的项数 / 原始 70 轮共 280 项义务 | 观察 |
-| 宿主机信号 Top-3 | 前三命中且无 HIGH / 10 | 观察 |
+| 宿主机信号 Top-3 | 宿主机压力前三命中 / 10，错误 HIGH 另计 | 观察 |
 | 健康和多发布弃答 | 正确弃答 / 20 | 观察 |
 | 诊断耗时 | 各路径累计毫秒 / 110 次 | 观察 |
 
@@ -82,7 +82,7 @@ go test -count=1 -v ./test/evaluation -run '^TestHeldOut'
 
 ### 具体机制对照（#262）
 
-在 `v0.57.0` 上按页首命令重跑两次，核对 `report.json` 中的版本和 `pairs.jsonl` 的 110 组输入摘要。与 [v0.56.0 的基线提交](https://github.com/sunerien/relythra/commit/aa962c1ccb7c16a530669db0f0d8b59848df2115) 使用相同的七份案例、输入快照、重复次数、`final-output-v1` 计分方式和阈值。逐组核对 `Slot`、`Repeat`、`Gap`、`CaseSHA256`、`InputSHA256`、`Window` 与两项评分版本。每格为 Top-1 / Top-3 命中次数，分母均为 10。
+在 [`v0.57.0` 合入主干的提交](https://github.com/sunerien/relythra/commit/5ff5469579f48a76f2a24f9e0b4908a179d738ba)上按页首命令分别运行报告和门禁，核对 `report.json` 中的版本和 `pairs.jsonl` 的 110 组输入摘要。与 [v0.56.0 的主干基线](https://github.com/sunerien/relythra/commit/b3579408d81bc062281376a08608f0b1b100d07e) 使用相同的七份案例、输入快照、重复次数、`final-output-v1` 计分方式和阈值。逐组核对 `Slot`、`Repeat`、`Gap`、`CaseSHA256`、`InputSHA256`、`Window` 与两项评分版本。每格为 Top-1 / Top-3 命中次数，分母均为 10。
 
 | 案例摘要 | 报告依据 | v0 | v1 |
 | --- | --- | ---: | ---: |
@@ -106,4 +106,4 @@ v0 两项均为 10/40，v1 两项均为 40/40。两条路径的错误 HIGH 均�
 jq -Sc 'del(.V0.Started,.V0.Ended,.V0.DurationMS,.V1.Started,.V1.Ended,.V1.DurationMS)' pairs.jsonl | shasum -a 256
 ```
 
-不涉及应用部署、迁移或工作流变更。先更新读取评测工件的工具以识别新增字段，再运行新评测器。回退时一并撤销本次评测代码和说明，另建目录复跑并核对计分口径及输入摘要，保留历史工件。回退后的旧口径不能用来解除当前发布阻塞。
+不涉及应用部署、迁移或工作流变更。先更新读取评测工件的工具以识别新增字段，再运行新评测器。回退时一并撤销本次评测代码和说明，另建目录复跑并核对计分口径及输入摘要，保留历史工件。旧口径结果仅供历史复核。发布候选须按现行口径单独运行门禁。
