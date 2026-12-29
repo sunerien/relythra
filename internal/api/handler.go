@@ -33,6 +33,7 @@ type Reader interface {
 }
 
 type handler struct {
+	catalog                 CatalogRepository
 	controls                InvestigationController
 	notifications           NotificationRepository
 	reader                  Reader
@@ -80,6 +81,7 @@ func NewHandlerWithDependencies(
 		dependencies.ManagementActor = "management-token"
 	}
 	apiHandler := &handler{
+		catalog:                 dependencies.Catalog,
 		controls:                dependencies.Controls,
 		notifications:           dependencies.Notifications,
 		reader:                  dependencies.Reader,
@@ -118,6 +120,10 @@ func NewHandlerWithDependencies(
 	mux.HandleFunc("/api/v1/deployment-events/{id}", apiHandler.manageDeploymentItem)
 	mux.HandleFunc("/api/v1/alerts/grafana", apiHandler.receiveGrafanaWebhook)
 	mux.HandleFunc("/api/v1/alerts/{id}/remap", apiHandler.remapGrafanaAlert)
+	for _, path := range []string{projectsPath, servicesPath} {
+		mux.HandleFunc(path, apiHandler.manageCatalog)
+		mux.HandleFunc(path+entrySuffix, apiHandler.manageCatalog)
+	}
 	mux.HandleFunc("/api/v1/data-source-mappings", apiHandler.manageMappingCollection)
 	mux.HandleFunc("/api/v1/data-source-mappings/{id}", apiHandler.manageMappingItem)
 	mux.HandleFunc("/api/v1/data-source-mappings/{id}/{action}", apiHandler.manageMappingAction)

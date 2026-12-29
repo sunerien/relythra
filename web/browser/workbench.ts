@@ -1,3 +1,4 @@
+import { project, service as orders, setupMapping, setupOptions, setupScope } from "../src/test/setupFixture.ts";
 import { serviceTopology } from "../src/test/serviceTopologyFixture.ts";
 import assert from "node:assert/strict";
 import { readFile, readdir } from "node:fs/promises";
@@ -694,3 +695,92 @@ test("only server-authorized completed investigations can be retried", async (t)
     await page.close();
   }
 });
+
+for (const width of [1280, 320]) {
+  test("authorized project setup and mapping lifecycle at " + width + "px", { timeout: 40000 }, async (t) => {
+    const browser = await chromium.launch({ channel: "chrome" });
+    t.after(() => browser.close());
+    const page = await browser.newPage({ viewport: { width, height: 860 }, serviceWorkers: "block" });
+    page.setDefaultTimeout(5000);
+    const { errors } = await serveWorkbench(page);
+    const projects = "/api/v1/projects";
+    const services = projects + "/" + project.id + "/services";
+    const mappings = "/api/v1/data-source-mappings";
+    const item = mappings + "/" + setupMapping.id;
+    const empty = { items: [], next_after: "" };
+    const expected = {
+      ...setupScope, public_only: true, source_type: "PROMETHEUS",
+      public_settings: setupMapping.public_settings, template_ids: [setupMapping.templates[0].id],
+    };
+    const requests = [
+      ["GET", projects, null, 200, empty],
+      ["POST", projects, { slug: project.slug, name: project.name }, 201, project],
+      ["GET", services, null, 200, empty],
+      ["POST", services, { slug: orders.slug, name: orders.name }, 201, orders],
+      ["GET", mappings + "?" + new URLSearchParams({ ...setupScope, limit: "6", for_configuration: "true" }),
+        null, 200, { items: [], next_cursor: "", configuration: setupOptions }],
+      ["POST", mappings, expected, 201, setupMapping],
+      ["POST", item + "/connection-test-at-version?expected_version=1", null, 200,
+        { connectivity: "CONNECTED", permission: "GRANTED" }],
+      ["PUT", item, { ...expected, expected_version: 1, public_settings: { endpoint: "https://second.test" } },
+        200, { ...setupMapping, version: 2, public_settings: { endpoint: "https://second.test" } }],
+      ["DELETE", item + "?expected_version=2", null, 204, null],
+    ] as const;
+    let count = 0;
+    await page.route(/^https:\/\/workbench\.test\/api\/v1\/(projects|data-source-mappings)/, async (route) => {
+      const req = route.request();
+      const [method, path, payload, status, data] = requests[count++];
+      assert.equal(req.url(), origin + path);
+      assert.equal(req.method(), method);
+      assert.deepEqual(req.postDataJSON(), payload);
+      assert.equal(req.headers().authorization, "Bearer " + syntheticToken);
+      if (status === 204) return route.fulfill({ status });
+      return route.fulfill({ status, json: { data } });
+    });
+    const click = (name: string) => page.getByRole("button", { name, exact: true }).click();
+    const panel = page.getByRole("region", { name: "项目与服务配置" });
+    const fill = (name: string, value: string) => panel.getByLabel(name, { exact: true }).fill(value);
+    async function authorize(name: string, action: string) {
+      await fill(name, syntheticToken);
+      await click(action);
+    }
+    await page.goto(origin);
+    await click("配置与发布");
+    await page.getByRole("button", { name: "直接输入 UUID" }).waitFor();
+    assert.equal(count, 0);
+    for (const [type, entry] of [["项目", project], ["服务", orders]] as const) {
+      await authorize(type + "查询令牌", "查询" + type);
+      await page.getByText("暂无已登记的" + type + "。").waitFor();
+      await click("新建" + type);
+      await fill(type + "标识", entry.slug);
+      await fill(type + "名称", entry.name);
+      await authorize(type + "保存令牌", "创建" + type);
+    }
+    await fill("环境标识", "dev");
+    await click("确认范围");
+    await click("核对数据源映射");
+    await authorize("管理令牌", "查询当前映射");
+    await click("新增映射");
+    await fill("数据源根地址", "https://metrics.test");
+    await page.getByLabel(expected.template_ids[0], { exact: true }).check();
+    await checkWidth(page);
+    await authorize("映射保存令牌", "创建映射");
+    await click("测试 PROMETHEUS 连接");
+    await authorize("连接测试令牌", "确认测试");
+    await page.getByText("连接正常，固定探测路径允许读取。").waitFor();
+    await click("修改 PROMETHEUS");
+    await fill("数据源根地址", "https://second.test");
+    await authorize("映射保存令牌", "保存映射");
+    await page.getByText(/映射 v2 ·/).waitFor();
+    await click("删除 PROMETHEUS");
+    await page.getByLabel("确认停用此映射").check();
+    await authorize("映射删除令牌", "确认删除");
+    await page.getByText("当前范围没有已登记的数据源映射。").waitFor();
+    await checkWidth(page);
+    assert.equal(count, requests.length);
+    await click("关闭配置");
+    assert.ok(!(await page.content()).includes(syntheticToken));
+    assert.equal(await page.evaluate(() => localStorage.length + sessionStorage.length), 0);
+    assert.deepEqual(errors, []);
+  });
+}

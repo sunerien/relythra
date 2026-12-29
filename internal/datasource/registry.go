@@ -279,6 +279,23 @@ var templateRegistry = map[string]Template{
 
 var servicePattern = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,62}$`)
 
+// TemplateOptions exposes the IDs accepted by this installation, never query text.
+func TemplateOptions() map[SourceType][]string {
+	options := make(map[SourceType][]string)
+	for id, t := range templateRegistry {
+		options[t.Source] = append(options[t.Source], id)
+	}
+	for source := range options {
+		sort.Strings(options[source])
+	}
+	return options
+}
+
+func RegisteredTemplate(id string) bool {
+	_, ok := templateRegistry[id]
+	return ok
+}
+
 func ResolveTemplates(source SourceType, templateIDs []string) ([]Template, []ValidationIssue) {
 	templates := make([]Template, 0, len(templateIDs))
 	issues := make([]ValidationIssue, 0)

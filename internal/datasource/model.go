@@ -178,6 +178,14 @@ func ValidateRuntimeContainerMappings(mappings []RuntimeContainerMapping) []Vali
 	return issues
 }
 
+// CompleteComposeLabels verifies identities against the selected service, not
+// just the presence of the five keys required by legacy draft validation.
+func CompleteComposeLabels(labels map[string]string, project, service, environment string) bool {
+	return len(labels) == len(composeLabels) && labels["project"] == project && labels["service"] == service &&
+		labels["env"] == environment && runtimeIdentityPattern.MatchString(labels["host_id"]) &&
+		runtimeIdentityPattern.MatchString(labels["container_id"])
+}
+
 func ValidateRuntimeLabels(runtime RuntimeType, labels map[string]string) []ValidationIssue {
 	switch runtime {
 	case RuntimeDockerCompose:

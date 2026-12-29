@@ -1,42 +1,60 @@
 import { useState } from "react";
+import CatalogPicker from "./CatalogPicker";
+import type { Selection } from "./directoryData";
+import "./setup.css";
 import MappingPanel from "./MappingPanel";
 import { ReleaseRegistration } from "./AdminAction";
-import { canInspect, type MappingScope } from "./mappingInspection";
+import { canInspect, secureAdminOrigin, type MappingScope } from "./mappingInspection";
 
-export function ScopeActions({ scope }: { scope: MappingScope }) {
+export function ScopeActions({ scope, editable = false }: { scope: MappingScope; editable?: boolean }) {
   return (
     <>
-      <MappingPanel scope={scope} />
+      <MappingPanel scope={scope} editable={editable} />
       <ReleaseRegistration scope={scope} />
     </>
   );
 }
 function ScopePicker() {
   const [scope, setScope] = useState<MappingScope>();
+  const [directory, setDirectory] = useState(() => secureAdminOrigin(window.location));
+  const [selection, setSelection] = useState<Selection>();
   const [error, setError] = useState(false);
   return (
     <section className="scope-picker" aria-label="项目与服务配置">
       <div className="section-heading">
         <h2>项目与服务配置</h2>
-        {scope && <button onClick={() => setScope(undefined)}>切换范围</button>}
+        {scope ? (
+          <button onClick={() => { setScope(undefined); setSelection(undefined); }}>切换范围</button>
+        ) : secureAdminOrigin(window.location) && (
+          <button onClick={() => { setDirectory(!directory); setError(false); }}>
+            {directory ? "直接输入 UUID" : "选择或新建项目"}
+          </button>
+        )}
       </div>
       {scope ? (
         <>
-          <dl>
-            <dt>项目 ID</dt>
-            <dd className="mono">{scope.project_id}</dd>
-            <dt>服务 ID</dt>
-            <dd className="mono">{scope.service_id}</dd>
-            <dt>环境</dt>
-            <dd>{scope.environment}</dd>
-          </dl>
-          <ScopeActions scope={scope} />
+          {selection && (
+            <h3>{selection.project.name || selection.project.slug} / {selection.service.name || selection.service.slug} · {scope.environment}</h3>
+          )}
+          <details open={!selection}>
+            <summary>查看项目与服务 ID</summary>
+            <dl>
+              <dt>项目 ID</dt>
+              <dd className="mono">{scope.project_id}</dd>
+              <dt>服务 ID</dt>
+              <dd className="mono">{scope.service_id}</dd>
+              <dt>环境</dt>
+              <dd>{scope.environment}</dd>
+            </dl>
+          </details>
+          <ScopeActions scope={scope} editable />
         </>
+      ) : directory ? (
+        <CatalogPicker select={(chosen, entries) => { setScope(chosen); setSelection(entries); }} />
       ) : (
         <>
           <p className="muted">
-            填写已登记的项目和服务
-            UUID，或在调查摘要中直接核对当前范围。管理操作仅支持 HTTPS
+            可以从项目目录开始配置，也可以直接填写已登记的项目和服务 UUID。管理操作仅支持 HTTPS
             或本机回环地址。
           </p>
           <form

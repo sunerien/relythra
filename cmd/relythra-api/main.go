@@ -184,6 +184,7 @@ func newConfiguredHandlerWithAuditRecorderFactory(
 		if testerErr != nil {
 			return nil, testerErr
 		}
+		dependencies.Catalog = repository
 		dependencies.Mappings = repository
 		dependencies.ConnectionTester = tester
 	}

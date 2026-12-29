@@ -1,5 +1,7 @@
 import { useState } from "react";
 import { ConnectionTest } from "./AdminAction";
+import MappingEditor from "./MappingEditor";
+import { parseSetup } from "./mappingSetup";
 import ManagementLookup from "./ManagementLookup";
 import {
   canInspect,
@@ -8,7 +10,9 @@ import {
   type MappingScope,
 } from "./mappingInspection";
 
-function MappingLookup({ scope }: { scope: MappingScope }) {
+type PanelProps = { scope: MappingScope; editable?: boolean };
+
+function MappingLookup({ scope, editable }: PanelProps) {
   // One more than the maximum so a full set still has an empty next_cursor.
   const query = new URLSearchParams({
     project_id: scope.project_id,
@@ -16,6 +20,18 @@ function MappingLookup({ scope }: { scope: MappingScope }) {
     environment: scope.environment,
     limit: String(mappingSources.length + 1),
   });
+  if (editable) {
+    query.set("for_configuration", "true");
+    return (
+      <ManagementLookup
+        key={query.toString()} subject="映射" scope={scope}
+        path={"/api/v1/data-source-mappings?" + query}
+        parse={(data) => parseSetup(data, scope)}
+      >
+        {({ rows, options }) => <MappingEditor scope={scope} options={options} initial={rows} />}
+      </ManagementLookup>
+    );
+  }
   return (
     <ManagementLookup
       key={query.toString()}
@@ -69,7 +85,7 @@ function MappingLookup({ scope }: { scope: MappingScope }) {
   );
 }
 
-export default function MappingPanel({ scope }: { scope: MappingScope }) {
+export default function MappingPanel({ scope, editable }: PanelProps) {
   const [open, setOpen] = useState(false);
   return (
     <div className="mapping-inspection">
@@ -78,7 +94,7 @@ export default function MappingPanel({ scope }: { scope: MappingScope }) {
       </button>
       {open &&
         (canInspect(scope, window.location) ? (
-          <MappingLookup scope={scope} />
+          <MappingLookup scope={scope} editable={editable} />
         ) : (
           <p className="notice">请核对调查范围，并使用 HTTPS 或本机回环地址访问工作台。</p>
         ))}
