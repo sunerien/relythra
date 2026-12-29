@@ -71,7 +71,13 @@ Web 首页按开始时间从新到旧列出故障调查，每页 20 条。可组
 
 “最近确认部署 (UTC)”按候选中的成功完成时间显示版本和时间。只采用项目、服务、环境一致且来源已核对的部署事实。多个候选仍需核对归因，同一完成时间的并列事件只显示时间。版本未知、候选范围不完整、无可确认部署和无候选四种情况分别提示。长版本号可展开。部署时间只能帮助排查，不能证明故障原因。字段契约和回退方法见 [ADR 0017](docs/adr/0017-workbench.md#调查列表中的最近确认部署)。
 
-顶部调查摘要展示项目、服务、环境、调查生命周期和可选关联告警（状态、级别、摘要、UTC 时间及来源）。摘要、诊断和时间线各自读取、独立失败与重试，切换调查隐藏旧数据。`GET /api/v1/investigations/{id}` 不接受查询参数；通过一个数据库语句读取当前登记状态，字段只包含展示所需信息，不返回 labels、annotations、Webhook payload、SecretRef 或数据源配置。`mapping_status` 只描述调查/Incident/告警的实体关联：`MATCHED` 表示服务与环境一致，`NEEDS_MAPPING` 表示缺失，`CONFLICT` 表示记录间不一致或服务不属于项目（隐藏服务与环境，返回 `mapping_conflict`）。无告警时 `alert=null` 并标记 `alert_not_linked`，不伪造告警。实体映射不证明数据源就绪；告警恢复不代表调查已结束或根因已确认。摘要是当前状态，Evidence 仍是独立的历史观测快照。待映射 Grafana 告警按 ADR 0008 不会自动创建 Investigation，本摘要仅能读取已存在的调查，不能代替待映射告警管理入口。
+顶部调查摘要展示项目、服务、环境、调查生命周期和可选关联告警（状态、级别、摘要、UTC 时间及来源）。摘要、诊断和时间线各自读取、独立失败与重试，切换调查隐藏旧数据。`GET /api/v1/investigations/{id}` 不接受查询参数；通过一个数据库语句读取当前登记状态，字段只包含展示所需信息，不返回 labels、annotations、Webhook payload、SecretRef 或数据源配置。`mapping_status` 只描述调查/Incident/告警的实体关联：`MATCHED` 表示服务与环境一致，`NEEDS_MAPPING` 表示缺失，`CONFLICT` 表示记录间不一致或服务不属于项目（隐藏服务与环境，返回 `mapping_conflict`）。无告警时 `alert=null` 并标记 `alert_not_linked`，不伪造告警。实体映射不证明数据源就绪；告警恢复不代表调查已结束或根因已确认。摘要是当前状态，Evidence 仍是独立的历史观测快照。尚无调查的告警可从[待映射告警](#待映射告警)进入。
+
+### 待映射告警
+
+告警已到达但调查列表中找不到时，回到首页点“待映射告警”。用管理令牌查询，按项目、告警名、UTC 开始时间和上报标签核对。选择“核对归属”，查询该项目的服务，手动选定目标服务、填写环境并确认。每次请求需要重新授权。服务尚未登记时，先到“配置与发布”补登记，再重新查询队列。
+
+确认成功后从“打开新调查”进入调查页。未确认的事件不会排队采集。若告警已经恢复、被其他人处理或再次投递，重新查询后再决定。中断时先核对队列和调查列表，不要改用旧重映射接口重试。队列只包括已有项目且尚无调查的活动告警。未知项目仍由 Webhook 拒绝，既有调查按[恢复规则](docs/adr/0019-investigation-recovery.md)处理。
 
 ### 服务调用
 
@@ -723,7 +729,7 @@ API 不接受原始 PromQL、LogQL、SQL、shell、任意 Header 或任意 HTTP 
 
 告警通过 `project`、`service`、`env` 标签精确匹配 Project slug、Service slug 和环境。缺少/不匹配 Service 或环境时会记录待映射 Alert/Incident，不猜测服务、不创建 Investigation，也不启动 Agent。缺少有效 Project slug 时返回 `422 needs_mapping`，不写入业务对象。缺失 fingerprint 时使用排序标签和告警开始时间派生版本化 SHA-256 指纹。
 
-相同 fingerprint 在 ±5 分钟窗口中复用 Alert、Incident 和 Investigation；每次接收仍会保留一条经过脱敏的 `alert_deliveries`。resolved 通知更新既有 Alert/Incident，不重新开启诊断。人工映射使用 `POST /api/v1/alerts/{id}/remap`，必须提供 `expected_version`、`service_id` 和 `environment`，并写入管理审计。服务名只接受精确 slug，不能按展示名模糊推断。更详细的边界见 [Issue #9 实施计划](docs/plans/issue-9-grafana-webhook.md) 与 [ADR 0008](docs/adr/0008-grafana-alert-ingestion.md)。
+相同 fingerprint 在 ±5 分钟窗口中复用 Alert、Incident 和 Investigation；每次接收仍会保留一条经过脱敏的 `alert_deliveries`。resolved 通知更新既有 Alert/Incident，不重新开启诊断。工作台通过 `GET /api/v1/alerts/pending` 和 `POST /api/v1/alerts/{id}/confirm-mapping` 完成首次映射，须核对事件 ID 和当前版本。原有重映射接口 `POST /api/v1/alerts/{id}/remap` 继续可用，必须提供 `expected_version`、`service_id` 和 `environment`，并写入管理审计。服务名只接受精确 slug，不能按展示名模糊推断。更详细的边界见 [Issue #9 实施计划](docs/plans/issue-9-grafana-webhook.md) 与 [ADR 0008](docs/adr/0008-grafana-alert-ingestion.md)。
 
 ### 部署匹配窗口
 

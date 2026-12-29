@@ -56,6 +56,7 @@ Relythra 面向发布后异常排查，关联发布、代码变更、指标、�
 - Worker 暴露的 Prometheus 指标必须保持可解析、稳定命名，并能被冒烟或监控验证。Worker 使用独立 PostgreSQL 连接和消费循环；只能通过固定模板、出站 allowlist 与 SecretRef 执行只读 Prometheus 与 Loki 查询。Runtime 采集复用同作用域的 Prometheus/Loki 映射 Endpoint 与 SecretRef，只执行 Runtime 连接器静态固定查询包；Runtime 映射必须授权 `runtime.containers.v1`、`runtime.host.v1`、`runtime.events.v1`。底层 Runtime Prometheus/Loki 查询由该完整 Runtime 模板包授权，不得要求用户把内部查询模板加到独立来源映射，也不得接受任意查询文本。缺少依赖或 Runtime 模板授权时写入结构化缺口，不发出查询。Loki 每个模板最多一页、20 条日志和两小时时间窗，原始与脱敏 JSON 均受 32 KiB 预算约束；裁剪、分页与时间偏差必须保留部分采集标记。每个任务的 Evidence 或结构化缺口持久化成功后才能完成；外部失败使用稳定错误码、租约重试，不记录租约 token、SecretRef 或任意远端错误正文。
 - Worker 遵循 [ADR 0015](docs/adr/0015-agent-execution.md) 的有界执行约束。只允许登记的只读工具，先写调用审计再发起查询。中间写入必须校验租约，恢复不得重置总预算或重放已成功的工具。管理员取消和重新调查遵循 [ADR 0019](docs/adr/0019-investigation-recovery.md)，须校验权限、版本及任务状态，成功审计与操作一并提交。禁止复活终态或覆盖原调查证据。工具或预算变更须覆盖失败、取消、跨调查隔离和崩溃恢复。
 - PostgreSQL 迁移由独立命令执行。Compose 按数据库健康、迁移成功、API 健康的顺序启动。
+- 工作台的首次告警映射遵循 [ADR 0008](docs/adr/0008-grafana-alert-ingestion.md)。仅接受仍在触发、归属未定且从未调查的事件。确认须核对版本、事件和有效服务归属，调查、任务、证据与成功审计一并提交。不得依据外部标签自动选服务或退回通用重映射接口。
 - 工作台的项目目录和映射公开配置遵循 [ADR 0020](docs/adr/0020-workbench-configuration.md)。目录标识固定，名称更新核对原始时间戳。公开配置更新必须保留凭据引用与高级容器绑定，禁止改绑已有凭据或降级为无版本写入。
 - 面向浏览器的错误响应不得泄露连接串、内部地址、堆栈或凭据；详细错误写入脱敏后的服务端日志。
 - 前端通过严格类型、ESLint、Vitest 和生产构建验证；不得用 `any`、禁用 Hook 规则或关闭类型检查来绕过问题。

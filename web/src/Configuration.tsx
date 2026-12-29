@@ -1,5 +1,6 @@
 import { useState } from "react";
 import CatalogPicker from "./CatalogPicker";
+import PendingAlerts from "./PendingAlerts";
 import type { Selection } from "./directoryData";
 import "./setup.css";
 import MappingPanel from "./MappingPanel";
@@ -97,13 +98,21 @@ function ScopePicker() {
   );
 }
 export default function Configuration() {
-  const [open, setOpen] = useState(false);
+  const [panel, setPanel] = useState<"setup" | "queue">();
+  const setup = panel === "setup";
+  const queue = panel === "queue";
   return (
     <div className="configuration">
-      <button aria-expanded={open} onClick={() => setOpen(!open)}>
-        {open ? "关闭配置" : "配置与发布"}
-      </button>
-      {open && <ScopePicker />}
+      <div className="operator-actions">
+        <button aria-expanded={queue} onClick={() => setPanel(queue ? undefined : "queue")}>
+          {queue ? "关闭告警队列" : "待映射告警"}
+        </button>
+        <button aria-expanded={setup} onClick={() => setPanel(setup ? undefined : "setup")}>
+          {setup ? "关闭配置" : "配置与发布"}
+        </button>
+      </div>
+      {queue && <PendingAlerts />}
+      {setup && <ScopePicker />}
     </div>
   );
 }

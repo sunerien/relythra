@@ -28,20 +28,37 @@ func (recorder *PostgresRecorder) Record(ctx context.Context, event Event) (int6
 	if recorder == nil || recorder.db == nil || recorder.filter == nil {
 		return 0, fmt.Errorf("%w: recorder is not configured", ErrInvalidEvent)
 	}
-	event, err := sanitizeEvent(ctx, recorder.filter, event)
+	return record(ctx, recorder.db, recorder.filter, event)
+}
+
+// RecordTx applies the same validation and redaction when the audit must
+// commit atomically with the action it describes.
+func RecordTx(ctx context.Context, tx *sql.Tx, filter *redact.Filter, event Event) (int64, error) {
+	if tx == nil || filter == nil {
+		return 0, ErrInvalidEvent
+	}
+	return record(ctx, tx, filter, event)
+}
+
+type eventWriter interface {
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+}
+
+func record(ctx context.Context, db eventWriter, filter *redact.Filter, event Event) (int64, error) {
+	event, err := sanitizeEvent(ctx, filter, event)
 	if err != nil {
 		return 0, err
 	}
 	if err := ValidateEvent(event); err != nil {
 		return 0, err
 	}
-	parameters, err := redactParameters(ctx, recorder.filter, event.Parameters)
+	parameters, err := redactParameters(ctx, filter, event.Parameters)
 	if err != nil {
 		return 0, err
 	}
 
 	var id int64
-	err = recorder.db.QueryRowContext(ctx, `
+	err = db.QueryRowContext(ctx, `
 		INSERT INTO audit_events (
 			actor, action, object_type, object_id, result, request_id,
 			parameters, occurred_at

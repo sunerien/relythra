@@ -1,4 +1,4 @@
-import { project, service as orders, setupMapping, setupOptions, setupScope } from "../src/test/setupFixture.ts";
+import { pendingAlert, project, service as orders, setupMapping, setupOptions, setupScope } from "../src/test/setupFixture.ts";
 import { serviceTopology } from "../src/test/serviceTopologyFixture.ts";
 import assert from "node:assert/strict";
 import { readFile, readdir } from "node:fs/promises";
@@ -781,6 +781,111 @@ for (const width of [1280, 320]) {
     await click("关闭配置");
     assert.ok(!(await page.content()).includes(syntheticToken));
     assert.equal(await page.evaluate(() => localStorage.length + sessionStorage.length), 0);
+    assert.deepEqual(errors, []);
+  });
+}
+
+for (const width of [1280, 320]) {
+  test("manual mapping queue handles denial, stale, resolved and duplicate at " + width + "px", { timeout: 40000 }, async (t) => {
+    const browser = await chromium.launch({ channel: "chrome" });
+    t.after(() => browser.close());
+    const page = await browser.newPage({ viewport: { width, height: 860 }, serviceWorkers: "block" });
+    page.setDefaultTimeout(5000);
+    const { errors } = await serveWorkbench(page);
+    const queue = origin + "/api/v1/alerts/pending";
+    const services = origin + "/api/v1/projects/" + project.id + "/services";
+    const confirm = origin + "/api/v1/alerts/" + pendingAlert.alert_id + "/confirm-mapping";
+    const button = (name: string) => page.getByRole("button", { name, exact: true });
+    const field = (name: string) => page.getByLabel(name, { exact: true });
+    const submit = async (name: string, action: string) => {
+      await field(name).fill(syntheticToken);
+      await button(action).click();
+    };
+    let version = 3;
+    let reads = 0;
+    let posts = 0;
+    let outcome = "denied";
+    await page.route(queue, (route) => {
+      assert.equal(route.request().method(), "GET");
+      assert.equal(route.request().headers().authorization, "Bearer " + syntheticToken);
+      if (reads++ === 0) return route.fulfill({ status: 401, json: { message: "unsafe-error" } });
+      const items = outcome === "empty" ? [] : [{ ...pendingAlert, version, summary: "unsafe-summary" }];
+      return route.fulfill({ json: { data: { items, next_after: "" } } });
+    });
+    await page.route(services, (route) => {
+      assert.equal(route.request().method(), "GET");
+      assert.equal(route.request().headers().authorization, "Bearer " + syntheticToken);
+      return route.fulfill({ json: { data: { items: [orders], next_after: "" } } });
+    });
+    await page.route(confirm, async (route) => {
+      posts++;
+      const req = route.request();
+      assert.equal(req.method(), "POST");
+      assert.equal(req.headers().authorization, "Bearer " + syntheticToken);
+      assert.deepEqual(req.postDataJSON(), {
+        incident_id: pendingAlert.incident_id, expected_version: version, service_id: orders.id, environment: "prod",
+      });
+      if (outcome !== "accepted")
+        return route.fulfill({ status: outcome === "denied" ? 401 : 409, json: { message: "unsafe-error" } });
+      return route.fulfill({ status: 201, json: { data: {
+        incident_id: pendingAlert.incident_id, alert_id: pendingAlert.alert_id, project_id: project.id,
+        service_id: orders.id, environment: "prod", version: version + 1, investigation_id: investigationID,
+      } } });
+    });
+    await page.goto(origin);
+    await button("待映射告警").click();
+    assert.equal(reads, 0);
+    const query = () => submit("告警查询令牌", "查询待映射告警");
+    await query();
+    await page.getByText(/管理令牌未通过验证/).waitFor();
+    assert.equal(await field("告警查询令牌").inputValue(), "");
+    const save = button("确认并创建调查");
+    for (const state of ["stale", "resolved", "duplicate", "accepted"]) {
+      await query();
+      const select = button("核对告警 " + pendingAlert.alert_id);
+      await select.waitFor();
+      await checkWidth(page);
+      await select.click();
+      await submit("服务查询令牌", "查询服务");
+      await button("选择服务 orders").click();
+      assert.equal(await field("目标环境").inputValue(), "");
+      await field("目标环境").fill("dev");
+      await field("已核对服务和环境").check();
+      await field("目标环境").fill("prod");
+      assert.ok(!(await field("已核对服务和环境").isChecked()));
+      await field("已核对服务和环境").check();
+      await checkWidth(page);
+      if (state === "stale") {
+        await submit("映射确认令牌", "确认并创建调查");
+        await page.getByText(/管理令牌未通过验证/).waitFor();
+        assert.equal(await field("映射确认令牌").inputValue(), "");
+      }
+      outcome = state;
+      await field("映射确认令牌").fill(syntheticToken);
+      await save.evaluate((element) => {
+        const button = element as HTMLButtonElement;
+        button.click();
+        button.click();
+      });
+      if (state === "accepted") {
+        const link = page.getByRole("link", { name: "打开新调查" });
+        assert.equal(await link.getAttribute("href"), "/investigations/" + investigationID);
+      } else {
+        await page.getByText(/告警可能已恢复/).waitFor();
+        assert.equal(await page.getByRole("link", { name: "打开新调查" }).count(), 0);
+        outcome = "empty";
+        await query();
+        await page.getByText(/暂无待映射告警/).waitFor();
+        outcome = "pending";
+        version++;
+      }
+      assert.equal(await save.count(), 0);
+    }
+    assert.equal(posts, 5);
+    assert.equal(await page.evaluate(() => localStorage.length + sessionStorage.length), 0);
+    assert.ok(!(await page.content()).includes(syntheticToken));
+    assert.ok(!(await page.content()).includes("unsafe-"));
+    await checkWidth(page);
     assert.deepEqual(errors, []);
   });
 }

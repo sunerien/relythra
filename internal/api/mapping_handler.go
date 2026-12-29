@@ -75,6 +75,7 @@ type Dependencies struct {
 	DeploymentWebhookSource string
 	GrafanaWebhookSecret    secrets.Secret
 	GrafanaAlerts           store.GrafanaAlertRepository
+	PendingAlerts           PendingAlertRepository
 	ManagementActor         string
 }
 
@@ -915,7 +916,8 @@ func (handler *handler) withManagementAudit(
 	r = r.WithContext(context.WithValue(r.Context(), managementAuditContextKey{}, state))
 	// Connection tests take their source only from the stored mapping.
 	if catalogObject(r) == "" && managementAuditAction(r) != audit.ActionConnectionTested &&
-		r.Pattern != retryPath && r.Pattern != controlPath && r.Pattern != topologyPath {
+		r.Pattern != retryPath && r.Pattern != controlPath && r.Pattern != topologyPath &&
+		r.Pattern != pendingAlertsPath && r.Pattern != confirmAlertPath {
 		peekManagementAuditMetadata(r, state)
 	}
 
@@ -990,7 +992,10 @@ type multiReadCloser struct {
 }
 
 func managementAuditAction(r *http.Request) audit.Action {
-	if r.Pattern == topologyPath || (catalogObject(r) != "" && r.Method == http.MethodGet) {
+	if r.Pattern == confirmAlertPath {
+		return audit.ActionAlertMappingChanged
+	}
+	if r.Pattern == pendingAlertsPath || r.Pattern == topologyPath || (catalogObject(r) != "" && r.Method == http.MethodGet) {
 		return audit.ActionToolCalled
 	}
 	if state := managementAuditStateFromContext(r); state != nil && state.Action != "" {
@@ -1071,6 +1076,9 @@ func (handler *handler) newManagementAuditEvent(
 	}
 	if r.Pattern == topologyPath {
 		objectType = "service_topology"
+	}
+	if r.Pattern == pendingAlertsPath || r.Pattern == confirmAlertPath {
+		objectType = "pending_alert"
 	}
 	if objectType == "" {
 		objectType = "data_source_mapping"

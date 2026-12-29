@@ -159,6 +159,8 @@ func newConfiguredHandlerWithAuditRecorderFactory(
 		DeploymentWebhookSource: cfg.DeploymentWebhookSource,
 		GrafanaWebhookSecret:    cfg.GrafanaWebhookSecret,
 		GrafanaAlerts:           repository,
+		PendingAlerts:           repository,
+		Catalog:                 repository,
 		ManagementActor:         cfg.ManagementActor,
 	}
 	if cfg.AdminToken.Reveal() != "" {
@@ -184,7 +186,6 @@ func newConfiguredHandlerWithAuditRecorderFactory(
 		if testerErr != nil {
 			return nil, testerErr
 		}
-		dependencies.Catalog = repository
 		dependencies.Mappings = repository
 		dependencies.ConnectionTester = tester
 	}

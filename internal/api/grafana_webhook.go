@@ -327,6 +327,9 @@ func (handler *handler) receiveGrafanaWebhook(w http.ResponseWriter, r *http.Req
 	}
 	inputs := make([]store.GrafanaAlertInput, 0, len(payload.Alerts))
 	for _, alert := range payload.Alerts {
+		// This canonical field is set only by a manual remap. The signed
+		// delivery and the computed fingerprint still include the original.
+		delete(alert.Labels, "mapping_status")
 		labels, err := json.Marshal(alert.Labels)
 		if err != nil {
 			handler.recordGrafanaWebhookError(w, r, http.StatusBadRequest, "invalid_grafana_payload", audit.ResultFailed)

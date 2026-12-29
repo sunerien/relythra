@@ -101,3 +101,58 @@
 .mapping-editor .muted {
   max-width: 76ch;
 }
+
+.operator-actions,
+.queue-confirm,
+.queue-results li {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.6rem;
+}
+.operator-actions button[aria-expanded="true"] {
+  color: #166744;
+  background: #edf3ef;
+  border-color: #8b9e94;
+}
+.queue-results {
+  margin: 1rem 0;
+  padding: 0;
+  list-style: none;
+}
+.queue-results li {
+  border-top: 1px solid #dce4df;
+  padding-bottom: 0.8rem;
+}
+.queue-details {
+  flex: 1 1 24rem;
+  min-width: 0;
+  display: grid;
+  gap: 0.25rem;
+  margin-top: 0.8rem;
+  font-size: 0.9rem;
+}
+.queue-details .badge {
+  margin-right: 0.5rem;
+}
+.queue-details .mono {
+  font-size: 0.76rem;
+}
+.queue-confirm {
+  cursor: pointer;
+  font-size: 0.9rem;
+}
+
+.queue-target {
+  max-width: 22rem;
+}
+.queue-success a {
+  display: inline-block;
+}
+@media (min-width: 58rem) {
+  .queue-results .queue-details {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1.25fr);
+    gap: 0.5rem 1rem;
+    align-items: center;
+  }
+}
