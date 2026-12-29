@@ -89,7 +89,7 @@ type proofObligation struct {
 // PolicyForRuleSet preserves the exact proof catalog of sealed snapshots.
 func PolicyForRuleSet(version string) string {
 	switch version {
-	case RuleSetVersion:
+	case RuleSetVersion, diskRuleSetVersion:
 		return ProofPolicyVersion
 	case previousRuleSetVersion, queryFailureRuleSetVersion:
 		return "v1.16.0"

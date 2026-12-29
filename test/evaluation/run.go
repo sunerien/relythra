@@ -153,6 +153,12 @@ func reportPick(c diagnosis.ReportCandidate) pick {
 	switch {
 	case c.RuleID == diagnosis.RuleSlowQueryLatency && c.Mechanism == "Slow database queries may increase request latency.":
 		mechanism = "slow-query"
+	case c.RuleID == diagnosis.RuleSlowQueryLatency && c.Mechanism == "A query plan regression after the lookup predicate changed may explain the latency increase.":
+		mechanism = "query-plan-regression"
+	case c.RuleID == diagnosis.RuleConfigurationErrorSignal && c.Mechanism == "An invalid timeout setting may explain the repeated configuration errors.":
+		mechanism = "invalid-timeout"
+	case c.RuleID == diagnosis.RuleContainerMemoryGrowth && c.Mechanism == "Retained memory may explain the growth that cleared after the container started again.":
+		mechanism = "retained-memory"
 	case c.RuleID == diagnosis.RuleHostResourcePressure && c.Mechanism == "Host resource contention may disrupt workloads on the same host.":
 		mechanism = diagnosis.RuleHostResourcePressure
 	}
@@ -169,7 +175,7 @@ func assess(c dc.Case, s snapshot, gap bool, p prediction) attempt {
 	// Inspect observations only after scoring. Keep the independent lookup
 	// check for reviewers without rewriting the candidate or its rank.
 	for i, v := range p.picks {
-		if v.Mechanism == "slow-query" && citedLookupChange(s, v) {
+		if (v.Mechanism == "slow-query" || v.Mechanism == "query-plan-regression") && citedLookupChange(s, v) {
 			p.LookupChangeRanks = append(p.LookupChangeRanks, i+1)
 		}
 	}

@@ -1106,6 +1106,57 @@ describe("historical rule report", () => {
   function openReport() {
     fireEvent.click(screen.getByRole("button", { name: "历史规则报告" }));
   }
+  it.each([
+    [
+      "CONFIGURATION_ERROR_LOG_SIGNAL",
+      "configuration-error-log-signal.v1",
+      "An invalid timeout setting may explain the repeated configuration errors.",
+      "Check the changed timeout against the deployed parser and repeated invalid-value errors for the same key and release.",
+      /超时配置值无效，可能/,
+      /对照已部署版本的解析规则/,
+    ],
+    [
+      "DATABASE_PERFORMANCE",
+      "slow-query-latency-correlation.v1",
+      "A query plan regression after the lookup predicate changed may explain the latency increase.",
+      "Compare execution plans and expression indexes for the old and case-folded predicates. Neither the plan nor index coverage was observed.",
+      /执行计划可能退化/,
+      /当前证据未包含实际计划或索引覆盖情况/,
+    ],
+    [
+      "CONTAINER_MEMORY_GROWTH_SIGNAL",
+      "container-memory-growth-trend.v1",
+      "Retained memory may explain the growth that cleared after the container started again.",
+      "Compare heap profiles, cache size and traffic across the start change. A memory reset alone cannot prove a leak.",
+      /可能来自内存滞留/,
+      /仅凭内存回落无法证明泄漏/,
+    ],
+  ] as const)(
+    "shows the hypothesis and its verification limits for %s",
+    async (fault_type, rule_id, mechanism, review, statement, limits) => {
+      const candidate = report.candidates[0];
+      const policy = "v1.17.0";
+      mockAPI({
+        [path]: async () =>
+          response({
+            ...report,
+            rule_set_version: "v0.57.0",
+            threshold_version: "v0.57.0",
+            proof_policy_version: policy,
+            candidates: [{
+              ...candidate, fault_type, rule_id, mechanism, review,
+              proof: { ...candidate.proof, fault_type, policy_version: policy },
+            }],
+          }),
+      });
+      render(<App />);
+      openInvestigation();
+      openReport();
+      expect(await screen.findByText(statement)).toBeInTheDocument();
+      expect(screen.getByText(limits)).toBeInTheDocument();
+    },
+  );
+
   it("loads on demand and opens scoped evidence without changing the live filters", async () => {
     const fetchMock = mockAPI({ [path]: async () => response(report) });
     render(<App />);

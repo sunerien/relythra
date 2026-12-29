@@ -160,7 +160,7 @@ func eligibleReport(result Result, items []store.InvestigationTimelineItem) Repo
 		if !result.legacyHypotheses {
 			hypothesis = describeHypothesis(c, byID, report.DeploymentCoverage)
 		}
-		report.Candidates = append(report.Candidates, ReportCandidate{
+		candidate := ReportCandidate{
 			Hypothesis:          hypothesis,
 			EntityType:          c.EntityType,
 			EntityID:            c.EntityID,
@@ -172,7 +172,9 @@ func eligibleReport(result Result, items []store.InvestigationTimelineItem) Repo
 			Proof:               c.Proof,
 			MissingRequirements: append([]string{}, c.MissingRequirements...),
 			Review:              reviewStep(c.FaultType),
-		})
+		}
+		c.RefineMechanism(&candidate)
+		report.Candidates = append(report.Candidates, candidate)
 	}
 	slices.Sort(report.ExcludedReasons)
 	report.ExcludedReasons = slices.Compact(report.ExcludedReasons)

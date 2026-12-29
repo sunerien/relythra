@@ -60,6 +60,10 @@ func run(ctx context.Context, root, dir, git, image, mode string) int {
 		return 2
 	}
 	fmt.Printf("evaluation %s (%d/%d), v1 gate %s\n", r.State, r.Recorded, r.Expected, r.Gate)
+	return r.exitCode(mode)
+}
+
+func (r report) exitCode(mode string) int {
 	if r.State != complete {
 		return 2
 	}

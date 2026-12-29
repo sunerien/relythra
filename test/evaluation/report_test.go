@@ -32,17 +32,18 @@ func TestReports(t *testing.T) {
 	if json.Unmarshal(read("report.json"), &r) != nil || r.Recorded != 110 || r.State != complete || r.V1[0].Denominator != 40 || r.V1[2].Denominator != 30 || r.V1[3].Denominator != 40 || r.V1[4].Denominator != 280 || r.V1[7].Denominator != 110 {
 		t.Fatal(r)
 	}
-	if r.Gate != "fail" || !bytes.Contains(read("report.json"), []byte(`"CreditPolicy":"final-output-v1"`)) {
-		t.Fatal("missing failed quality gate or prediction provenance")
+	if r.Gate != "pass" || !bytes.Contains(read("report.json"), []byte(`"CreditPolicy":"final-output-v1"`)) {
+		t.Fatal("missing quality gate or prediction provenance")
 	}
-	for _, arm := range [][]metric{r.V0, r.V1} {
-		if arm[0].Numerator != 10 || arm[1].Numerator != 10 || arm[0].Threshold != "≥80%" || arm[1].Threshold != "≥90%" ||
+	for i, arm := range [][]metric{r.V0, r.V1} {
+		want := []float64{10, 40}[i]
+		if arm[0].Numerator != want || arm[1].Numerator != want || arm[0].Threshold != "≥80%" || arm[1].Threshold != "≥90%" ||
 			arm[4].Numerator != 280 || arm[5].Numerator != 10 {
 			t.Fatal("unexpected credit or evidence metrics", arm)
 		}
 	}
 	for _, slot := range []int{checkout, invalidConfig, memoryGrowth, fixedDelay} {
-		row := "| " + locked[slot].hash[:10] + " | 10 | 0 / 0 | 0 / 0 |"
+		row := "| " + locked[slot].hash[:10] + " | 10 | 0 / 0 | 10 / 10 |"
 		if slot == fixedDelay {
 			row = "| " + locked[slot].hash[:10] + " | 10 | 10 / 10 | 10 / 10 |"
 		}
@@ -71,7 +72,8 @@ func TestReports(t *testing.T) {
 	}
 	r = manifest(git, image, 110)
 	r.finish(suite, pairs, complete)
-	if r.Gate != "fail" || r.V1[0].Verdict != "fail" {
+	dir = t.TempDir()
+	if publish(dir, r, suite, pairs) != nil || !bytes.Contains(read("report.json"), []byte(`"Gate":"fail"`)) || r.exitCode("gate") != 1 || r.exitCode("report") != 0 || r.Gate != "fail" || r.V1[0].Verdict != "fail" {
 		t.Fatal("adverse results suppressed")
 	}
 	r = manifest(git, image, 110)
@@ -96,8 +98,8 @@ func TestReports(t *testing.T) {
 		}
 	}
 	dir = t.TempDir()
-	if run(t.Context(), "cases", dir, git, image, "gate") != 1 || !bytes.Contains(read("report.json"), []byte(`"Gate":"fail"`)) {
-		t.Fatal("quality failure must retain results and fail the release command")
+	if run(t.Context(), "cases", dir, git, image, "gate") != 0 || !bytes.Contains(read("report.json"), []byte(`"Gate":"pass"`)) {
+		t.Fatal("release command did not retain the passing result")
 	}
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
