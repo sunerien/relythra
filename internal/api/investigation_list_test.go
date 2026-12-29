@@ -195,6 +195,9 @@ func TestInvestigationListLatestDeployment(t *testing.T) {
 	read(15, confirmed("[REDACTED]", "2026-11-18T02:00:00Z"))
 	add("UNKNOWN", service, "prod", start, "2026-11-18T02:01:00Z", "SUCCEEDED", "MATCHED", "MATCHED")
 	read(16, map[string]any{"state": "confirmed", "finished_at": "2026-11-18T02:01:00Z"})
+	// The response filter can replace a syntactically valid version with a typed marker.
+	add("ghp_"+strings.Repeat("a", 24), service, "prod", start, "2026-11-18T02:02:00Z", "SUCCEEDED", "MATCHED", "AMBIGUOUS")
+	read(17, confirmed("[REDACTED GITHUB TOKEN]", "2026-11-18T02:02:00Z"))
 	// Saved selections supersede historical incident links, including the empty set.
 	exec(`INSERT INTO investigation_deployment_matches(investigation_id,window_start,window_end,match_total,selected_ids)
         VALUES ($1,$2,$3,1,ARRAY[$4::uuid])`, id, start, last, prior)

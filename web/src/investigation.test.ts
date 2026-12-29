@@ -30,7 +30,16 @@ describe("latest confirmed deployment", () => {
   it("preserves legacy counts and suppresses absent or redacted versions", () => {
     expect(parse(undefined).latest_deployment).toBeUndefined();
     expect(parse({ state: "missing" }, 0).latest_deployment?.state).toBe("missing");
-    for (const version of [undefined, "[REDACTED]"]) {
+    for (const version of [
+      undefined,
+      "[REDACTED]",
+      "[REDACTED JWT]",
+      "[REDACTED GITHUB TOKEN]",
+      "[REDACTED SLACK TOKEN]",
+      "[REDACTED AWS KEY]",
+      "[REDACTED API KEY]",
+      "v1-[REDACTED GITHUB TOKEN]-beta",
+    ]) {
       const row = parse({ state: "confirmed", version, finished_at: at });
       expect(row.latest_deployment?.version).toBeUndefined();
       expect(row.latest_deployment?.finished_at).toBe(at);

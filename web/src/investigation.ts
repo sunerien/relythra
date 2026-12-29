@@ -203,7 +203,9 @@ function latestDeployment(value: unknown, count: number) {
     (state !== "confirmed" && row.version !== undefined)
   ) return invalid();
   const raw = row.version === undefined ? undefined : text(row.version);
-  const version = raw?.includes("[REDACTED]") ? undefined : raw;
+  // The shared response filter emits both generic and typed markers.
+  // Hide the whole label even if only a substring was redacted.
+  const version = raw?.match(/\[REDACTED(?: [A-Z0-9_-]+)*\]/) ? undefined : raw;
   if (version !== undefined && !/^[a-zA-Z0-9][a-zA-Z0-9._+-]{0,255}$/.test(version))
     return invalid();
   return {
