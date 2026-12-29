@@ -636,6 +636,28 @@ def prime_prometheus_latency():
     print("Inventory latency histogram has a finite Prometheus sample on the Worker range-query grid")
 
 
+def verify_demo_topology(context):
+    with open(os.environ["RELYTHRA_MANAGEMENT_TOKEN_FILE"], encoding="utf-8") as secret:
+        token = secret.read().strip()
+    investigation_id = context["investigation_id"]
+    path_id = urllib.parse.quote(investigation_id, safe="")
+    request = urllib.request.Request(
+        f"http://127.0.0.1:28080/api/v1/investigations/{path_id}/service-topology",
+        headers={"Authorization": "Bearer " + token},
+    )
+    with urllib.request.build_opener(NoRedirect()).open(request, timeout=12) as response:
+        raw = response.read(64 * 1024)
+        assert response.status == 200 and token.encode() not in raw, "service topology read"
+    data = json.loads(raw)["data"]
+    assert data["investigation_id"] == investigation_id and data["project_id"] == context["project"]["id"]
+    assert data["service_id"] == context["service"]["id"] and data["environment"] == "demo"
+    inventory, orders = data["services"]
+    assert inventory["slug"] == "inventory" and inventory["id"] == data["service_id"]
+    assert inventory["complete"] and inventory["callee_ids"] == []
+    assert orders["slug"] == "orders" and orders["complete"] and orders["callee_ids"] == [inventory["id"]]
+    print("Registered demo call orders -> inventory verified")
+
+
 def grafana_delivery(investigation_id, expected_status):
     def delivered():
         status, raw = http(28080, f"/api/v1/investigations/{investigation_id}")
@@ -656,6 +678,8 @@ def grafana_delivery(investigation_id, expected_status):
             assert item["raw_reference"].startswith("http://127.0.0.1:23001/alerting/"), "Grafana source link"
             status, raw = http(28080, f"/api/v1/evidence/{item['id']}")
             assert status == 200 and json.loads(raw)["data"]["id"] == item["id"], "Evidence deep link"
+        if expected_status == "FIRING":
+            verify_demo_topology(context)
     eventually(delivered, timeout=120)
     print(f"Grafana signed {expected_status} delivery and Evidence verified for Investigation {investigation_id}")
 

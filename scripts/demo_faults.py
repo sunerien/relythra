@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 import secrets
 import shutil
+import signal
 import subprocess
 import tempfile
 
@@ -282,11 +283,35 @@ def screenshot(path, report):
         + "<table><tr><th>Phase<th>Release<th>Check<th>HTTP<th>Max ms<th>SQL total ms<th>Working set MiB<th>Config errors</tr>"
         + "".join(rows) + "</table><p>SQL includes readiness probes. Working set includes the restart sample when present.</p>")
     png = path.with_suffix(".png")
-    with tempfile.TemporaryDirectory() as profile:
-        command(chrome, "--headless", "--no-first-run", "--disable-background-networking",
-                "--disable-dev-shm-usage", "--window-size=1180,430", "--user-data-dir=" + profile,
-                "--screenshot=" + str(png), page.as_uri(), timeout=30)
-    require(png.is_file() and png.stat().st_size > 0, "missing observation screenshot")
+    # Only a stalled Chrome launch/render may be repeated. Keep both the
+    # profile and any incomplete image outside the uploaded evidence.
+    for attempt in range(2):
+        with tempfile.TemporaryDirectory() as tmp:
+            output = Path(tmp) / "observation.png"
+            args = [chrome, "--headless", "--no-first-run", "--no-default-browser-check",
+                    "--disable-background-networking", "--disable-dev-shm-usage", "--window-size=1180,430",
+                    "--user-data-dir=" + str(Path(tmp) / "profile"), "--screenshot=" + str(output), page.as_uri()]
+            process = subprocess.Popen(args, cwd=ROOT, start_new_session=True,
+                                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            try:
+                status = process.wait(timeout=30)
+            except subprocess.TimeoutExpired:
+                # Reap this launch and its helpers before discarding the profile.
+                try:
+                    os.killpg(process.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+                process.wait()
+                if attempt:
+                    raise RuntimeError("observation screenshot timed out twice") from None
+                print("Observation screenshot timed out, retrying with a fresh profile", flush=True)
+                continue
+            require(status == 0 and output.is_file(), "observation screenshot failed")
+            data = output.read_bytes()
+            require(data.startswith(b"\x89PNG\r\n\x1a\n") and data.endswith(b"\0\0\0\0IEND\xae\x42\x60\x82"),
+                    "incomplete observation screenshot")
+            png.write_bytes(data)
+            return
 
 
 def main():

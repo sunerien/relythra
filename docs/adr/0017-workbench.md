@@ -36,3 +36,25 @@ Issue #20 需要让排查人员核对诊断步骤、来源、发布记录和候�
 在隔离的 PostgreSQL 库中运行 `go test -count=1 ./internal/api -run TestWorkbench`，检查跨调查引用、未知错误、鉴权、非终态拒绝、幂等和事务回滚。运行 `make web-check web-browser`，用受控响应复核窄屏与键盘流程，测试不向真实目标发送令牌。
 
 无数据库迁移。先部署 API，再部署 Web。回退时先还原 Web，停用新增登记入口。已有人工来源标识依赖新版 API 的一致性判断，保留该读取和写入保护，按需前滚修复。不要删除已登记的发布、部署或审计记录。
+
+## 服务调用登记
+
+调查详情中的 `GET /api/v1/investigations/{id}/service-topology` 使用现有单管理员令牌，访问审计为 `tool.called`，对象为 `service_topology` 和调查 ID。接口不接受请求体或查询参数。服务端从调查、Incident、有效项目和服务确定环境和范围，并核对关联的告警。不匹配或已失效时返回 404。该管理员可在不同项目分别查询授权范围内的调查，系统没有按用户分配的项目权限。
+
+单次查询返回 `investigation_id`、`project_id`、`service_id`、`environment` 及按 slug 排序的 `services`。成员仅包含调查服务、该范围已登记的调用方及其有效下游，字段为 `id`、`slug`、`complete` 和 `callee_ids`。服务数量超过 100 或登记调用超过 500 条时返回 422，禁止展示截断结果。已停用的被调用方不显示，相关调用仍计入上限。此图表示查询时的登记，不写入历史 Evidence，不作为实际请求、故障传播或根因的证据。
+
+登记由获授权的数据库维护者按调用方在同一个事务中完成。先核对项目、环境和服务 UUID，明确下游全集，再登记。以下是空白演示范围的 psql 例子，三个变量使用已核对的 UUID。跨项目或缺少调用方登记的边受外键约束。已有登记请先核对原有集合，避免把部分导入当作完整清单。
+
+```sql
+BEGIN;
+INSERT INTO service_dependency_sets (project_id, environment, caller_id)
+VALUES (:'project_id', 'demo', :'orders_id'),
+       (:'project_id', 'demo', :'inventory_id');
+INSERT INTO service_dependencies (project_id, environment, caller_id, callee_id)
+VALUES (:'project_id', 'demo', :'orders_id', :'inventory_id');
+COMMIT;
+```
+
+此例中 orders 调用 inventory，inventory 已明确登记为空下游。未登记调用方或其下游已停用时，`complete=false`，仍展示已知的有效边。仅在调用方登记完整且没有已知出入边时显示无相连调用。工作台支持自环和多服务环路，选中服务之后仅在它自身处于环路中时提示。关闭面板或切换调查后须重新授权查询。
+
+部署顺序为迁移 000019、API、工作台。升级不回填历史关系。回退先恢复旧工作台和 API，保留两张新增表，核对旧调查、时间线和映射可读。迁移回退只允许登记表为空，有任何登记都会拒绝执行。保留数据并前滚修复。

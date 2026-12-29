@@ -14,6 +14,7 @@ import {
 import type { Evidence } from "./investigation";
 import { collectionGap } from "./collectionGap";
 import { hostMetric, parseHostTrend } from "./hostTrend";
+import ServiceTopology from "./ServiceTopology";
 import { ScopeActions } from "./Configuration";
 import RuntimeTopology from "./RuntimeTopology";
 import { containerMetric, matchesContainer } from "./containerSnapshot";
@@ -81,6 +82,9 @@ function ContextSummary({ id }: { id: string }) {
   );
   const data = resource.state === "ready" ? resource.data : null;
   const alert = data?.alert;
+  const scope = data?.mapping_status === "MATCHED" && data.service && data.environment
+    ? { project_id: data.project.id, service_id: data.service.id, environment: data.environment }
+    : null;
   const href = alert ? safeSourceURL(alert.source_reference) : null;
   return (
     <section className="context-section" aria-labelledby="context-heading">
@@ -193,12 +197,11 @@ function ContextSummary({ id }: { id: string }) {
             当前登记状态 ·
             实体映射不代表数据源就绪；告警恢复不代表根因已确认或调查已结束。
           </p>
-          {data.mapping_status === "MATCHED" && data.service && data.environment && (
-            <ScopeActions scope={{
-              project_id: data.project.id,
-              service_id: data.service.id,
-              environment: data.environment,
-            }} />
+          {scope && (
+            <>
+              <ServiceTopology id={id} scope={scope} />
+              <ScopeActions scope={scope} />
+            </>
           )}
         </>
       )}

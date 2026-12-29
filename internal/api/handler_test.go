@@ -462,6 +462,11 @@ func (reader *fakeReader) GetEvidenceSummary(context.Context, string) (store.Evi
 	return store.EvidenceSummary{}, reader.err
 }
 
+func (reader *fakeReader) GetServiceTopology(context.Context, string) (store.ServiceTopology, error) {
+	reader.calls++
+	return store.ServiceTopology{}, reader.err
+}
+
 func (reader *fakeReader) GetInvestigationActivity(context.Context, string) (store.InvestigationActivity, error) {
 	return store.InvestigationActivity{}, reader.err
 }

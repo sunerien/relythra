@@ -1,3 +1,4 @@
+import { serviceTopology } from "../src/test/serviceTopologyFixture.ts";
 import assert from "node:assert/strict";
 import { readFile, readdir } from "node:fs/promises";
 import { test } from "node:test";
@@ -94,6 +95,7 @@ const scopedTimeline =
   detail +
   `/timeline?container_id=${mapped.entity_id}&entity_id=${mapped.host_id}` +
   "&limit=50&offset=0&source_type=RUNTIME";
+const topologyPath = detail + "/service-topology";
 const mappingPath =
   "/api/v1/data-source-mappings?environment=prod&limit=6&project_id=" +
   investigationContext.project.id +
@@ -105,6 +107,7 @@ const registrationPath = "/api/v1/deployment-events";
 const syntheticToken = "synthetic-mapping-fixture";
 const responses = new Map<string, unknown>([
   ["/health/ready", { status: "ready" }],
+  [topologyPath, serviceTopology],
   [notices, {
     investigation_id: investigationID,
     has_matching_report: true,
@@ -292,7 +295,7 @@ async function serveWorkbench(page: Page) {
     }
     if (
       request.url().includes(syntheticToken) ||
-      (auth && (url.origin !== origin || url.pathname !== "/api/v1/data-source-mappings"))
+      (auth && (url.origin !== origin || !["/api/v1/data-source-mappings", topologyPath].includes(url.pathname)))
     ) {
       errors.push("Unexpected credential destination");
       return route.abort();
@@ -304,7 +307,7 @@ async function serveWorkbench(page: Page) {
       url.searchParams.sort();
       const key = url.pathname + url.search;
       reads.push(key);
-      if (key === mappingPath && auth !== "Bearer " + syntheticToken) {
+      if ((key === mappingPath || key === topologyPath) && auth !== "Bearer " + syntheticToken) {
         errors.push("Missing management authentication");
         return route.abort();
       }
@@ -386,6 +389,26 @@ for (const width of [1280, 320]) {
       await page.getByText(/另有 3 个部署未选中/).waitFor();
       await page.getByText(/最近匹配窗口 · UTC/).waitFor();
       await checkWidth(page);
+      await button("查看服务调用").press("Enter");
+      assert.ok(!reads.includes(topologyPath));
+      const topoToken = page.getByLabel("拓扑查询令牌");
+      await topoToken.fill(syntheticToken);
+      await topoToken.press("Enter");
+      await button("查看下游 orders").press("Enter");
+      assert.equal(await topoToken.inputValue(), "");
+      await page.getByText("此服务位于调用环路中").waitFor();
+      await button("查看下游 inventory").press("Enter");
+      await button("查看上游 orders").waitFor();
+      await checkWidth(page);
+      await button("查看下游 shipping").press("Enter");
+      await page.getByText("下游关系未知或登记不完整。").waitFor();
+      await page.getByRole("combobox", { name: "查看服务", exact: true }).selectOption({ label: "billing" });
+      await page.getByText("当前登记中没有与此服务相连的调用。").waitFor();
+      await button("返回调查服务").press("Enter");
+      await button("查看下游 orders").waitFor();
+      await checkWidth(page);
+      await button("关闭服务调用").press("Enter");
+      assert.equal(reads.filter((url) => url === topologyPath).length, 1);
       await button("核对数据源映射").press("Enter");
       assert.ok(!reads.includes(mappingPath));
       const password = page.getByLabel("管理令牌");

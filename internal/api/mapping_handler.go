@@ -895,7 +895,7 @@ func (handler *handler) withManagementAudit(
 	state := &managementAuditState{}
 	r = r.WithContext(context.WithValue(r.Context(), managementAuditContextKey{}, state))
 	// Connection tests take their source only from the stored mapping.
-	if managementAuditAction(r) != audit.ActionConnectionTested && r.Pattern != retryPath && r.Pattern != controlPath {
+	if managementAuditAction(r) != audit.ActionConnectionTested && r.Pattern != retryPath && r.Pattern != controlPath && r.Pattern != topologyPath {
 		peekManagementAuditMetadata(r, state)
 	}
 
@@ -970,6 +970,9 @@ type multiReadCloser struct {
 }
 
 func managementAuditAction(r *http.Request) audit.Action {
+	if r.Pattern == topologyPath {
+		return audit.ActionToolCalled
+	}
 	if state := managementAuditStateFromContext(r); state != nil && state.Action != "" {
 		return state.Action
 	}
@@ -1043,6 +1046,9 @@ func (handler *handler) newManagementAuditEvent(
 		objectID = managementObjectID(r)
 	}
 	objectType := state.ObjectType
+	if r.Pattern == topologyPath {
+		objectType = "service_topology"
+	}
 	if objectType == "" {
 		objectType = "data_source_mapping"
 	}
