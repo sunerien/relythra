@@ -3,6 +3,7 @@ import {
   initialList,
   investigationStatuses,
   investigationStatusLabels,
+  type parseInvestigationPage,
   severities,
 } from "./investigation";
 import { useInvestigationList } from "./useReadResource";
@@ -15,6 +16,55 @@ function duration(ms: number | null) {
   const seconds = Math.floor(ms / 1000);
   if (seconds < 60) return seconds + " 秒";
   return Math.floor(seconds / 60) + " 分 " + (seconds % 60) + " 秒";
+}
+
+function ListTime({ value }: { value: string }) {
+  return (
+    <time dateTime={value}>
+      {new Date(value).toISOString().slice(0, 19).replace("T", " ")}
+    </time>
+  );
+}
+
+type ListRow = ReturnType<typeof parseInvestigationPage>["items"][number];
+const deploymentLabels = {
+  tied: "同一时间有多次部署",
+  missing: "无部署候选",
+  unconfirmed: "暂无已确认部署",
+  incomplete: "候选范围不完整",
+};
+
+function Version({ value }: { value?: string }) {
+  if (!value || value.length <= 28) return <strong>{value ?? "版本未知"}</strong>;
+  return (
+    <details>
+      <summary title="完整部署版本">
+        {value.slice(0, 12)}…{value.slice(-8)}
+      </summary>
+      <span className="mono">{value}</span>
+    </details>
+  );
+}
+
+function DeploymentSummary({ row }: { row: ListRow }) {
+  const latest = row.latest_deployment;
+  const count = row.deployment_candidate_count;
+  if (!latest) return count ? count + " 个候选" : deploymentLabels.missing;
+  return (
+    <div className="list-deployment">
+      {latest.state === "confirmed" ? (
+        <Version value={latest.version} />
+      ) : (
+        <span>{deploymentLabels[latest.state]}</span>
+      )}
+      {latest.finished_at && <ListTime value={latest.finished_at} />}
+      {count > 0 && (
+        <span className="muted">
+          {count} 个候选{count > 1 && " · 归因待核对"}
+        </span>
+      )}
+    </div>
+  );
 }
 
 export default function InvestigationList({
@@ -133,7 +183,7 @@ export default function InvestigationList({
         ) : (
           <>
             <p className="muted">
-              按开始时间倒序排列 · 进行中的耗时截至本次刷新
+              按开始时间倒序排列 · 进行中的耗时截至本次刷新 · 部署按完成时间显示，关联不代表故障原因
             </p>
             <table aria-label="调查列表">
               <thead>
@@ -144,7 +194,7 @@ export default function InvestigationList({
                     "严重度",
                     "开始时间 (UTC)",
                     "耗时",
-                    "部署候选",
+                    "最近确认部署 (UTC)",
                     "正式报告置信度",
                     "操作",
                   ].map((title) => (
@@ -175,20 +225,13 @@ export default function InvestigationList({
                       <span data-level={row.severity}>{row.severity}</span>
                     </td>
                     <td data-label="开始时间 (UTC)">
-                      <time dateTime={row.started_at}>
-                        {new Date(row.started_at)
-                          .toISOString()
-                          .slice(0, 19)
-                          .replace("T", " ")}
-                      </time>
+                      <ListTime value={row.started_at} />
                     </td>
-                    <td data-label="耗时">{duration(row.duration_ms)}</td>
-                    <td data-label="部署候选">
-                      {row.deployment_candidate_count
-                        ? row.deployment_candidate_count + " 个"
-                        : "无"}
+                    <td className="duration-cell" data-label="耗时">{duration(row.duration_ms)}</td>
+                    <td className="deployment-cell" data-label="最近确认部署 (UTC)">
+                      <DeploymentSummary row={row} />
                     </td>
-                    <td data-label="正式报告置信度">
+                    <td className="confidence-cell" data-label="正式报告置信度">
                       {row.report_confidence ?? "暂无报告"}
                     </td>
                     <td>

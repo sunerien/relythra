@@ -5,6 +5,7 @@ import {
   parseEvidence,
   parseTimeline,
   parseInvestigationContext,
+  parseInvestigationPage,
   parseMetricTrend,
   safeSourceURL,
 } from "./investigation";
@@ -13,8 +14,52 @@ import {
   report,
   evidence,
   investigationContext,
+  investigationRow,
   timeline,
 } from "./test/investigationFixture";
+
+describe("latest confirmed deployment", () => {
+  const at = "2026-11-18T01:00:04Z";
+  function parse(latest: unknown, count = 2) {
+    return parseInvestigationPage({
+      items: [{ ...investigationRow, deployment_candidate_count: count, latest_deployment: latest }],
+      limit: 20,
+    }).items[0];
+  }
+
+  it("preserves legacy counts and suppresses absent or redacted versions", () => {
+    expect(parse(undefined).latest_deployment).toBeUndefined();
+    expect(parse({ state: "missing" }, 0).latest_deployment?.state).toBe("missing");
+    for (const version of [
+      undefined,
+      "[REDACTED]",
+      "[REDACTED JWT]",
+      "[REDACTED GITHUB TOKEN]",
+      "[REDACTED SLACK TOKEN]",
+      "[REDACTED AWS KEY]",
+      "[REDACTED API KEY]",
+      "v1-[REDACTED GITHUB TOKEN]-beta",
+    ]) {
+      const row = parse({ state: "confirmed", version, finished_at: at });
+      expect(row.latest_deployment?.version).toBeUndefined();
+      expect(row.latest_deployment?.finished_at).toBe(at);
+    }
+  });
+
+  it("rejects contradictory states instead of guessing a version", () => {
+    for (const latest of [
+      {}, null, { state: "unknown" }, { state: "missing" },
+      { state: "confirmed" }, { state: "confirmed", finished_at: "yesterday" },
+      { state: "confirmed", finished_at: at, version: "v1 token=unsafe" },
+      { state: "tied", finished_at: at, version: "v1" },
+      { state: "unconfirmed", finished_at: at }, { state: "incomplete", version: "v1" },
+    ]) {
+      expect(() => parse(latest)).toThrow("Invalid API response");
+    }
+    expect(() => parse({ state: "confirmed", finished_at: at }, 0)).toThrow();
+    expect(() => parse({ state: "tied", finished_at: at }, 1)).toThrow();
+  });
+});
 
 describe("read-only API contracts", () => {
   it("decodes current investigation context and explicit absent alert/mapping", () => {

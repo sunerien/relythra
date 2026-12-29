@@ -13,6 +13,24 @@ Issue #20 需要让排查人员核对诊断步骤、来源、发布记录和候�
 - 同一事务锁定有效项目和服务，按给定 UUID 新建 Release 或核对同范围同版本的既有记录。禁止覆盖版本或借幂等请求更改部署状态、实例数与时间。标识冲突返回 409，回滚本次新增的 Release。手工共同登记的 Release 以元数据 `origin=deployment_registration` 标识。来自同一份事实的版本和镜像不构成独立交叉验证，即使有摘要也标记 `UNVERIFIED`，修正记录时保留这一限制。来源冲突仍优先记录。只有 DeploymentEvent 才代表实际部署。
 - 访问审计与浏览器响应可能晚于业务事务。连接断开、超时或审计响应失败时不保证登记未提交。先核对外部部署 ID 与 Release ID，不要换 ID 重试。
 
+## 调查列表中的最近确认部署
+
+`GET /api/v1/investigations` 在每条记录上增加 `latest_deployment`，保留 `deployment_candidate_count`。列表反映查询时点的部署登记。优先使用本次调查保存的候选 ID，即使集合为空也不回退。缺少选择记录的旧调查才读取关联 Incident 的候选。候选数沿用原始口径，包含尚未确认的记录。
+
+版本和时间只来自同一项目、服务、环境中关联状态为 `MATCHED` 或 `AMBIGUOUS` 的 DeploymentEvent。要求登记一致、状态为 `SUCCEEDED`、来源核对为 `MATCHED`、无来源冲突且已有不晚于查询时刻的完成时间。失败、回滚、未完成或来源不一致的事件不能覆盖上一次成功记录。这里不推断当前运行版本，也不变更候选排序或历史报告。
+
+| `state` | 工作台含义 |
+| --- | --- |
+| `confirmed` | 唯一最近完成事件。显示 UTC `finished_at` 和可读的 `version`。版本缺失或被脱敏时保留时间，提示版本未知，不取较早版本代替 |
+| `tied` | 两个以上事件并列最近完成。只显示共同时间，不按 ID 猜测版本 |
+| `missing` | 没有候选 |
+| `unconfirmed` | 有候选，但缺少符合条件的部署事实或登记范围不一致 |
+| `incomplete` | 匹配结果被截断，或旧调查超过 100 个关联。未选中事件可能完成更晚，不给出全局最近版本 |
+
+版本展示限首字符为字母或数字的 1 至 256 位 ASCII 字母数字和 `._+-`，排除大小写不敏感的 `unknown`，沿用响应脱敏。无额外部署 ID、Commit、地址、来源文本或凭据。每页只用一条 SQL，先按稳定游标取一页及一个探测行，再从各自范围内取最近两条符合条件的事件判断并列。浏览器翻页不逐行读取详情。
+
+在隔离 PostgreSQL 上执行 `go test -count=1 ./internal/api -run TestInvestigationList`，检查跨环境、冲突、并列、已保存选择与 1 条和 50 条两页的 SQL 次数。执行 `make web-check web-browser` 核对桌面与窄屏的键盘翻页、长版本、空状态和未知值。无需迁移。新工作台兼容没有该字段的旧服务端，回退任一端仍可读取候选数。
+
 ## 验证与回退
 
 在隔离的 PostgreSQL 库中运行 `go test -count=1 ./internal/api -run TestWorkbench`，检查跨调查引用、未知错误、鉴权、非终态拒绝、幂等和事务回滚。运行 `make web-check web-browser`，用受控响应复核窄屏与键盘流程，测试不向真实目标发送令牌。
