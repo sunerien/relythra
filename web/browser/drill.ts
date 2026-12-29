@@ -4,7 +4,9 @@ import { join } from "node:path";
 import { chromium } from "playwright-core";
 import { isID } from "../src/investigation.ts";
 
-const [directory, id, alert, status, confidence, support, deployment] = process.argv.slice(2);
+const [directory, kind, id, alert, status, deployment, confidence, support, unrelated, ratio] = process.argv.slice(2);
+const healthy = kind === "healthy";
+const configuration = kind === "invalid-config";
 const origin = "http://127.0.0.1:23000";
 const path = "/investigations/" + id;
 let stage = "arguments";
@@ -15,9 +17,11 @@ async function save(name: string, image: Buffer) {
 }
 
 async function verify() {
-  assert([id, alert, support, deployment].every((value) => isID(value)));
+  assert(configuration || healthy || kind === "memory-growth");
+  assert([id, alert, deployment].every((value) => isID(value)));
+  if (configuration) assert(isID(unrelated) && isID(ratio) && unrelated !== deployment);
   assert(["FIRING", "RESOLVED"].includes(status));
-  assert(["LOW", "MEDIUM", "HIGH"].includes(confidence));
+  if (!healthy) assert(isID(support) && ["LOW", "MEDIUM", "HIGH"].includes(confidence));
   stage = "launch";
   const browser = await chromium.launch({ channel: "chrome", timeout: 30_000 });
   try {
@@ -41,17 +45,41 @@ async function verify() {
     await summary.getByText(alert, { exact: true }).waitFor();
     const badge = summary.getByText("WARNING · " + status, { exact: true });
     await badge.waitFor();
-    await save("alert-" + status, await badge.screenshot());
+    if (!healthy) await save("alert-" + status, await badge.screenshot());
 
     stage = "historical report";
     await page.getByRole("button", { name: "历史规则报告" }).click();
-    const card = page.locator(".diagnosis-section.report article.candidate")
-      .filter({ has: page.getByRole("heading", { name: /容器内存增长/ }) });
+    const panel = page.locator(".diagnosis-section.report");
+    const detail = page.locator(".evidence-detail");
+    async function openEvidence(key: string) {
+      await page.getByRole("button", { name: "查看证据 " + key, exact: true }).click();
+      await detail.getByText(key, { exact: true }).waitFor();
+    }
+    if (healthy) {
+      const result = panel.getByText("证据不足 · INCONCLUSIVE", { exact: true });
+      await result.waitFor();
+      assert.equal(await panel.locator("article.candidate").count(), 0);
+      await save("healthy", await result.screenshot());
+      await openEvidence(deployment);
+      return;
+    }
+    const title = configuration ? /配置错误/ : /容器内存增长/;
+    const card = panel.locator("article.candidate")
+      .filter({ has: page.getByRole("heading", { name: title }) });
     await card.getByText(confidence + " · 定性等级", { exact: true }).waitFor();
     await card.locator("summary").click();
-    const proof = card.locator(".report-check").filter({ hasText: "same_container_memory_growth" });
-    await proof.getByText("满足", { exact: true }).waitFor();
-    await proof.locator('button[title="' + support + '"]').waitFor();
+    const required = configuration ? ["configuration_error_log", "configuration_key_identified"]
+      : ["same_container_memory_growth"];
+    for (const name of required) {
+      const proof = card.locator(".report-check").filter({ hasText: name });
+      await proof.getByText("满足", { exact: true }).waitFor();
+      await proof.locator('button[title="' + support + '"]').waitFor();
+    }
+    if (configuration) {
+      await card.getByText("触发变更 · 未知", { exact: true }).waitFor();
+      await card.locator(".report-check").filter({ hasText: "matching_configuration_change" })
+        .getByText("缺失", { exact: true }).waitFor();
+    }
 
     // Exclude prose, identifiers, source links and raw evidence from the capture.
     await save(status, await card.screenshot({
@@ -60,17 +88,28 @@ async function verify() {
     }));
 
     stage = "supporting evidence";
-    const detail = page.locator(".evidence-detail");
     const cite = card.getByRole("button", { name: new RegExp("^E\\d+ 报告支持证据 " + support + "$") });
     await cite.click();
     await detail.getByText(support, { exact: true }).waitFor();
-    await detail.locator(".metric-trend canvas").first().waitFor();
+    if (configuration) {
+      const errors = detail.locator(".text-evidence li pre").filter({ hasText: "DEMO_STOCK_TIMEOUT" });
+      await errors.first().waitFor();
+      assert.equal(await errors.count(), 3);
+    } else {
+      await detail.locator(".metric-trend canvas").first().waitFor();
+    }
     await page.getByRole("button", { name: "返回引用处" }).click();
     assert(await cite.evaluate((element) => document.activeElement === element));
 
     stage = "deployment";
-    await page.getByRole("button", { name: "查看证据 " + deployment, exact: true }).click();
-    await detail.getByText(deployment, { exact: true }).waitFor();
+    if (configuration) {
+      await openEvidence(ratio);
+      await detail.locator(".metric-trend canvas").first().waitFor();
+      await openEvidence(unrelated);
+      await detail.locator("pre").filter({ hasText: "release-100" }).first().waitFor();
+    }
+    await openEvidence(deployment);
+    if (configuration) await detail.locator("pre").filter({ hasText: "release-103" }).first().waitFor();
   } finally {
     await browser.close();
   }

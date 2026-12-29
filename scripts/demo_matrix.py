@@ -132,7 +132,8 @@ def verify_run(root, metadata, commit):
     names = {"Backend", "Frontend", "Compose basic smoke", "Compose smoke"}
     for scenario in SCENARIOS:
         names.update((f"Compose clean environment ({scenario})", f"Compose persistent volumes ({scenario})"))
-    names.update(f"Compose diagnosis (memory-growth, {mode})" for mode in ("clean", "persistent"))
+    for scenario in ("memory-growth", "invalid-config"):
+        names.update(f"Compose diagnosis ({scenario}, {mode})" for mode in ("clean", "persistent"))
     jobs = run["jobs"]
     require(len(jobs) == len(names) and {j["name"] for j in jobs} == names, "wrong CI job set")
     start, finish = utc(run["startedAt"]), utc(run["updatedAt"])

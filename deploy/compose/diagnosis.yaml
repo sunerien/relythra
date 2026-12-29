@@ -48,6 +48,9 @@ services:
     profiles: [orders]
   alloy:
     profiles: [logs]
+    volumes:
+      - ../demo/drills/config.alloy:/etc/alloy/config.alloy:ro
+      - peer-logs:/var/log/demo/peer:ro
 
 volumes:
   peer-logs: {}

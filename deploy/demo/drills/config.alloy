@@ -1,0 +1,28 @@
+logging { level = "warn" }
+
+local.file_match "inventory" {
+  path_targets = [{"__path__" = "/var/log/demo/*/inventory.log", "project" = "relythra-demo", "env" = "demo"}]
+  sync_period = "2s"
+}
+loki.source.file "inventory" {
+  targets = local.file_match.inventory.targets
+  forward_to = [loki.process.inventory.receiver]
+}
+loki.process "inventory" {
+  stage.json {
+    expressions = { service = "service", host = "host", container = "container", release = "release", runtime_type = "runtime_type", timestamp = "time", message = "msg" }
+  }
+  stage.labels {
+    values = { service = "", host = "", container = "", release = "", runtime_type = "" }
+  }
+  stage.timestamp {
+    source = "timestamp"
+    format = "RFC3339Nano"
+  }
+  // Keep the exact message. No answers, synthetic lines or inferred keys.
+  stage.output { source = "message" }
+  forward_to = [loki.write.demo.receiver]
+}
+loki.write "demo" {
+  endpoint { url = "http://loki-store:3100/loki/api/v1/push" }
+}

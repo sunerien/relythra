@@ -602,11 +602,13 @@ docker compose -f deploy/compose/compose.yaml -f deploy/compose/feishu.yaml -f d
 ./scripts/demo.sh up
 ```
 
-访问 orders `http://127.0.0.1:18090/orders` 与 Grafana `http://127.0.0.1:13001/d/relythra-demo`。包含 orders → inventory → 独立业务 PostgreSQL、Prometheus、Loki、Alloy、node_exporter 和 cAdvisor；观测查询使用独立只读 Token，Loki 固定查询支持网关白名单中的 POST `query_range`，请求体上限 16 KiB。`make demo-smoke` 在隔离项目验证告警与恢复通知、Worker 自动采集的指标/日志/Runtime Evidence、DeploymentEvent、受控 GitHub fixture、慢 SQL 固定规则候选及恢复与隔离行为。`make demo-smoke-repeat` 顺序执行干净环境、持久卷初始化与既有卷复跑三轮完整验收，任一次失败即停止并保留诊断产物。CI 并行调度 Backend、Frontend、基础冒烟以及 Runtime、慢 SQL 各自的干净环境和持久卷验收，共七个任务。`Compose smoke` 等待全部结果，仅在全部成功后通过。每个场景的持久卷初始化与复跑保持顺序，默认本地入口继续执行全部场景。使用 `make slow-sql-e2e` 可单独执行三轮慢 SQL 验收，在清理前自动打开报告路径、点击候选证据并保存截图。需 Node.js 24、Chrome 和支持 Linux 观测挂载的 Docker 环境。完整端口、卷、资源限制、cgroup 身份缺口及安全清理见 [docs/demo.md](docs/demo.md)。
+访问 orders `http://127.0.0.1:18090/orders` 与 Grafana `http://127.0.0.1:13001/d/relythra-demo`。包含 orders → inventory → 独立业务 PostgreSQL、Prometheus、Loki、Alloy、node_exporter 和 cAdvisor；观测查询使用独立只读 Token，Loki 固定查询支持网关白名单中的 POST `query_range`，请求体上限 16 KiB。`make demo-smoke` 在隔离项目验证告警与恢复通知、Worker 自动采集的指标/日志/Runtime Evidence、DeploymentEvent、受控 GitHub fixture、慢 SQL 固定规则候选及恢复与隔离行为。`make demo-smoke-repeat` 顺序执行干净环境、持久卷初始化与既有卷复跑三轮完整验收，任一次失败即停止并保留诊断产物。CI 并行调度 Backend、Frontend、基础冒烟以及 Runtime、慢 SQL、内存增长、错误配置各自的干净环境和持久卷验收，共十一个任务。`Compose smoke` 等待全部结果，仅在全部成功后通过。每个场景的持久卷初始化与复跑保持顺序，默认本地入口继续执行全部场景。使用 `make slow-sql-e2e` 可单独执行三轮慢 SQL 验收，在清理前自动打开报告路径、点击候选证据并保存截图。需 Node.js 24、Chrome 和支持 Linux 观测挂载的 Docker 环境。完整端口、卷、资源限制、cgroup 身份缺口及安全清理见 [docs/demo.md](docs/demo.md)。
 
 在专用本地 Docker 引擎执行 `make fault-smoke`，可以独立验证慢 SQL、受控内存增长及错误配置的发布和恢复。Inventory 的 `DEMO_STOCK_TIMEOUT` 默认 2 秒，非法时长会使库存请求返回 503。前置条件、场景选择和报告见[独立故障发布演练](docs/demo.md#独立故障发布演练)。
 
 要验证内存增长从部署登记到告警恢复的完整流程，先在干净检出执行 `make web-install`，再运行 `python3 -B scripts/demo_drill.py --scenario memory-growth --volumes clean`。脚本用真实 Grafana 告警驱动 Worker，核对工作集、健康对照、报告引用和 Chrome 工作台。增长信号不能证明泄漏或发布因果。持久卷复跑和资源限制见[内存增长诊断演练](docs/demo.md#内存增长诊断演练)。
+
+同一环境下单独执行 `python3 -B scripts/demo_drill.py --scenario invalid-config --volumes clean`，可对比健康流量与非法超时配置引起的 503。演练会在故障发布之后重新部署健康副本。报告应能引用出错容器的配置日志，缺少匹配的变更证据时仍显示“触发变更 · 未知”。复跑与证据核对见[错误配置诊断演练](docs/demo.md#错误配置诊断演练)。
 
 配置专用 PostgreSQL 测试库的 `RELYTHRA_TEST_DATABASE_URL` 后，执行 `make control-eval` 可验证健康发布、宿主机压力和多部署场景。详见[发布归因对照评测](docs/demo.md#发布归因对照评测)。
 
@@ -799,7 +801,7 @@ go test -count=1 -v ./internal/api -run '^Test(PersistedSlowQueryControls|Persis
 
 ## 完整冒烟
 
-CI 同时执行基础冒烟和四条演示链。每条演示链在上传前核对报告与快照，缺少轮次或既有卷调查引用不一致会导致任务失败。要核对一次运行的四份产物、六份报告及各任务耗时，见[核验并行验收产物](docs/demo.md#核验并行验收产物)。
+CI 同时执行基础冒烟、四条演示链和四条诊断演练。诊断演练单独保存回执和截图。Runtime 与慢 SQL 演示链在上传前核对报告与快照，缺少轮次或既有卷调查引用不一致会导致任务失败。要核对一次运行的四份产物、六份报告及各任务耗时，见[核验并行验收产物](docs/demo.md#核验并行验收产物)。
 
 冒烟使用独立 Compose 项目与端口 `18080`、`18081`、`13000`、`15432`，会构建镜像、从空卷迁移、重复执行迁移，并检查领域表、索引、幂等约束、非法状态回滚、数据源映射版本与软删除、SecretRef、管理认证、固定模板计划、审计脱敏、报告关联、只读 API、Worker 和 Web：
 

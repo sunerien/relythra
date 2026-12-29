@@ -142,7 +142,7 @@ class MatrixTests(unittest.TestCase):
         self.assertIn("  compose-smoke-drill:", workflow)
         matrix, gate = workflow.split("  compose-smoke-drill:")[1].split("  compose-smoke:")
         self.assertIn("fail-fast: false", matrix)
-        self.assertIn("scenario: [memory-growth]", matrix)
+        self.assertIn("scenario: [memory-growth, invalid-config]", matrix)
         self.assertIn("volume: [clean, persistent]", matrix)
         self.assertIn("scripts/demo_drill.py", matrix)
         self.assertIn("if-no-files-found: error", matrix)
@@ -152,7 +152,8 @@ class MatrixTests(unittest.TestCase):
 
     def test_run_binds_six_reports_to_one_attempt_and_all_jobs(self):
         names = ["Backend", "Frontend", "Compose basic smoke", "Compose smoke"]
-        names.extend(f"Compose diagnosis (memory-growth, {mode})" for mode in ("clean", "persistent"))
+        for scenario in ("memory-growth", "invalid-config"):
+            names.extend(f"Compose diagnosis ({scenario}, {mode})" for mode in ("clean", "persistent"))
         root = self.root / "artifacts"
         number = 0
         for scenario in ("runtime", "slow-sql"):
@@ -171,7 +172,7 @@ class MatrixTests(unittest.TestCase):
         args = ("run", root, path, COMMIT)
         path.write_text(json.dumps(run))
         output = self.check_cli(True, *args)
-        self.assertIn("6 reports, 10 jobs", output)
+        self.assertIn("6 reports, 12 jobs", output)
         self.assertIn("71s", output)
         self.assertIn("Backend | 10s | 50s", output)
         for patch in ({"attempt": 1}, {"databaseId": 321}, {"headSha": "b" * 40},
