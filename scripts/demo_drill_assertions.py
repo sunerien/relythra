@@ -112,8 +112,13 @@ def check_deployment(items, rollout, commit, project):
 
 def metric(items, template):
     item = find(items, "PROMETHEUS", lambda e: e["query_parameters"]["template_id"] == template)
-    require(item["completeness"] == "COMPLETE" and not item["value_summary"]["warnings"]
-            and item["query_parameters"]["step"] == "2m0s"
+    # Only fixed template names and counts belong in the diagnostic.
+    require(template in (READY, MEMORY), "unknown metric")
+    value = item["value_summary"]
+    if item["completeness"] != "COMPLETE" or value["warnings"]:
+        counts = [len(s["samples"]) for s in value.get("series", [])[:2]]
+        raise AssertionError(f"incomplete {template} samples={counts} warnings={len(value.get('warnings', []))}")
+    require(item["query_parameters"]["step"] == "2m0s"
             and item["raw_reference"].startswith("http://observability-gateway:9090/api/v1/query_range?"),
-            "incomplete metric evidence")
+            f"wrong query or link for {template}")
     return item

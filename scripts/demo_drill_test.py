@@ -112,6 +112,7 @@ class DrillTests(unittest.TestCase):
             execute(drill, "persistent")
         self.assertEqual(drill.exercise.call_args_list, [call("persistent-first"), call("existing-volume")])
         self.assertEqual(drill.compose.call_args_list, [
+            call("stop", "prometheus-store", timeout=60),
             call("down", timeout=180), call("down", "--volumes", "--rmi", "local", timeout=180)])
         self.assertTrue(drill.cleaned)
         drill.exercise.side_effect = None
@@ -154,3 +155,31 @@ class DrillTests(unittest.TestCase):
         self.assertTrue({"scripts/demo_drill*.py", "test/evaluation", "web/browser/drill.ts",
                          "deploy/demo/drills", "deploy/compose/diagnosis.yaml"} <= backend)
         self.assertIn("browser/drill.ts", (ROOT / "web/.dockerignore").read_text().splitlines())
+
+    def test_previous_point_must_survive_without_extending_retired_series(self):
+        from demo_drill import Drill, ROOT
+        from unittest.mock import Mock
+        from urllib.parse import parse_qs, urlsplit
+        replica = dict(container="abc", version="release-102")
+        point = dict(timestamp="2026-11-05T12:04:00Z", value=31*MIB)
+        driver = Mock()
+        driver.secrets = {"DEMO_OBSERVABILITY_TOKEN_FILE": "not-a-credential"}
+        row = dict(metric={**replica, "release": replica["version"], "instance": "inventory:8080"},
+                   value=[1, str(point["value"])])
+        driver.request.return_value = dict(status="success", data=dict(result=[row]))
+        self.assertEqual(Drill.measured(driver, replica, at=point["timestamp"]), point["value"])
+        params = parse_qs(urlsplit(driver.request.call_args.args[0]).query)
+        self.assertEqual(params["time"], [point["timestamp"]])
+        self.assertNotIn("lookback_delta", params)
+        self.assertIn("--query.lookback-delta=15s", (ROOT / "deploy/compose/diagnosis.yaml").read_text())
+        self.assertNotIn("--query.lookback-delta=15s", (ROOT / "deploy/compose/demo.yaml").read_text())
+
+    def test_incomplete_metric_diagnostic_names_the_template_without_copying_the_warning(self):
+        from demo_drill_assertions import READY, metric
+        item = dict(source_type="PROMETHEUS", completeness="PARTIAL",
+                    value_summary=dict(warnings=["private-warning"], series=[]),
+                    query_parameters=dict(template_id=READY, step="2m0s"))
+        with self.assertRaises(AssertionError) as caught:
+            metric([item], READY)
+        self.assertIn(READY, str(caught.exception))
+        self.assertNotIn("private-warning", str(caught.exception))

@@ -387,7 +387,9 @@ python3 -B scripts/demo_drill.py --scenario memory-growth --volumes clean
 python3 -B scripts/demo_drill.py --scenario memory-growth --volumes persistent
 ```
 
-每条命令创建随机项目、凭据、内网和空卷。持久卷模式先跑 `persistent-first`，停止并移除该项目的容器和网络，保留卷和凭据，在同一项目中跑 `existing-volume`。复跑前后重新读取上一轮已恢复的调查，核对历史报告和证据摘要。每轮都会执行以下检查。
+每条命令创建随机项目、凭据、内网和空卷。持久卷模式先跑 `persistent-first`，停止并移除该项目的容器和网络，保留卷和凭据，在同一项目中跑 `existing-volume`。复跑前后按原时间点回查上一轮的工作集，重新读取已恢复的调查，核对历史报告和证据摘要。两轮之间先停止 Prometheus，确保旧副本可能在最后一次成功抓取后直接消失。演练专用 Prometheus 的单点回查上限为 15 秒，覆盖三次抓取间隔。这样既能在旧时间点取回原样本，又不会让退役容器的最后一个值占用下一轮的两条序列配额。此设置不改变 Worker 五分钟查询窗口和默认演示配置。
+
+每轮都会执行以下检查。
 
 1. 从同一提交构建两个 Inventory 副本。两个副本运行相同二进制，基线配置均为 `release-100`，库存读取返回 42。仅替换目标为 `release-102`，用实际起止时间、提交和版本登记成功部署。手工登记的证据仍为 `PARTIAL / UNVERIFIED`。
 2. 每个副本限制为 0.5 CPU、256 MiB 内存、无额外交换空间、128 个 PID。第 90 和 210 秒左右分别保留 4 × 4 MiB，第九次请求必须返回 409。Prometheus 每 5 秒抓取容器自身的工作集。Grafana 每 10 秒比较同一标签序列与 330 秒前的值，增长超过 20 MiB 后通过签名 Webhook 告警。告警只携带通用摘要、作用域和随机轮次标识。诊断进程不读取场景答案。

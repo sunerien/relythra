@@ -169,10 +169,13 @@ class Drill:
         require(len(raw) < 2 * MIB and all(s.encode() not in raw for s in self.secrets.values()), "unsafe API output")
         return json.loads(raw)
 
-    def measured(self, replica):
+    def measured(self, replica, *, at=None):
         # Require a fresh scrape after each rotation. An empty query can also clear a Grafana alert.
         query = 'container_memory_working_set_bytes{job="demo",container="' + replica["container"] + '"}'
-        result = self.request("29090/api/v1/query?" + urllib.parse.urlencode({"query": query}),
+        params = {"query": query}
+        if at is not None:
+            params["time"] = at
+        result = self.request("29090/api/v1/query?" + urllib.parse.urlencode(params),
                               {"Authorization": "Bearer " + self.secrets["DEMO_OBSERVABILITY_TOKEN_FILE"]})
         require(result["status"] == "success", "observation query failed")
         rows = result["data"]["result"]
@@ -349,6 +352,9 @@ class Drill:
     def check_history(self):
         if not self.previous:
             return
+        point = self.previous["growth"]["target"][-1]
+        require(self.measured(self.previous["target"], at=point["timestamp"]) == point["value"],
+                "previous working-set sample missing from retained storage")
         alert, items, report, delivery = self.snapshot(self.previous["investigation"], "RESOLVED")
         require(self.previous["alert"] == alert["id"] and delivery == self.previous["resolved"]
                 and digest(report) == self.previous["report_sha256"]
@@ -438,6 +444,9 @@ def execute(drill, volumes):
         else:
             drill.exercise("persistent-first")
             before = drill.resources()[2].splitlines()
+            # Leave the last successful scrape on disk without a final failed scrape
+            # of the removed replicas. This deliberately exercises lookback on restart.
+            drill.compose("stop", "prometheus-store", timeout=60)
             drill.compose("down", timeout=180)
             containers, networks, retained = drill.resources()
             require(before and not containers and not networks and sorted(before) == sorted(retained.splitlines()),

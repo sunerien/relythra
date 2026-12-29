@@ -27,6 +27,16 @@ services:
       - peer-logs:/var/log/demo
 
   prometheus-store:
+    # Three scrape intervals. A stopped scraper may have no staleness marker
+    # for retired replicas when the same TSDB is opened by the next round.
+    command:
+      - --config.file=/etc/prometheus/prometheus.yaml
+      - --storage.tsdb.path=/prometheus
+      - --storage.tsdb.retention.time=24h
+      - --storage.tsdb.retention.size=256MB
+      - --query.timeout=10s
+      - --query.max-samples=100000
+      - --query.lookback-delta=15s
     volumes:
       - ../demo/drills/prometheus.yaml:/etc/prometheus/prometheus.yaml:ro
 
