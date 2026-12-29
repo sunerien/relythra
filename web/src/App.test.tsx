@@ -2273,6 +2273,7 @@ describe("diagnosis workspace", () => {
     mockAPI();
     render(<App />);
     fireEvent.click(screen.getByRole("button", { name: "配置与发布" }));
+    fireEvent.click(screen.getByRole("button", { name: "直接输入 UUID" }));
     for (const [label, value] of [
       ["项目 ID", investigationContext.project.id],
       ["服务 ID", investigationContext.service.id],

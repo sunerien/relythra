@@ -27,6 +27,8 @@ Relythra 需要把 Project、Service、Environment 映射到 GitHub、Grafana、
 - 删除为软删除。活动映射的部分唯一索引只约束 `deleted_at IS NULL` 的记录，因此已删除身份可以重新创建，历史记录保留。
 - 缺少 Compose 必需标签、模板或部分运行配置的草稿可以保存，但 `validate`、查询计划和连接测试必须返回结构化问题。
 
+公开配置编辑模式与目录接口见 [ADR 0020](0020-workbench-configuration.md)。未启用该模式的管理 API 保留上述草稿和替换语义。
+
 ### 固定模板
 
 - API 只接受注册表中的 `template_id`，不接受原始 PromQL、LogQL、SQL、shell、GitHub GraphQL、任意 HTTP method、Header 或模板正文。

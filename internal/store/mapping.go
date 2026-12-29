@@ -17,27 +17,29 @@ import (
 )
 
 type CreateDataSourceMappingInput struct {
-	ProjectID      string
-	ServiceID      string
-	Environment    string
-	SourceType     datasource.SourceType
-	RuntimeType    datasource.RuntimeType
-	PublicSettings datasource.PublicSettings
-	TemplateIDs    []string
-	SecretRef      string
+	RequireActiveScope bool
+	ProjectID          string
+	ServiceID          string
+	Environment        string
+	SourceType         datasource.SourceType
+	RuntimeType        datasource.RuntimeType
+	PublicSettings     datasource.PublicSettings
+	TemplateIDs        []string
+	SecretRef          string
 }
 
 type UpdateDataSourceMappingInput struct {
-	ID              string
-	ExpectedVersion int
-	ProjectID       string
-	ServiceID       string
-	Environment     string
-	SourceType      datasource.SourceType
-	RuntimeType     datasource.RuntimeType
-	PublicSettings  datasource.PublicSettings
-	TemplateIDs     []string
-	SecretRef       string
+	RequireActiveScope bool
+	ID                 string
+	ExpectedVersion    int
+	ProjectID          string
+	ServiceID          string
+	Environment        string
+	SourceType         datasource.SourceType
+	RuntimeType        datasource.RuntimeType
+	PublicSettings     datasource.PublicSettings
+	TemplateIDs        []string
+	SecretRef          string
 }
 
 type DataSourceMapping struct {
@@ -69,6 +71,13 @@ type queryTemplateRecord struct {
 }
 
 var environmentPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,31}$`)
+
+// A selection may have been retired since the form was loaded. Lock both
+// active identities for the duration of the workbench write.
+const activeMappingScope = `EXISTS (
+    SELECT 1 FROM projects p JOIN services s ON s.project_id=p.id
+    WHERE p.id=$1 AND s.id=$2 AND p.deleted_at IS NULL AND s.deleted_at IS NULL
+    FOR SHARE OF p,s)`
 
 const mappingColumns = `
 	id::text,
@@ -110,9 +119,8 @@ func (repository *Postgres) CreateDataSourceMapping(
 		INSERT INTO data_source_mappings (
 			project_id, service_id, environment, source_type, runtime_type,
 			public_settings, query_templates, secret_ref
-		) VALUES (
-			$1, $2, $3, $4, NULLIF($5, ''), $6::jsonb, $7::jsonb, NULLIF($8, '')
-		)
+		) SELECT $1, $2, $3, $4, NULLIF($5, ''), $6::jsonb, $7::jsonb, NULLIF($8, '')
+		WHERE NOT $9 OR `+activeMappingScope+`
 		RETURNING `+mappingColumns,
 		normalized.ProjectID,
 		normalized.ServiceID,
@@ -122,7 +130,11 @@ func (repository *Postgres) CreateDataSourceMapping(
 		string(publicSettings),
 		string(queryTemplates),
 		secretReferenceString(secretReference),
+		input.RequireActiveScope,
 	))
+	if errors.Is(err, sql.ErrNoRows) {
+		return DataSourceMapping{}, nil, ErrNotFound
+	}
 	if err != nil {
 		if isUniqueViolation(err) {
 			return DataSourceMapping{}, issues, ErrConflict
@@ -279,6 +291,7 @@ func (repository *Postgres) UpdateDataSourceMapping(
 		    secret_ref = NULLIF($8, ''),
 		    version = version + 1
 		WHERE id = $9 AND version = $10 AND deleted_at IS NULL
+		  AND (NOT $11 OR `+activeMappingScope+`)
 		RETURNING `+mappingColumns,
 		normalized.ProjectID,
 		normalized.ServiceID,
@@ -290,6 +303,7 @@ func (repository *Postgres) UpdateDataSourceMapping(
 		secretReferenceString(secretReference),
 		input.ID,
 		input.ExpectedVersion,
+		input.RequireActiveScope,
 	))
 	if errors.Is(err, sql.ErrNoRows) {
 		return DataSourceMapping{}, issues, repository.mappingWriteMiss(ctx, input.ID)

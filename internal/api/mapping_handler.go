@@ -62,6 +62,7 @@ type DeploymentRepository interface {
 }
 
 type Dependencies struct {
+	Catalog                 CatalogRepository
 	Controls                InvestigationController
 	Notifications           NotificationRepository
 	Reader                  Reader
@@ -78,6 +79,7 @@ type Dependencies struct {
 }
 
 type mappingWriteRequest struct {
+	PublicOnly     bool                      `json:"public_only,omitempty"`
 	ProjectID      string                    `json:"project_id"`
 	ServiceID      string                    `json:"service_id"`
 	Environment    string                    `json:"environment"`
@@ -123,8 +125,9 @@ type templateView struct {
 }
 
 type mappingListView struct {
-	Items      []mappingView `json:"items"`
-	NextCursor string        `json:"next_cursor"`
+	Configuration *mappingConfiguration `json:"configuration,omitempty"`
+	Items         []mappingView         `json:"items"`
+	NextCursor    string                `json:"next_cursor"`
 }
 
 type queryPlanView struct {
@@ -252,6 +255,13 @@ func (handler *handler) listMappings(w http.ResponseWriter, r *http.Request) {
 		handler.writeBodyValidationError(w, r, "cursor", "cursor is invalid")
 		return
 	}
+	var options *mappingConfiguration
+	if r.URL.Query().Has("for_configuration") {
+		options = handler.configurationOptions(w, r)
+		if options == nil {
+			return
+		}
+	}
 	mappings, err := handler.mappings.ListDataSourceMappingsPage(
 		r.Context(),
 		strings.TrimSpace(r.URL.Query().Get("project_id")),
@@ -273,8 +283,9 @@ func (handler *handler) listMappings(w http.ResponseWriter, r *http.Request) {
 		nextCursor = encodeMappingCursor(offset + limit)
 	}
 	handler.writeData(w, r, http.StatusOK, mappingListView{
-		Items:      items,
-		NextCursor: nextCursor,
+		Configuration: options,
+		Items:         items,
+		NextCursor:    nextCursor,
 	})
 }
 
@@ -284,17 +295,21 @@ func (handler *handler) createMapping(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	auditStateFromRequest(r).SourceType = string(body.SourceType)
+	if !handler.preparePublicMapping(w, r, &body, "", 0) {
+		return
+	}
 	mapping, issues, err := handler.mappings.CreateDataSourceMapping(
 		r.Context(),
 		store.CreateDataSourceMappingInput{
-			ProjectID:      body.ProjectID,
-			ServiceID:      body.ServiceID,
-			Environment:    body.Environment,
-			SourceType:     body.SourceType,
-			RuntimeType:    body.RuntimeType,
-			PublicSettings: body.PublicSettings,
-			TemplateIDs:    body.TemplateIDs,
-			SecretRef:      body.SecretRef,
+			RequireActiveScope: body.PublicOnly,
+			ProjectID:          body.ProjectID,
+			ServiceID:          body.ServiceID,
+			Environment:        body.Environment,
+			SourceType:         body.SourceType,
+			RuntimeType:        body.RuntimeType,
+			PublicSettings:     body.PublicSettings,
+			TemplateIDs:        body.TemplateIDs,
+			SecretRef:          body.SecretRef,
 		},
 	)
 	if err != nil {
@@ -332,19 +347,23 @@ func (handler *handler) updateMapping(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	auditStateFromRequest(r).SourceType = string(body.SourceType)
+	if !handler.preparePublicMapping(w, r, &body.mappingWriteRequest, id, body.ExpectedVersion) {
+		return
+	}
 	mapping, issues, err := handler.mappings.UpdateDataSourceMapping(
 		r.Context(),
 		store.UpdateDataSourceMappingInput{
-			ID:              id,
-			ExpectedVersion: body.ExpectedVersion,
-			ProjectID:       body.ProjectID,
-			ServiceID:       body.ServiceID,
-			Environment:     body.Environment,
-			SourceType:      body.SourceType,
-			RuntimeType:     body.RuntimeType,
-			PublicSettings:  body.PublicSettings,
-			TemplateIDs:     body.TemplateIDs,
-			SecretRef:       body.SecretRef,
+			RequireActiveScope: body.PublicOnly,
+			ID:                 id,
+			ExpectedVersion:    body.ExpectedVersion,
+			ProjectID:          body.ProjectID,
+			ServiceID:          body.ServiceID,
+			Environment:        body.Environment,
+			SourceType:         body.SourceType,
+			RuntimeType:        body.RuntimeType,
+			PublicSettings:     body.PublicSettings,
+			TemplateIDs:        body.TemplateIDs,
+			SecretRef:          body.SecretRef,
 		},
 	)
 	if err != nil {
@@ -895,7 +914,8 @@ func (handler *handler) withManagementAudit(
 	state := &managementAuditState{}
 	r = r.WithContext(context.WithValue(r.Context(), managementAuditContextKey{}, state))
 	// Connection tests take their source only from the stored mapping.
-	if managementAuditAction(r) != audit.ActionConnectionTested && r.Pattern != retryPath && r.Pattern != controlPath && r.Pattern != topologyPath {
+	if catalogObject(r) == "" && managementAuditAction(r) != audit.ActionConnectionTested &&
+		r.Pattern != retryPath && r.Pattern != controlPath && r.Pattern != topologyPath {
 		peekManagementAuditMetadata(r, state)
 	}
 
@@ -970,7 +990,7 @@ type multiReadCloser struct {
 }
 
 func managementAuditAction(r *http.Request) audit.Action {
-	if r.Pattern == topologyPath {
+	if r.Pattern == topologyPath || (catalogObject(r) != "" && r.Method == http.MethodGet) {
 		return audit.ActionToolCalled
 	}
 	if state := managementAuditStateFromContext(r); state != nil && state.Action != "" {
@@ -1032,10 +1052,10 @@ func (handler *handler) newManagementAuditEvent(
 	parameters := map[string]any{
 		"elapsed_ms": max(time.Since(startedAt).Milliseconds(), 0),
 	}
-	if state.SourceType != "" {
+	if datasource.SourceType(state.SourceType).Valid() {
 		parameters["source_type"] = state.SourceType
 	}
-	if state.TemplateID != "" {
+	if datasource.RegisteredTemplate(state.TemplateID) {
 		parameters["template_id"] = state.TemplateID
 	}
 	if errorCode != "" {
@@ -1046,6 +1066,9 @@ func (handler *handler) newManagementAuditEvent(
 		objectID = managementObjectID(r)
 	}
 	objectType := state.ObjectType
+	if kind := catalogObject(r); kind != "" {
+		objectType = kind
+	}
 	if r.Pattern == topologyPath {
 		objectType = "service_topology"
 	}
