@@ -1,0 +1,43 @@
+# Evaluation only. The launcher supplies a versioned inventory env file.
+x-observer: &observer
+  cgroup: private
+  memswap_limit: 256m
+  security_opt: ["no-new-privileges:true"]
+
+services:
+  inventory:
+    <<: *observer
+    environment:
+      DEMO_RELEASE: ${DEMO_RELEASE:?use the isolated diagnosis runner}
+      DEMO_OBSERVE_WORKING_SET: "true"
+      DEMO_STOCK_TIMEOUT: ${DEMO_STOCK_TIMEOUT:?missing stock timeout}
+
+  inventory-peer:
+    extends:
+      file: demo.yaml
+      service: inventory
+    <<: *observer
+    environment:
+      DEMO_RELEASE: release-100
+      DEMO_OBSERVE_WORKING_SET: "true"
+      DEMO_STOCK_TIMEOUT: 2s
+      DEMO_ENABLE_FAULTS: "false"
+      DEMO_MEMORY_GROWTH_ENABLED: "false"
+    volumes:
+      - peer-logs:/var/log/demo
+
+  prometheus-store:
+    volumes:
+      - ../demo/drills/prometheus.yaml:/etc/prometheus/prometheus.yaml:ro
+
+  node-exporter:
+    profiles: [host-exporters]
+  cadvisor:
+    profiles: [host-exporters]
+  orders:
+    profiles: [orders]
+  alloy:
+    profiles: [logs]
+
+volumes:
+  peer-logs: {}

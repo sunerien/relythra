@@ -132,6 +132,7 @@ def verify_run(root, metadata, commit):
     names = {"Backend", "Frontend", "Compose basic smoke", "Compose smoke"}
     for scenario in SCENARIOS:
         names.update((f"Compose clean environment ({scenario})", f"Compose persistent volumes ({scenario})"))
+    names.update(f"Compose diagnosis (memory-growth, {mode})" for mode in ("clean", "persistent"))
     jobs = run["jobs"]
     require(len(jobs) == len(names) and {j["name"] for j in jobs} == names, "wrong CI job set")
     start, finish = utc(run["startedAt"]), utc(run["updatedAt"])
@@ -141,7 +142,7 @@ def verify_run(root, metadata, commit):
         begin, end = utc(job["startedAt"]), utc(job["completedAt"])
         require(start <= begin <= end <= finish, "inconsistent job timestamps")
         lines.append(f"{job['name']} | {(begin-start).total_seconds():.0f}s | {(end-begin).total_seconds():.0f}s")
-    print(f"Verified 4 artifacts, 6 reports, 8 jobs. Workflow: {(finish-start).total_seconds():.0f}s")
+    print(f"Verified 4 artifacts, 6 reports, {len(names)} jobs. Workflow: {(finish-start).total_seconds():.0f}s")
     print("\n".join(lines))
 
 
