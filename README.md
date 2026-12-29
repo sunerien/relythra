@@ -606,6 +606,8 @@ docker compose -f deploy/compose/compose.yaml -f deploy/compose/feishu.yaml -f d
 
 在专用本地 Docker 引擎执行 `make fault-smoke`，可以独立验证慢 SQL、受控内存增长及错误配置的发布和恢复。Inventory 的 `DEMO_STOCK_TIMEOUT` 默认 2 秒，非法时长会使库存请求返回 503。前置条件、场景选择和报告见[独立故障发布演练](docs/demo.md#独立故障发布演练)。
 
+要验证内存增长从部署登记到告警恢复的完整流程，先在干净检出执行 `make web-install`，再运行 `python3 -B scripts/demo_drill.py --scenario memory-growth --volumes clean`。脚本用真实 Grafana 告警驱动 Worker，核对工作集、健康对照、报告引用和 Chrome 工作台。增长信号不能证明泄漏或发布因果。持久卷复跑和资源限制见[内存增长诊断演练](docs/demo.md#内存增长诊断演练)。
+
 配置专用 PostgreSQL 测试库的 `RELYTHRA_TEST_DATABASE_URL` 后，执行 `make control-eval` 可验证健康发布、宿主机压力和多部署场景。详见[发布归因对照评测](docs/demo.md#发布归因对照评测)。
 
 用 `make evaluation` 对当前已提交版本运行 [v0/v1 固定集评测](test/evaluation/README.md)，查看逐轮证据和未命中样本。发布验收另跑 `make evaluation-gate`。评测使用合成观测和本地确定性排序器。[当前计分口径](test/evaluation/README.md#最终输出与证据分析)只计候选明确给出的机制和实体。证据完整也可能未命中，报告模式成功不能替代发布门禁。

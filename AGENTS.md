@@ -171,7 +171,7 @@ PR 合并后，维护者必须分别回读 PR 的 `merged` 状态、最终合并
 合并门禁：
 
 - PR 基于最新 `main`，且 `Backend`、`Frontend`、`Compose smoke` 三项严格必需检查全部通过。
-- `Compose smoke` 汇总独立基础冒烟和按 Runtime、慢 SQL 场景拆分的四个演示 runner。每个场景分别执行干净环境链和持久卷链，持久卷初始化与既有卷复跑在同一 runner 顺序执行并复用项目、卷和凭据。矩阵使用 `fail-fast: false`，汇总 Job 使用 `always()` 并显式要求 Backend、Frontend、基础冒烟和两个场景矩阵全部成功；任何失败、取消或跳过都不得通过。每种卷模式下两场景的断言并集及真实观测窗口必须保留，默认本地入口继续顺序执行完整场景。各场景上传前校验报告与快照，保留失败诊断。主干完整运行的四份产物和六份报告可用 `scripts/demo_matrix.py run` 复核。
+- `Compose smoke` 汇总独立基础冒烟、Runtime 与慢 SQL 的四个演示 runner，以及内存增长诊断的两个 runner。每个场景分别执行干净环境链和持久卷链，持久卷初始化与既有卷复跑在同一 runner 顺序执行并复用项目、卷和凭据。矩阵使用 `fail-fast: false`，汇总 Job 使用 `always()` 并显式要求 Backend、Frontend、基础冒烟和三个矩阵全部成功；任何失败、取消或跳过都不得通过。每种卷模式下两场景的断言并集及真实观测窗口必须保留，默认本地入口继续顺序执行完整场景。各场景上传前校验报告与快照，保留失败诊断。诊断演练独立保存脱敏回执和候选截图。Runtime 与慢 SQL 的四份产物和六份报告可用 `scripts/demo_matrix.py run` 复核。
 - `Frontend` 在生产构建后使用 runner 的 Chrome 运行 `make web-browser`。浏览器用例必须使用合成数据并阻止意外页面请求，无需真实凭据或外部服务。
 - 本地验证与远程 CI 分开表述；本地通过不能代替远程结果。
 - 至少一名合适的人类 Reviewer 完成评审，所有 `blocking` 意见关闭。AI Review 只作补充，不能冒充人工 Review。
@@ -240,7 +240,7 @@ RELYTHRA_POSTGRES_PASSWORD=ci-only-not-secret make smoke
 - Bug fix 应包含回归测试；难以自动化时记录复现步骤、失败证据和人工验证结果。
 - 外部依赖测试使用固定夹具或受控 fake，不依赖公网波动、真实账号或当前时间。
 - flaky test 视为缺陷，不通过重跑掩盖。
-- 示例观测环境见 `docs/demo.md`，`make demo-smoke` 使用独立随机项目、Secret 与卷验证真实调用链、Prometheus/Loki/Grafana、只读权限和演示数据库故障隔离。无 Docker 入口继续保留。cAdvisor 无 Socket，仅有 raw cgroup 指标，不能声称已验证 Docker 身份、退出/OOM 事件或 Kubernetes。
+- 示例观测环境见 `docs/demo.md`，`make demo-smoke` 使用独立随机项目、Secret 与卷验证真实调用链、Prometheus/Loki/Grafana、只读权限和演示数据库故障隔离。无 Docker 入口继续保留。cAdvisor 无 Socket，仅有 raw cgroup 指标，不能声称已验证 Docker 身份、退出/OOM 事件或 Kubernetes。内存增长诊断仅在隔离项目中启用 Inventory 自身的私有 cgroup 读数，必须验证独立对照、同轮告警与恢复、封存报告、浏览器和清理。
 - `make smoke` 会创建并删除专用容器、网络和数据库卷；执行前确认没有使用生产配置或共享数据。
 
 ## 10. Review 规范

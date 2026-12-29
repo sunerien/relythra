@@ -9,6 +9,11 @@ const origin = "http://127.0.0.1:23000";
 const path = "/investigations/" + id;
 let stage = "arguments";
 
+async function save(name: string, image: Buffer) {
+  assert(image.length > 0 && image.length <= 1024 * 1024);
+  await writeFile(join(directory, name + ".png"), image, { mode: 0o600, flag: "wx" });
+}
+
 async function verify() {
   assert([id, alert, support, deployment].every((value) => isID(value)));
   assert(["FIRING", "RESOLVED"].includes(status));
@@ -34,7 +39,9 @@ async function verify() {
     await page.getByText("INVESTIGATION · " + id, { exact: true }).waitFor();
     const summary = page.locator(".alert-summary");
     await summary.getByText(alert, { exact: true }).waitFor();
-    await summary.getByText("WARNING · " + status, { exact: true }).waitFor();
+    const badge = summary.getByText("WARNING · " + status, { exact: true });
+    await badge.waitFor();
+    await save("alert-" + status, await badge.screenshot());
 
     stage = "historical report";
     await page.getByRole("button", { name: "历史规则报告" }).click();
@@ -47,9 +54,10 @@ async function verify() {
     await proof.locator('button[title="' + support + '"]').waitFor();
 
     // Exclude prose, identifiers, source links and raw evidence from the capture.
-    const image = await card.screenshot({ animations: "disabled", style: "article.candidate p { display: none !important; }" });
-    assert(image.length > 0 && image.length <= 1024 * 1024);
-    await writeFile(join(directory, status + ".png"), image, { mode: 0o600, flag: "wx" });
+    await save(status, await card.screenshot({
+      animations: "disabled",
+      style: "article.candidate p { display: none !important; }",
+    }));
 
     stage = "supporting evidence";
     const detail = page.locator(".evidence-detail");

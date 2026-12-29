@@ -20,7 +20,7 @@ import uuid
 from demo_artifacts import NoRedirect, redact
 from demo_assertions import prometheus_mapping_payload
 from demo_drill_assertions import (BASE, MEMORY, MIB, READY, TARGET, check_deployment, check_memory,
-                                   check_report, epoch, find, metric, require, uid)
+                                   check_continuity, check_report, epoch, find, metric, require, uid)
 
 ROOT = Path(__file__).resolve().parents[1]
 FIXTURES = ROOT / "test/evaluation/faults"
@@ -64,6 +64,10 @@ def check_limits(service):
 def run(*args, env=None, timeout=45, stdin=None):
     result = subprocess.run(args, cwd=ROOT, env=env, timeout=timeout, capture_output=True,
                             text=True, input=stdin)
+    if result.returncode and args[0] == "node" and re.fullmatch(
+            r"Browser check failed at (arguments|launch|alert|historical report|supporting evidence|deployment)",
+            result.stderr.strip()):
+        raise AssertionError(result.stderr.strip())
     require(result.returncode == 0, f"{args[0]} operation failed ({result.returncode})")
     return result.stdout.strip()
 
@@ -176,7 +180,9 @@ class Drill:
             return None
         row, = rows
         value = int(row["value"][1])
-        require(row["metric"]["instance"] == "inventory:8080" and 0 < value <= 256 * MIB, "wrong scrape")
+        labels = row["metric"]
+        require(labels["instance"] == "inventory:8080" and labels["container"] == replica["container"]
+                and labels["release"] == replica["version"] and 0 < value <= 256 * MIB, "wrong scrape")
         return value
 
     def register(self):
@@ -221,7 +227,8 @@ class Drill:
         require(config["Hostname"] == identity[:12], "unexpected container label")
         digest = self.compose("exec", "-T", name, "sha256sum", "/usr/local/bin/relythra").split()[0]
         require(re.fullmatch("[a-f0-9]{64}", digest), "missing binary hash")
-        return dict(container=config["Hostname"], started_at=state["StartedAt"], binary=digest,
+        require(re.fullmatch("sha256:[0-9a-f]{64}", row["Image"]), "missing local image ID")
+        return dict(container=config["Hostname"], started_at=state["StartedAt"], binary=digest, image_id=row["Image"],
                     version=release, configuration=hashlib.sha256("\n".join(expected).encode()).hexdigest())
 
     def probe(self, name, release):
@@ -360,7 +367,8 @@ class Drill:
         baseline = wait_until(lambda: self.measured(base), 60, "no baseline scrape")
         require(not self.find_alert(token), "unexpected baseline alert")
         target = self.deploy(TARGET)
-        require(target["binary"] == peer["binary"] == base["binary"] and target["container"] != base["container"],
+        require(target["binary"] == peer["binary"] == base["binary"]
+                and target["container"] != base["container"] and target["image_id"] == base["image_id"],
                 "unexpected rollout binary or replica")
         phases = self.inject()
         self.mark("wait for signed alert")
@@ -378,18 +386,21 @@ class Drill:
                               target["container"], peer["container"], alert["starts_at"], phases)
         confidence = check_report(report, investigation, self.service_id,
                                   {firing, deployment["id"], ready["id"]}, memory["id"])
-        require(self.replica("inventory", TARGET)["container"] == target["container"]
-                and self.replica(PEER, BASE) == peer, "replica changed during observation")
+        check_continuity(target, self.replica("inventory", TARGET))
+        require(self.replica(PEER, BASE) == peer, "control changed during observation")
         record = dict(source_commit=self.commit, volume_mode=mode, run_id=token, baseline=base, baseline_bytes=baseline,
                       target=target, control=peer, phases=phases, control_before=control, cap_rejected=True,
                       investigation=investigation, alert=alert["id"], starts_at=alert["starts_at"], firing=firing,
+                      service=self.service_id, fault_type="CONTAINER_MEMORY_GROWTH_SIGNAL",
+                      satisfied="same_container_memory_growth", trigger_change="unknown",
                       deployment_evidence=deployment["id"], support=memory["id"], readiness=ready["id"], growth=growth,
                       report=uid(report["report_id"]), report_sha256=digest(report), confidence=confidence,
                       previous=self.previous["investigation"] if self.previous else None)
         self.browser(folder, alert, record)
         rollback = self.deploy(BASE)
         require(rollback["container"] not in {target["container"], base["container"]}
-                and rollback["binary"] == base["binary"] and rollback["configuration"] == base["configuration"],
+                and rollback["binary"] == base["binary"] and rollback["image_id"] == base["image_id"]
+                and rollback["configuration"] == base["configuration"],
                 "baseline not restored")
         self.mark("recovery")
         self.probe("inventory", BASE)
@@ -405,6 +416,7 @@ class Drill:
                 and growth["target"][-1]["value"] - restored >= 16 * MIB and restored <= baseline + 8 * MIB,
                 "failed recovery or control drift")
         self.browser(folder, resolved, record)
+        check_continuity(rollback, self.replica("inventory", BASE))
         self.check_history()
         require(record["previous"] != investigation, "reused investigation")
         record.update(rollback=rollback, restored_bytes=restored, control_after=control_after, resolved=delivery,
@@ -455,6 +467,7 @@ def main():
     print("Drill receipts:", output, flush=True)
     with tempfile.TemporaryDirectory(prefix="relythra-private-") as tmp:
         drill = Drill(Path(tmp), output, commit)
+        print("Isolated project:", drill.project, flush=True)
         passed = False
         try:
             execute(drill, args.volumes)

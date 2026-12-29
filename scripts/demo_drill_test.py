@@ -118,3 +118,39 @@ class DrillTests(unittest.TestCase):
         drill.resources.side_effect = [("", "", "pg")]
         with self.assertRaisesRegex(AssertionError, "cleanup"):
             execute(drill, "clean")
+
+    def test_recreated_or_restarted_target_cannot_supply_the_ending_sample(self):
+        from demo_drill_assertions import check_continuity
+        current = dict(container="target", started_at="2026-10-12T10:00:00Z",
+                       version="release-102", binary="demo", image_id="sha256:"+"b"*64, configuration="active")
+        deployment = dict(current, rollout_start="2026-10-12T09:59:56Z", rollout_end="2026-10-12T10:00:06Z")
+        check_continuity(deployment, current)
+        for patch in [dict(container="next"), dict(started_at="2026-10-12T10:02:00Z"),
+                      dict(binary="other"), dict(image_id="different"), dict(configuration="other")]:
+            with self.subTest(patch=patch), self.assertRaises(AssertionError):
+                check_continuity(deployment, dict(current, **patch))
+
+    def test_an_earlier_rollout_of_the_same_version_cannot_replace_todays_evidence(self):
+        from demo_drill_assertions import check_deployment
+        rollout = dict(id="second", version="release-102", release_id="v2",
+                       rollout_start="2026-10-12T09:59:56Z", rollout_end="2026-10-12T10:00:06Z")
+        details = dict(source_system="manual", source_consistency="UNVERIFIED", source_conflicts=[],
+                       status="SUCCEEDED", environment="demo", version="release-102", release_id="v2",
+                       project_id="demo", commit_sha="a" * 40)
+        item = dict(source_type="DEPLOYMENT", completeness="PARTIAL", value_summary=details,
+                    query_parameters={"deployment_event_id": "second"}, observed_start=rollout["rollout_start"],
+                    observed_end=rollout["rollout_end"])
+        earlier = dict(item, query_parameters={"deployment_event_id": "first"})
+        self.assertEqual(check_deployment([earlier, item], rollout, "a"*40, "demo"), item)
+        for wrong in [earlier, dict(item, observed_start="2026-10-12T09:40:00Z"),
+                      dict(item, value_summary=dict(details, source_conflicts=["commit_sha"])),
+                      dict(item, value_summary=dict(details, commit_sha="c"*40))]:
+            with self.subTest(wrong=wrong), self.assertRaises(AssertionError):
+                check_deployment([wrong], rollout, "a"*40, "demo")
+
+    def test_drill_expectations_are_outside_application_build_contexts(self):
+        from demo_drill import ROOT
+        backend = set((ROOT / ".dockerignore").read_text().splitlines())
+        self.assertTrue({"scripts/demo_drill*.py", "test/evaluation", "web/browser/drill.ts",
+                         "deploy/demo/drills", "deploy/compose/diagnosis.yaml"} <= backend)
+        self.assertIn("browser/drill.ts", (ROOT / "web/.dockerignore").read_text().splitlines())

@@ -92,6 +92,11 @@ def find(items, source, predicate):
     return matches[0]
 
 
+def check_continuity(expected, current):
+    for field in ("container", "started_at", "version", "binary", "image_id", "configuration"):
+        require(expected[field] == current[field], "target changed during observation")
+
+
 def check_deployment(items, rollout, commit, project):
     item = find(items, "DEPLOYMENT", lambda e: e["query_parameters"]["deployment_event_id"] == rollout["id"])
     value = item["value_summary"]

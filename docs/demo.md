@@ -326,11 +326,11 @@ make slow-sql-e2e
 
 三轮 `make demo-smoke-repeat` 生成三份报告，卷模式依次为 `clean`、`persistent-first`、`existing-volume`。第一轮初始化独立空卷，第二轮初始化持久项目并保留卷，第三轮复用第二轮的项目、卷和凭据，报告附上复跑前已核验的历史 Investigation ID。历史证据和指标保留、容器重建导致的 cgroup 短暂重叠属于已有卷场景的预期差异；每轮继续执行相同的故障、恢复和证据断言。
 
-Backend、Frontend、基础冒烟和四条场景验收链可以同时启动。各 Compose 任务从同一提交独立构建镜像，不依赖前后端测试产物。基础冒烟执行 `make smoke`。干净环境与持久卷 Job 均使用 `runtime`、`slow-sql` 固定矩阵，形成四条独立演示链。干净环境执行 `RELYTHRA_DEMO_SMOKE_SCENARIO=<scenario> make demo-smoke`；持久卷执行同一场景的 `./scripts/demo-repeat-smoke.sh --persistent-only`，在同一 runner 顺序完成初始化与既有卷复跑，并复用项目、卷和凭据。
+Backend、Frontend、基础冒烟、四条场景验收链和两条[内存增长诊断演练](#内存增长诊断演练)可以同时启动。各 Compose 任务从同一提交独立构建镜像，不依赖前后端测试产物。基础冒烟执行 `make smoke`。干净环境与持久卷 Job 均使用 `runtime`、`slow-sql` 固定矩阵，形成四条独立演示链。干净环境执行 `RELYTHRA_DEMO_SMOKE_SCENARIO=<scenario> make demo-smoke`；持久卷执行同一场景的 `./scripts/demo-repeat-smoke.sh --persistent-only`，在同一 runner 顺序完成初始化与既有卷复跑，并复用项目、卷和凭据。
 
 `RELYTHRA_DEMO_SMOKE_SCENARIO` 仅接受 `all`、`runtime`、`slow-sql`，默认 `all`。Runtime 场景保留内存历史窗口、增长采样、目标不可用告警与恢复；慢 SQL 场景保留真实发布、延迟告警、Deployment/GitHub/指标/日志/Runtime Evidence 与规则诊断。权限、数据库隔离、故障恢复和重启断言在两个场景都执行。Runtime 持久卷复跑要求历史调查采集完成、告警恢复、Prometheus/Loki/Runtime 三类来源及至少 8 条 Runtime Evidence；慢 SQL 和默认 all 保留五类来源要求。每种卷模式下两场景的断言并集覆盖原完整演示。CI 使用场景隔离拓扑，默认本地 `make demo-smoke-repeat` 继续顺序执行三轮全部场景，用于检查两个故障顺序执行的兼容性。
 
-必需检查 `Compose smoke` 汇总 Backend、Frontend、基础冒烟和两个矩阵的结果，只有五项全部成功才通过。两个矩阵均使用 `fail-fast: false`，任何场景失败、取消或跳过都会阻止汇总通过；整次工作流被取消时，需要完成新一轮验收。并发上限从五个任务提升到七个，实际启动时间取决于可用 runner。即使前后端检查失败，Compose 任务也可能已在运行。
+必需检查 `Compose smoke` 汇总 Backend、Frontend、基础冒烟和三个矩阵的结果，只有六项全部成功才通过。三个矩阵均使用 `fail-fast: false`，任何场景失败、取消或跳过都会阻止汇总通过；整次工作流被取消时，需要完成新一轮验收。最多可同时启动九个任务，实际启动时间取决于可用 runner。即使前后端检查失败，Compose 任务也可能已在运行。
 
 仅在 `runtime` 场景中，延迟样本预热后先执行权限、数据库隔离、缺表和停库恢复检查。期间 Prometheus 持续采集 cAdvisor 样本。两次恢复均成功且内存历史满足 240 秒要求后，才记录基线并注入内存增长。增长验证后的 90 秒等待、告警与恢复、最终重启检查保持不变。`slow-sql` 和默认 `all` 仍在故障演练结束后执行数据库检查。
 
@@ -342,15 +342,15 @@ Backend、Frontend、基础冒烟和四条场景验收链可以同时启动。�
 
 ### 核验并行验收产物
 
-每条场景链在演示成功后执行 `scripts/demo_matrix.py job`。干净环境要求一轮，持久卷要求同一 Compose 项目的两轮，复跑必须引用初始化轮的调查且产生一个新调查。开始时间只精确到秒，同一秒内结束后再开始有效。每轮核对实际检出提交、单一场景、卷模式、报告与镜像清单、三个 HTTP 快照及其状态码。用快照重新生成调查摘要，检查恢复、必要来源、至少八条 Runtime 记录和慢 SQL 候选。Runtime 允许证据不足。
+Runtime 与慢 SQL 的每条场景链在演示成功后执行 `scripts/demo_matrix.py job`。干净环境要求一轮，持久卷要求同一 Compose 项目的两轮，复跑必须引用初始化轮的调查且产生一个新调查。开始时间只精确到秒，同一秒内结束后再开始有效。每轮核对实际检出提交、单一场景、卷模式、报告与镜像清单、三个 HTTP 快照及其状态码。用快照重新生成调查摘要，检查恢复、必要来源、至少八条 Runtime 记录和慢 SQL 候选。Runtime 允许证据不足。
 
-校验失败会让对应矩阵任务失败。上传步骤仍会尝试保留现有文件，空目录也会失败。看到产物不代表任务成功。汇总任务仍检查五组结果，无需额外凭据或下载产物。每一轮的业务断言由演示本身负责。
+校验失败会让对应矩阵任务失败。上传步骤仍会尝试保留现有文件，空目录也会失败。看到产物不代表任务成功。汇总任务检查六组结果，无需额外凭据或下载产物。每一轮的业务断言由演示本身负责。
 
 在仓库根目录用以下命令复核一次完整运行。将 `run_id` 换成未过期的目标运行，`checkout_sha` 换成该运行 Checkout 步骤日志中的完整提交。push 使用主干提交，PR 使用当轮测试的合并提交，不能直接填写分支头。仅从可信运行下载到新的私有目录。
 
 ```bash
-run_id=51947080544
-checkout_sha=080e96c4f5c8057e8c0ecc654e65cda6e416e89d
+run_id="${RUN_ID:?set RUN_ID}"
+checkout_sha="${CHECKOUT_SHA:?set CHECKOUT_SHA}"
 out="$(mktemp -d)"
 gh run view "$run_id" --json databaseId,attempt,event,headSha,startedAt,updatedAt,status,conclusion,jobs > "$out/run.json"
 attempt="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["attempt"])' "$out/run.json")"
@@ -358,7 +358,7 @@ gh run download "$run_id" --pattern "demo-smoke-artifacts-*-$run_id-$attempt" --
 python3 scripts/demo_matrix.py run "$out/artifacts" "$out/run.json" "$checkout_sha"
 ```
 
-整轮校验要求同一运行和尝试的四份产物、六个不同调查以及八个成功的任务。只重跑失败任务可能在不同尝试间分散产物，这时无法给出单次完整验收证明。命令不改变 GitHub 上的检查结果，失败时不输出原始快照。耗时取运行的 `startedAt` 至 `updatedAt`，任务起始偏移包含调度和依赖等待。工具不验证产物签名，完整诊断字段可按下节单独复算。
+整轮校验要求同一运行和尝试中 Runtime 与慢 SQL 的四份产物、六个不同调查以及全部十个成功的任务。内存增长演练在各自任务内验证，两份独立产物不放入上述校验目录。只重跑失败任务可能在不同尝试间分散产物，这时无法给出单次完整验收证明。命令不改变 GitHub 上的检查结果，失败时不输出原始快照。耗时取运行的 `startedAt` 至 `updatedAt`，任务起始偏移包含调度和依赖等待。工具不验证产物签名，完整诊断字段可按下节单独复算。
 
 ### 离线重算诊断
 
@@ -376,6 +376,27 @@ go run ./cmd/relythra-replay "$report_dir" slow-sql
 3. 使用与 API 和 Worker 相同的输入转换和规则执行诊断。按照 API 的脱敏方式处理输出后，比对 `*-diagnosis.json` 的整个 `data` 对象。字段顺序和请求 ID 不影响结果，数组顺序、诊断缺口、置信等级、证明与引用必须一致。
 
 退出码 0 表示重算一致，`INCONCLUSIVE` 也可以复现。非零退出时请核对报告目录、版本和文件完整性，保留原始产物。此检查无法验证产物来源，也不能恢复脱敏前的原文、重建 Worker 终态事务或证明候选就是故障根因。
+
+## 内存增长诊断演练
+
+用已提交的干净检出，在专用本机 Docker Engine 上运行。需要 Linux 私有 cgroup v2、Compose v2.20+、Python 3.11+、Node.js 24 和 Chrome。使用本地 Unix Socket 上的 Docker context，清空外部 `DOCKER_HOST` 设置前先确认目标引擎。以下两条命令要分开执行，它们与 `make demo-smoke` 共用回环端口 23000、23001、23100、25432、28080、28081 和 29090。CI 使用独立 runner 并行执行。
+
+```bash
+make web-install
+python3 -B scripts/demo_drill.py --scenario memory-growth --volumes clean
+python3 -B scripts/demo_drill.py --scenario memory-growth --volumes persistent
+```
+
+每条命令创建随机项目、凭据、内网和空卷。持久卷模式先跑 `persistent-first`，停止并移除该项目的容器和网络，保留卷和凭据，在同一项目中跑 `existing-volume`。复跑前后重新读取上一轮已恢复的调查，核对历史报告和证据摘要。每轮都会执行以下检查。
+
+1. 从同一提交构建两个 Inventory 副本。两个副本运行相同二进制，基线配置均为 `release-100`，库存读取返回 42。仅替换目标为 `release-102`，用实际起止时间、提交和版本登记成功部署。手工登记的证据仍为 `PARTIAL / UNVERIFIED`。
+2. 每个副本限制为 0.5 CPU、256 MiB 内存、无额外交换空间、128 个 PID。第 90 和 210 秒左右分别保留 4 × 4 MiB，第九次请求必须返回 409。Prometheus 每 5 秒抓取容器自身的工作集。Grafana 每 10 秒比较同一标签序列与 330 秒前的值，增长超过 20 MiB 后通过签名 Webhook 告警。告警只携带通用摘要、作用域和随机轮次标识。诊断进程不读取场景答案。
+3. Worker 以告警时间回看五分钟，按两分钟步长采集。目标必须连续两次至少增加 8 MiB，总增长至少 24 MiB，且两次分配分别落在相邻采样之间。对照的工作集极差最多 8 MiB。两条就绪序列必须在相同时间点关联正确的容器与版本。两侧均须保持健康且无重启。核对报告的服务、最低证明项和实际引用。单一指标只支持低置信度增长信号，不能确认内存泄漏、OOM 或发布因果。
+4. Chrome 在告警中和恢复后分别打开同一调查，核对历史规则报告、支持证据、趋势和部署。演练脚本显式将目标替换回基线配置，要求新容器工作集至少回落 16 MiB、库存可读，且收到同一告警的 `RESOLVED`。核对封存报告摘要未变，时间线只增加恢复证据。空查询导致告警解除不能单独通过。
+
+每条命令打印独立的 `relythra-drill-receipts-*` 目录。先核对退出码和 `summary.json` 中的 `passed`、`cleaned`，再按卷模式查看 `receipt.json`、`alert-*.png`、`FIRING.png` 和 `RESOLVED.png`。回执只记录筛选后的标识、时间、观测值与摘要，截图仅保留告警状态、候选标题、等级、证据编号和证明项。CI 单独上传 `diagnosis-memory-growth-<volume>-<run_id>-<attempt>`，保留三天。不得上传原始环境、私有目录或完整 API 响应。
+
+成功、断言失败或可捕获的中断都会尝试清理本次项目，并检查容器、网络和卷是否清空。强制杀进程后，先根据日志中的随机项目名和 Compose 标签逐项核验归属，保留回执，禁止清理其他项目或运行全局 prune。停用演练只需停止运行此入口。
 
 ## 独立故障发布演练
 
