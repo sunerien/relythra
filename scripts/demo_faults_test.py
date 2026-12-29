@@ -1,10 +1,71 @@
+from base64 import b64decode
+from pathlib import Path
+import subprocess
+import tempfile
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 import demo_faults as faults
 
 
 class FaultsTest(unittest.TestCase):
+    def test_chrome_timeout_is_retried_with_a_fresh_profile_and_output(self):
+        attempts = []
+        sample = b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=")
+
+        def launch(args, **kwargs):
+            self.assertTrue(kwargs["start_new_session"])
+            profile = Path(next(a.split("=", 1)[1] for a in args if a.startswith("--user-data-dir=")))
+            output = Path(next(a.split("=", 1)[1] for a in args if a.startswith("--screenshot=")))
+            self.assertFalse(output.exists())
+            attempts.append((profile, output))
+            process = Mock(pid=1123)
+            if len(attempts) == 1:
+                output.write_bytes(b"partial")
+                process.wait.side_effect = [subprocess.TimeoutExpired("chrome", 30), -9]
+            else:
+                output.write_bytes(sample)
+                process.wait.return_value = 0
+            return process
+
+        with tempfile.TemporaryDirectory() as tmp, patch.object(faults.subprocess, "Popen", side_effect=launch), \
+                patch.object(faults.os, "killpg") as kill:
+            path = Path(tmp) / "trial.json"
+            faults.screenshot(path, self.observation())
+            self.assertEqual(path.with_suffix(".png").read_bytes(), sample)
+            self.assertEqual(len(attempts), 2)
+            self.assertNotEqual(attempts[0][0], attempts[1][0])
+            self.assertNotEqual(attempts[0][1], attempts[1][1])
+            self.assertFalse(any(p.exists() for pair in attempts for p in pair))
+            kill.assert_called_once_with(1123, faults.signal.SIGKILL)
+
+    @staticmethod
+    def observation():
+        return dict(case="synthetic", round=1, phases=[], started="now", commit="abc", project="isolated")
+
+    def test_screenshot_failure_remains_fatal_and_cannot_reuse_a_previous_file(self):
+        for reason, expected in (("timeout", 2), ("exit", 1), ("missing", 1), ("truncated", 1)):
+            def launch(args, **kwargs):
+                process = Mock(pid=1123)
+                if reason == "timeout":
+                    process.wait.side_effect = [subprocess.TimeoutExpired("chrome", 30), -9]
+                elif reason == "truncated":
+                    output = next(a.split("=", 1)[1] for a in args if a.startswith("--screenshot="))
+                    Path(output).write_bytes(b"\x89PNG\r\n\x1a\n")
+                    process.wait.return_value = 0
+                else:
+                    process.wait.return_value = 1 if reason == "exit" else 0
+                return process
+
+            with self.subTest(reason=reason), tempfile.TemporaryDirectory() as tmp, \
+                    patch.object(faults.subprocess, "Popen", side_effect=launch) as run, \
+                    patch.object(faults.os, "killpg"):
+                path = Path(tmp) / "trial.json"
+                path.with_suffix(".png").write_bytes(b"stale")
+                with self.assertRaisesRegex(RuntimeError, "screenshot"):
+                    faults.screenshot(path, self.observation())
+                self.assertEqual(run.call_count, expected)
+
     def test_refuse_external_target(self):
         for env in ({"DOCKER_HOST": "tcp://remote"}, {"DEMO_ENVIRONMENT": "production"},
                     {"COMPOSE_PROFILES": "shared"}, {"RELYTHRA_ENVIRONMENT": "prod"}):
