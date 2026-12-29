@@ -44,10 +44,20 @@ type option struct {
 	Counter    []string              `json:"counter"`
 }
 
-func project(report Report, items []store.InvestigationTimelineItem) (projection, string) {
-	p := projection{Version: model.Version, Task: model.Task, InvestigationID: report.InvestigationID, Excerpts: []excerpt{}}
+func promptVersion(report Report) string {
 	if report.HypothesisVersion == "" {
-		p.Version, p.Task = model.LegacyVersion, model.LegacyTask
+		return model.LegacyVersion
+	}
+	if report.ProofPolicyVersion == "v1.16.0" {
+		return model.PreviousVersion
+	}
+	return model.Version
+}
+
+func project(report Report, items []store.InvestigationTimelineItem) (projection, string) {
+	p := projection{Version: promptVersion(report), Task: model.Task, InvestigationID: report.InvestigationID, Excerpts: []excerpt{}}
+	if p.Version == model.LegacyVersion {
+		p.Task = model.LegacyTask
 	}
 	if !domain.IsID(report.InvestigationID) || len(items) != report.EvidenceTotal || report.EvidenceTruncated {
 		return projection{}, "invalid_context"
@@ -102,6 +112,7 @@ func project(report Report, items []store.InvestigationTimelineItem) (projection
 		mechanism := map[string]string{
 			diagnosis.ProofFaultSlowSQL: "slow_query", diagnosis.ProofFaultConfiguration: "configuration",
 			diagnosis.ProofFaultMemoryLeak: "memory_growth", diagnosis.ProofFaultRuntimeResource: "resource_pressure",
+			diagnosis.ProofFaultDiskCapacity: "disk_capacity",
 		}[c.FaultType]
 		support, counter := c.Proof.SupportEvidenceIDs, c.Proof.ContradictEvidenceIDs
 		if mechanism == "" || len(support) == 0 || c.Proof.FaultType != c.FaultType {

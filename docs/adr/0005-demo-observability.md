@@ -11,7 +11,7 @@ M1 需要可重复的真实业务和观测数据，不能让演示故障损坏�
 
 日志通过独立的命名卷保存有限轮转文件；Alloy 只读采集并向内网 Loki 写入。与直接读取 Docker JSON 日志相比，不需要宿主机 Docker 数据目录和 Docker Socket，Docker Desktop 上也能采集。只采集示例业务日志，不声称已经采集任意容器/控制面日志。缺失 service/host/container 的记录被显式丢弃并记录 Alloy drop counter，其余关联标签在源端固定。
 
-Prometheus 与 Loki 原始接口不发布到宿主机，存储网络与诊断网络隔离。Nginx 网关校验独立只读 Bearer Token，仅转发 GET 白名单路径，拒绝 Push、Delete、Admin、Reload 等路径；Grafana 用此 Token 读取。Grafana 默认匿名 Viewer，仅在本地回环端口提供 UI；管理员密码单独注入，不能作为数据源凭据。网关和 Grafana 是本地可信演示边界，不构成公网多租户权限。
+Prometheus 与 Loki 原始接口不发布到宿主机，存储网络与诊断网络隔离。Nginx 网关校验独立只读 Bearer Token，仅转发 GET 白名单路径和 Loki 的只读 POST /loki/api/v1/query_range，拒绝 Push、Delete、Admin、Reload 等路径；Grafana 用此 Token 读取。Grafana 默认匿名 Viewer，仅在本地回环端口提供 UI；管理员密码单独注入，不能作为数据源凭据。网关和 Grafana 是本地可信演示边界，不构成公网多租户权限。
 
 node_exporter 只读挂载 proc/sys，不启用额外 collectors。cAdvisor 不挂 Socket、不 privileged，使用只读 sys 和宿主机 cgroup namespace，输出原始 cgroup 指标。没有 Docker 元数据时，无法保证名称、镜像、Compose 标签和退出/OOM 事件，统一标记 `mapping_status=raw_cgroup_only`。宿主机标签 `demo-host` 是管理员声明的逻辑主机标识；Docker Desktop 采到的是 Linux VM，不能将它当作 macOS 宿主机。未来 #13 必须在映射与时效验证后才把 cgroup 证据关联服务；Kubernetes 不在范围内。
 
@@ -43,4 +43,14 @@ node_exporter 只读挂载 proc/sys，不启用额外 collectors。cAdvisor 不�
 
 ## 安全复核补充
 
-禁止整个宿主机 `/` bind 到容器，即使标记只读也可能间接暴露 Unix Socket；文件系统只读不等于 Socket API 只读。node_exporter 只挂 `/proc`、`/sys`，启用 CPU/meminfo/loadavg/time，禁用 filesystem collector；cAdvisor 仅挂 `/sys`。因此本轮不提供宿主机磁盘容量证据。未来若增加磁盘观测，须单独设计不会暴露运行时控制入口的限定挂载/外部 exporter，不得将缺失当作磁盘健康。
+禁止整个宿主机 `/` bind 到容器，即使标记只读也可能间接暴露 Unix Socket；文件系统只读不等于 Socket API 只读。node_exporter 只挂 `/proc`、`/sys`，启用 CPU/meminfo/loadavg/time，禁用 filesystem collector；cAdvisor 仅挂 `/sys`。默认演示环境不采集磁盘容量。缺少读数时无法判断磁盘是否健康。
+
+## 限定挂载点的磁盘观测
+
+#240 使用独立、只读的外部采集器。Relythra 不执行磁盘探测命令，不启动特权进程，也不创建挂载。运维方只为一个已批准的本地数据分区分配固定逻辑名 `app-data`，在采集端将其绑定到指定主机的唯一挂载点。禁止将根目录、设备名或路径作为这个别名的动态参数。映射中分别授权以下两个模板才能获得诊断。现有映射保持原样。
+
+- `prometheus.host.disk_capacity.v1` 读取 `job="relythra-disk"`。同一批次的 `relythra_filesystem_bytes` 应有 `kind="capacity"` 和 `kind="available"` 两条序列，分别记录总字节数和普通写入方可用字节数。另报不带 `kind` 的 `relythra_filesystem_observed_timestamp_seconds`，值为实际测量时间的 Unix 秒数。三个原始样本的抓取时间必须相同，且满足 `求值时刻 - 15 秒 < 测量时刻 ≤ 抓取时刻 ≤ 求值时刻`。建议每 5 秒同步更新，不能给缓存数据改写测量时间。指标必须有相同的 `instance` 公开别名。一个调查只接受一对完整、无歧义的序列。
+- `loki.host.disk_writes.v1` 读取 `job="relythra-disk-events"`。独立的文件系统事件采集器仅为获准的目标服务投递固定文本 `write failed: ENOSPC`，附加实际写入方的 `writer_service` 与 `writer_instance` 公开别名。只允许采集器设置这些标签。不可由应用日志自由填报、从低空间指标推导或在 Relythra 查询其他服务的原始日志。每个别名在调查窗内应稳定且唯一。
+- 两端都必须有相同的 `project`、`service`（有权查看事件的调查目标）、`env`、`host_id` 和 `mount_id="app-data"`。使用项目隔离的只读端点，禁止外部输入覆盖这些标签。身份绑定及采集时钟由运维方负责。不要上报原始路径、设备号、客户标识和凭据。接口只能选择模板，不能传入挂载点或查询文本。
+
+在仓库根目录执行 `go test -count=1 -v ./internal/connector/prometheus ./internal/connector/loki ./internal/diagnosissnapshot -run TestDisk`。时间线夹具不需要数据库或宿主机文件。将 Prometheus 3.15.1 的 `promtool` 加入 PATH 后，同一命令还会用该引擎检查查询的时间边界，未安装时单独跳过这个子测试。生产接入仍需单独验证采集器的来源和授权，不能根据夹具推断真实主机的容量或故障。

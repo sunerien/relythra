@@ -32,6 +32,7 @@ type prometheusQueryParameters struct {
 	Step                         string `json:"step"`
 	ResponseSHA256               string `json:"response_sha256"`
 	ReadinessScrapeMaxAgeSeconds int    `json:"readiness_scrape_max_age_seconds,omitempty"`
+	DiskScrapeMaxAgeSeconds      int    `json:"disk_scrape_max_age_seconds,omitempty"`
 }
 
 type prometheusValueSummary struct {
@@ -79,6 +80,10 @@ func FromPrometheusResult(
 		completeness = CompletenessExpired
 	case result.Partial || len(result.Warnings) > 0:
 		completeness = CompletenessPartial
+	}
+	if result.HostScrapesChecked && result.TemplateID == datasource.DiskCapacityTemplate && result.TemplateVersion == 1 &&
+		result.QueryType == datasource.QueryTypeRange && result.Unit == "bytes" && result.Step > 0 && len(result.Series) == 2 && completeness == CompletenessComplete {
+		params.DiskScrapeMaxAgeSeconds = prometheusconnector.HostScrapeMaxAgeSeconds
 	}
 	if result.ReadinessScrapesChecked && result.TemplateID == "prometheus.service.readiness.v1" && result.TemplateVersion == 1 &&
 		result.QueryType == datasource.QueryTypeRange && result.Unit == "boolean" && result.Step > 0 && len(result.Series) > 0 &&

@@ -396,6 +396,7 @@ func TestDiagnosisReplayHistoricalAvailability(t *testing.T) {
 				}
 				if tc.name == "previous rules" {
 					saved["rule_set_version"], saved["threshold_version"] = "v0.54.0", "v0.54.0"
+					saved["proof_policy_version"] = "v1.16.0"
 				}
 				saved[tc.field] = tc.value
 				raw, err = json.Marshal(saved)

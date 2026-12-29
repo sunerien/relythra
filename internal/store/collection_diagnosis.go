@@ -51,7 +51,7 @@ func (d *CollectionDiagnosis) AnalysisStatus() string {
 
 func (d *CollectionDiagnosis) supportedVersions() bool {
 	return diagnosis.SupportsRuleSet(d.RuleSetVersion) && d.ThresholdVersion == d.RuleSetVersion &&
-		d.ProofPolicyVersion == diagnosis.ProofPolicyVersion
+		d.ProofPolicyVersion == diagnosis.PolicyForRuleSet(d.RuleSetVersion)
 }
 
 func (d *CollectionDiagnosis) validFor(status domain.InvestigationStatus) bool {

@@ -369,6 +369,9 @@ func (connector *Connector) normalizeEntries(ctx context.Context, streams []rawS
 			}
 			labels[key] = value
 		}
+		if query.TemplateID == datasource.DiskWritesTemplate && validLabels {
+			labels, validLabels = datasource.DiskLabels(labels, query)
+		}
 		if !validLabels {
 			partial = true
 			continue
@@ -378,7 +381,7 @@ func (connector *Connector) normalizeEntries(ctx context.Context, streams []rawS
 				partial = true
 				continue
 			}
-			if len(pair) != 2 {
+			if len(pair) != 2 || (query.TemplateID == datasource.DiskWritesTemplate && pair[1] != "write failed: ENOSPC") {
 				partial = true
 				continue
 			}
@@ -444,6 +447,8 @@ func buildLogQL(query datasource.NormalizedQuery) (string, error) {
 	selector := "{service=" + strconv.Quote(query.Service) + ",env=" + strconv.Quote(query.Environment) + "}"
 	var expression string
 	switch query.TemplateID {
+	case datasource.DiskWritesTemplate:
+		expression = strings.TrimSuffix(selector, "}") + `,job="relythra-disk-events",mount_id="` + datasource.DiskMountID + `"} |~ "^write failed: ENOSPC$"`
 	case "loki.service.errors.v1":
 		expression = selector + ` |~ "(?i)(error|exception|panic|failed|unavailable)"`
 	case "loki.service.heap_samples.v1":

@@ -1,9 +1,9 @@
-v0.55.0 CANDIDATES_FOUND
-policy v1.16.0 thresholds v0.55.0
+v0.56.0 CANDIDATES_FOUND
+policy v1.17.0 thresholds v0.56.0
 gaps [container_memory_metric]
 
 configuration-error-log-signal.v1 SERVICE 22222222-2222-4222-8222-222222222222
-v1.16.0 CONFIGURATION_ERROR_LOG_SIGNAL HIGH
+v1.17.0 CONFIGURATION_ERROR_LOG_SIGNAL HIGH
 sources 3 [deployment loki prometheus]
 reasons [configuration_dependency_probes_ready]
 gaps [configuration_error_causality_unproven]
@@ -15,7 +15,7 @@ counter []
   dependency_network_alternatives_checked satisfied [11111111-aaaa-4aaa-8aaa-aaaaaaaaaaaa 88888888-8888-4888-8888-888888888881 88888888-8888-4888-8888-888888888882]
 
 container-memory-growth-trend.v1 CONTAINER 0123456789abcdef
-v1.16.0 CONTAINER_MEMORY_GROWTH_SIGNAL LOW
+v1.17.0 CONTAINER_MEMORY_GROWTH_SIGNAL LOW
 sources 1 [prometheus]
 reasons [insufficient_independent_evidence oom_window_after_memory_growth]
 gaps [healthy_peer_evidence_unavailable memory_leak_causality_unproven peer_health_not_established]
@@ -29,7 +29,7 @@ counter []
   traffic_spike_checked missing []
 
 host-resource-pressure-signal.v1 HOST aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa
-v1.16.0 HOST_RESOURCE_PRESSURE_SIGNAL INCONCLUSIVE
+v1.17.0 HOST_RESOURCE_PRESSURE_SIGNAL INCONCLUSIVE
 sources 1 [prometheus]
 reasons [competing_deployed_configuration_change conflicting_candidates host_pressure_followed_by_oom_window host_pressure_sampled_after_deployment]
 gaps [host_pressure_causality_unproven independent_resource_corroboration]
@@ -44,7 +44,7 @@ conflict configuration-error-log-signal.v1 22222222-2222-4222-8222-222222222222 
   stronger_code_alternatives_checked contradicted [bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbc]
 
 slow-query-latency-correlation.v1 SERVICE 22222222-2222-4222-8222-222222222222
-v1.16.0 DATABASE_PERFORMANCE MEDIUM
+v1.17.0 DATABASE_PERFORMANCE MEDIUM
 sources 2 [loki prometheus]
 reasons [concurrent_route_traffic_surge significant_contradiction]
 gaps []

@@ -369,6 +369,7 @@ func TestCollectionDiagnosisRejectsPartialInputLists(t *testing.T) {
 	}
 	previous := *d
 	previous.RuleSetVersion, previous.ThresholdVersion = "v0.54.0", "v0.54.0"
+	previous.ProofPolicyVersion = "v1.16.0"
 	if previous.validFor(domain.InvestigationInsufficientEvidence) {
 		t.Fatal("new jobs must not seal an older ruleset")
 	}

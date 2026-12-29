@@ -85,7 +85,7 @@ func Replay(ctx context.Context, directory, scenario string) error {
 		(report.Scenario != "all" && report.Scenario != scenario) || !domain.IsID(row.ID) {
 		return errors.New("expected a successful version 2 report for this scenario")
 	}
-	if !diagnosis.SupportsRuleSet(row.Rules) || row.Thresholds != row.Rules || row.Policy != diagnosis.ProofPolicyVersion {
+	if !diagnosis.SupportsRuleSet(row.Rules) || row.Thresholds != row.Rules || row.Policy != diagnosis.PolicyForRuleSet(row.Rules) {
 		return errors.New("report versions differ from the compiled rules, thresholds or proof policy")
 	}
 

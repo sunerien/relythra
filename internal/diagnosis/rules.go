@@ -22,7 +22,9 @@ import (
 )
 
 const (
-	RuleSetVersion               = "v0.55.0"
+	RuleSetVersion               = "v0.56.0"
+	queryFailureRuleSetVersion   = "v0.55.0"
+	RuleDiskCapacity             = "host-disk-capacity.v1"
 	previousRuleSetVersion       = "v0.54.0"
 	RuleSlowQueryLatency         = "slow-query-latency-correlation.v1"
 	RuleContainerMemoryGrowth    = "container-memory-growth-trend.v1"
@@ -129,6 +131,7 @@ type Candidate struct {
 	latencyIncreaseEvidenceIDs []string
 	memoryRestartWitnesses     []memoryRestartWitness
 	memoryHostMetricIDs        []string
+	diskZeroEvidenceID         string
 }
 
 type memoryRestartWitness struct {
@@ -350,7 +353,7 @@ func Analyze(ctx context.Context, input AnalysisInput) (AnalysisResult, error) {
 
 // SupportsRuleSet identifies the implementations retained for immutable replays.
 func SupportsRuleSet(version string) bool {
-	return version == RuleSetVersion || version == previousRuleSetVersion
+	return version == RuleSetVersion || version == queryFailureRuleSetVersion || version == previousRuleSetVersion
 }
 
 // AnalyzeVersion is for replaying a sealed rule version. New investigations use Analyze.
@@ -364,6 +367,7 @@ func AnalyzeVersion(ctx context.Context, input AnalysisInput, version string) (A
 
 	result := newAnalysisResult(len(input.Evidence))
 	result.RuleSetVersion, result.ThresholdVersion = version, version
+	result.ProofPolicyVersion = PolicyForRuleSet(version)
 	seenIDs := make(map[string]struct{}, len(input.Evidence))
 	var latencyEvidence, serviceLatencyEvidence []observedLatency
 	var slowQueryEvidence []slowQueryLog
@@ -1034,6 +1038,13 @@ func AnalyzeVersion(ctx context.Context, input AnalysisInput, version string) (A
 		result.Candidates = append(result.Candidates, *candidate)
 	}
 
+	if version == RuleSetVersion {
+		if disk, gap := diskPressure(input); disk != nil {
+			result.Candidates = append(result.Candidates, *disk)
+		} else if gap != "" {
+			missing[gap] = struct{}{}
+		}
+	}
 	sort.Slice(result.Candidates, func(left, right int) bool {
 		if result.Candidates[left].RuleID == result.Candidates[right].RuleID {
 			return result.Candidates[left].EntityID < result.Candidates[right].EntityID
@@ -1189,6 +1200,9 @@ func attachCandidateProof(candidate *Candidate, input AnalysisInput, serviceLate
 			candidate.SupportEvidenceIDs = appendUnique(candidate.SupportEvidenceIDs, proofIDs...)
 			sort.Strings(candidate.SupportEvidenceIDs)
 		}
+		if candidate.FaultType == ProofFaultDiskCapacity && id == "zero_available_bytes" && candidate.diskZeroEvidenceID != "" {
+			proofIDs = []string{candidate.diskZeroEvidenceID}
+		}
 		if candidate.FaultType == ProofFaultRuntimeResource && !isMinimumProofObligation(policy, id) {
 			status, proofIDs = host.assessment(id)
 		}
@@ -1265,6 +1279,10 @@ func attachCandidateProof(candidate *Candidate, input AnalysisInput, serviceLate
 	proof, err := EvaluateProofs(proofInput)
 	if err != nil {
 		return err
+	}
+	proof.PolicyVersion = PolicyForRuleSet(version)
+	if candidate.FaultType == ProofFaultDiskCapacity {
+		proof.Explanation += " Available bytes on app-data were at most 1% of capacity at the last three samples. Two services reported ENOSPC during that interval. Check quotas and inodes separately. This does not establish deployment causality."
 	}
 	if len(host.eventIDs) > 0 {
 		candidate.SupportEvidenceIDs = slices.Clone(proof.SupportEvidenceIDs)
@@ -1428,7 +1446,7 @@ func attachCandidateProof(candidate *Candidate, input AnalysisInput, serviceLate
 		sort.Strings(proof.Reasons)
 		proof.Explanation += " On the same host, available memory stayed positive and never fell, and neither CPU usage nor load rose between samples. This comparison does not establish spare capacity or prove a memory leak."
 	}
-	if version == RuleSetVersion {
+	if version != previousRuleSetVersion {
 		capQueryFailures(&proof, candidate, input.Scope, evidenceByID)
 	}
 	candidate.Confidence = proof.Confidence
@@ -1860,6 +1878,12 @@ func candidateMinimumProofEvidenceIDs(candidate Candidate, obligationID string, 
 
 	wantedFamily := ""
 	switch candidate.FaultType {
+	case ProofFaultDiskCapacity:
+		if obligationID == "sustained_low_available_bytes" {
+			wantedFamily = "prometheus"
+		} else if obligationID == "multiple_services_reporting_enospc" {
+			wantedFamily = "loki"
+		}
 	case ProofFaultMemoryLeak:
 		if obligationID == "same_container_memory_growth" {
 			wantedFamily = "prometheus"

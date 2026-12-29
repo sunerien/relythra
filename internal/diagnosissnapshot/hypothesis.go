@@ -59,6 +59,10 @@ func describeHypothesis(c diagnosis.Candidate, items map[string]store.Investigat
 				h.AffectedScope, h.ScopeEvidenceIDs = "unknown", []string{}
 			}
 		}
+	case diagnosis.ProofFaultDiskCapacity:
+		if ids := checks["multiple_services_reporting_enospc"]; len(ids) > 0 {
+			h.AffectedScope, h.ScopeEvidenceIDs = "multi_instance", ids
+		}
 	case diagnosis.ProofFaultRuntimeResource:
 		// A peer HTTP failure contradicts an isolated probe observation.
 		peers := c.HostReadinessComparison

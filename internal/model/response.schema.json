@@ -39,7 +39,8 @@
               "DATABASE_PERFORMANCE",
               "CONTAINER_MEMORY_GROWTH_SIGNAL",
               "CONFIGURATION_ERROR_LOG_SIGNAL",
-              "HOST_RESOURCE_PRESSURE_SIGNAL"
+              "HOST_RESOURCE_PRESSURE_SIGNAL",
+              "HOST_DISK_CAPACITY_PRESSURE"
             ]
           },
           "mechanism": {
@@ -48,7 +49,8 @@
               "slow_query",
               "memory_growth",
               "configuration",
-              "resource_pressure"
+              "resource_pressure",
+              "disk_capacity"
             ]
           },
           "trigger_change": {
