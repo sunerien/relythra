@@ -133,7 +133,7 @@ func TestWorkerDeploymentCoverage(t *testing.T) {
 				if _, err := f.repo.GetCollectionDiagnosis(ctx, id); err != store.ErrNotFound {
 					t.Fatalf("budget failure created a report: %v", err)
 				}
-				if err := goose.DownContext(ctx, f.db, "."); err == nil || !strings.Contains(err.Error(), "cannot discard unsealed collection windows") {
+				if err := goose.DownToContext(ctx, f.db, ".", 17); err == nil || !strings.Contains(err.Error(), "cannot discard unsealed collection windows") {
 					t.Fatalf("lost failed job plan: %v", err)
 				}
 				return

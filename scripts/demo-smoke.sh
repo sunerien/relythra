@@ -192,6 +192,7 @@ stage="verify observability token is available to the Worker"
 '
 stage="seed isolated Grafana webhook project and service"
 "${COMPOSE[@]}" exec -T postgres psql -U relythra -d relythra -v ON_ERROR_STOP=1 <<'SQL'
+BEGIN;
 INSERT INTO projects (slug, name) VALUES ('relythra-demo', 'Relythra isolated demo')
 ON CONFLICT (slug) DO NOTHING;
 INSERT INTO services (project_id, slug, name)
@@ -200,6 +201,17 @@ ON CONFLICT (project_id, slug) DO NOTHING;
 INSERT INTO services (project_id, slug, name)
 SELECT id, 'orders', 'Orders demo service' FROM projects WHERE slug = 'relythra-demo'
 ON CONFLICT (project_id, slug) DO NOTHING;
+INSERT INTO service_dependency_sets (project_id, environment, caller_id)
+SELECT p.id, 'demo', s.id FROM projects p JOIN services s ON s.project_id = p.id
+WHERE p.slug = 'relythra-demo' AND s.slug IN ('orders', 'inventory')
+ON CONFLICT DO NOTHING;
+INSERT INTO service_dependencies (project_id, environment, caller_id, callee_id)
+SELECT p.id, 'demo', o.id, i.id FROM projects p
+JOIN services o ON o.project_id = p.id AND o.slug = 'orders'
+JOIN services i ON i.project_id = p.id AND i.slug = 'inventory'
+WHERE p.slug = 'relythra-demo'
+ON CONFLICT DO NOTHING;
+COMMIT;
 SQL
 if [ "${RELYTHRA_DEMO_SMOKE_EXPECT_PERSISTED:-false}" = true ]; then
   stage="verify prior completed collection and required scenario sources survived volume restart"

@@ -181,6 +181,8 @@ func TestDomainSchemaMigratesAndRollsBack(t *testing.T) {
 	for _, table := range []string{
 		"projects",
 		"services",
+		"service_dependency_sets",
+		"service_dependencies",
 		"releases",
 		"deployment_events",
 		"data_source_mappings",
@@ -244,6 +246,20 @@ func TestDomainSchemaMigratesAndRollsBack(t *testing.T) {
 
 	fixture := insertDomainFixture(t, ctx, db, "domain-schema")
 	assertDomainConstraints(t, ctx, db, fixture)
+	// Even an explicitly empty outgoing set is a registration to preserve.
+	if _, err := db.ExecContext(ctx, `INSERT INTO service_dependency_sets (project_id, environment, caller_id)
+		VALUES ($1, 'test', $2)`, fixture.projectID, fixture.serviceID); err != nil {
+		t.Fatal(err)
+	}
+	if err := goose.DownToContext(ctx, db, ".", 18); err == nil || !strings.Contains(err.Error(), "cannot discard registered service dependencies") {
+		t.Fatalf("rollback should protect registrations: %v", err)
+	}
+	var retained string
+	if err := db.QueryRowContext(ctx, `DELETE FROM service_dependency_sets
+		WHERE project_id=$1 AND environment='test' AND caller_id=$2 RETURNING caller_id::text`,
+		fixture.projectID, fixture.serviceID).Scan(&retained); err != nil || retained != fixture.serviceID {
+		t.Fatalf("registration missing after rejected downgrade: %v", err)
+	}
 	var count int
 
 	assertGrafanaEvidenceSource(t, ctx, db, true)

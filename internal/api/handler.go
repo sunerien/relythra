@@ -13,6 +13,7 @@ import (
 )
 
 type Reader interface {
+	GetServiceTopology(context.Context, string) (store.ServiceTopology, error)
 	GetInvestigationActivity(context.Context, string) (store.InvestigationActivity, error)
 	GetCollectionDiagnosis(context.Context, string) (store.CollectionDiagnosisInputs, error)
 	ListInvestigations(context.Context, store.InvestigationListFilter) (store.InvestigationPage, error)
@@ -103,6 +104,7 @@ func NewHandlerWithDependencies(
 	mux.HandleFunc("/api/v1/investigations/{id}/evidence-summary", apiHandler.getEvidenceSummary)
 	mux.HandleFunc("/api/v1/investigations/{id}/agent-activity", apiHandler.getAgentActivity)
 	mux.HandleFunc("/api/v1/investigations/{id}/notification-status", apiHandler.getNotificationStatus)
+	mux.HandleFunc(topologyPath, apiHandler.serviceTopology)
 	mux.HandleFunc(controlPath, apiHandler.controlInvestigation)
 	mux.HandleFunc(retryPath, apiHandler.retryNotification)
 	mux.HandleFunc("/api/v1/investigations/{id}/timeline", apiHandler.getInvestigationTimeline)

@@ -8,6 +8,7 @@ import {
 } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import App from "./App";
+import { serviceTopology } from "./test/serviceTopologyFixture";
 import { containerEvidence, mapped, unmapped } from "./test/containerFixture";
 import { hostEvidence } from "./test/hostFixture";
 import { deployment } from "./test/deploymentFixture";
@@ -69,6 +70,75 @@ afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
   vi.useRealTimers();
+});
+
+describe("registered service topology", () => {
+  const path = "/api/v1/investigations/" + investigationID + "/service-topology";
+  const button = (name: string) => screen.getByRole("button", { name });
+  const submit = () => {
+    const token = screen.getByLabelText("拓扑查询令牌");
+    fireEvent.change(token, { target: { value: "test-only" } });
+    fireEvent.click(button("查询服务调用"));
+    expect(token).toHaveValue("");
+  };
+
+  it("discards pending topology when the panel closes", async () => {
+    let finish!: (result: Response) => void;
+    const pending = new Promise<Response>((resolve) => { finish = resolve; });
+    const calls = mockAPI({ [path]: () => pending });
+    render(<App />);
+    openInvestigation();
+    fireEvent.click(await screen.findByRole("button", { name: "查看服务调用" }));
+    submit();
+    fireEvent.click(button("关闭服务调用"));
+    expect(calls.mock.calls.find(([url]) => url === path)?.[1]?.signal?.aborted).toBe(true);
+    await act(async () => finish(response(serviceTopology)));
+    fireEvent.click(button("查看服务调用"));
+    expect(screen.queryByRole("combobox", { name: "查看服务" })).toBeNull();
+    expect(screen.getByLabelText("拓扑查询令牌")).toHaveValue("");
+  });
+
+  it("requires a scoped read and follows explicit edges locally in either direction", async () => {
+    const read = vi.fn(async () => response(serviceTopology));
+    const calls = mockAPI({ [path]: read });
+    render(<App />);
+    openInvestigation();
+    fireEvent.click(await screen.findByRole("button", { name: "查看服务调用" }));
+    expect(read).not.toHaveBeenCalled();
+    submit();
+    fireEvent.click(await screen.findByRole("button", { name: "查看下游 orders" }));
+    expect(screen.getByText("此服务位于调用环路中")).toBeVisible();
+    fireEvent.click(button("查看下游 inventory"));
+    fireEvent.click(button("查看上游 orders"));
+    fireEvent.click(button("返回调查服务"));
+    expect(button("查看下游 orders")).toBeVisible();
+    expect(read).toHaveBeenCalledTimes(1);
+    expect(calls.mock.calls.find(([url]) => url === path)?.[1]).toMatchObject({
+      method: "GET", mode: "same-origin", redirect: "error", credentials: "omit", cache: "no-store",
+      headers: { Authorization: "Bearer test-only" },
+    });
+    fireEvent.click(button("关闭服务调用"));
+    expect(screen.queryByLabelText("查看服务")).toBeNull();
+  });
+
+  it("rejects a graph from another scope and does not echo private data", async () => {
+    const read = vi.fn()
+      .mockResolvedValueOnce(response({ ...serviceTopology, project_id: investigationID, detail: "private" }))
+      .mockResolvedValueOnce(response({ detail: "private" }, 401))
+      .mockResolvedValueOnce(response({ detail: "private" }, 422));
+    mockAPI({ [path]: read });
+    render(<App />);
+    openInvestigation();
+    fireEvent.click(await screen.findByRole("button", { name: "查看服务调用" }));
+    submit();
+    await screen.findByText(/无法核对服务调用响应/);
+    submit();
+    await screen.findByText(/管理令牌未通过验证/);
+    submit();
+    await screen.findByText(/超出拓扑显示上限/);
+    expect(screen.queryByLabelText("查看服务")).toBeNull();
+    expect(document.body.innerHTML).not.toContain("private");
+  });
 });
 
 describe("report notification status", () => {
