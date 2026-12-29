@@ -46,6 +46,7 @@ type handler struct {
 	deploymentWebhookSource string
 	grafanaWebhookSecret    string
 	grafanaAlerts           store.GrafanaAlertRepository
+	pendingAlerts           PendingAlertRepository
 	managementActor         string
 	logger                  *slog.Logger
 	filter                  *redact.Filter
@@ -94,6 +95,7 @@ func NewHandlerWithDependencies(
 		deploymentWebhookSource: dependencies.DeploymentWebhookSource,
 		grafanaWebhookSecret:    dependencies.GrafanaWebhookSecret.Reveal(),
 		grafanaAlerts:           dependencies.GrafanaAlerts,
+		pendingAlerts:           dependencies.PendingAlerts,
 		managementActor:         dependencies.ManagementActor,
 		logger:                  logger,
 		filter:                  filter,
@@ -120,6 +122,8 @@ func NewHandlerWithDependencies(
 	mux.HandleFunc("/api/v1/deployment-events/{id}", apiHandler.manageDeploymentItem)
 	mux.HandleFunc("/api/v1/alerts/grafana", apiHandler.receiveGrafanaWebhook)
 	mux.HandleFunc("/api/v1/alerts/{id}/remap", apiHandler.remapGrafanaAlert)
+	mux.HandleFunc(pendingAlertsPath, apiHandler.managePendingAlerts)
+	mux.HandleFunc(confirmAlertPath, apiHandler.managePendingAlerts)
 	for _, path := range []string{projectsPath, servicesPath} {
 		mux.HandleFunc(path, apiHandler.manageCatalog)
 		mux.HandleFunc(path+entrySuffix, apiHandler.manageCatalog)

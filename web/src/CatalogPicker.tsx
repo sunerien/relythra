@@ -7,14 +7,18 @@ import SetupForm from "./SetupForm";
 
 type Page = ReturnType<typeof directoryPage>;
 
-function Directory({ project, choose }: { project?: Entry; choose: (entry: Entry) => void }) {
+export function Directory({ project, choose, readOnly = false }: {
+  project?: Pick<Entry, "id">;
+  choose: (entry: Entry) => void;
+  readOnly?: boolean;
+}) {
   const [page, setPage] = useState<Page>();
   const [cursor, setCursor] = useState("");
   const [form, setForm] = useState<Entry | "new">();
   const type = project ? "服务" : "项目";
   const path = project ? "/api/v1/projects/" + project.id + "/services" : "/api/v1/projects";
 
-  if (form) {
+  if (form && !readOnly) {
     const item = form === "new" ? undefined : form;
     return (
       <>
@@ -52,7 +56,7 @@ function Directory({ project, choose }: { project?: Entry; choose: (entry: Entry
     <>
       <div className="section-heading">
         <h3>选择{type}</h3>
-        <button onClick={() => setForm("new")}>新建{type}</button>
+        {!readOnly && <button onClick={() => setForm("new")}>新建{type}</button>}
       </div>
       <SetupForm
         key={cursor}
@@ -70,7 +74,9 @@ function Directory({ project, choose }: { project?: Entry; choose: (entry: Entry
                 <button onClick={() => choose(entry)} aria-label={"选择" + type + " " + entry.slug}>
                   <strong>{entry.slug}</strong> {entry.name}
                 </button>
-                <button onClick={() => setForm(entry)} aria-label={"修改" + type + " " + entry.slug + " 名称"}>改名</button>
+                {!readOnly && (
+                  <button onClick={() => setForm(entry)} aria-label={"修改" + type + " " + entry.slug + " 名称"}>改名</button>
+                )}
               </li>
             ))}
           </ul>

@@ -26,3 +26,10 @@ export const setupMapping = {
   templates: [{ id: "prometheus.service.latency.v1", source: "PROMETHEUS", version: 1 }],
   public_settings: { endpoint: "https://metrics.test" },
 };
+export const pendingAlert = {
+  alert_id: "22222222-2222-4222-8222-222222222222",
+  incident_id: "33333333-3333-4333-8333-333333333333",
+  project_id: project.id, project: project.slug, version: 3, severity: "WARNING",
+  starts_at: "2026-11-22T12:00:00Z", alert_name: "HighLatency",
+  service_hint: "unknown", environment_hint: "dev",
+};

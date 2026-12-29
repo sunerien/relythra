@@ -40,7 +40,9 @@ func (h *handler) manageCatalog(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	h.withManagementAudit(w, r, func(w http.ResponseWriter, r *http.Request) {
-		if h.catalog == nil {
+		// Confirming an alert needs only the local service directory. Keep
+		// all configuration endpoints gated by the outbound policy as before.
+		if h.catalog == nil || (h.mappings == nil && (r.Pattern != servicesPath || r.Method != http.MethodGet)) {
 			writeError(w, r, 503, "management_unavailable", "project configuration is unavailable")
 			return
 		}

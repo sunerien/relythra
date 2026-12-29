@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"strings"
 	"time"
 
@@ -59,6 +60,17 @@ func (repository *Postgres) RemapGrafanaAlert(
 	environment string,
 	filter *redact.Filter,
 ) (GrafanaAlertResult, error) {
+	return repository.remapGrafanaAlert(ctx, alertID, expectedVersion, serviceID, environment, filter, nil)
+}
+
+func (repository *Postgres) remapGrafanaAlert(
+	ctx context.Context,
+	alertID string,
+	expectedVersion int64,
+	serviceID, environment string,
+	filter *redact.Filter,
+	confirmation *pendingConfirmation,
+) (GrafanaAlertResult, error) {
 	if filter == nil {
 		return GrafanaAlertResult{}, redact.ErrUnsafeOutput
 	}
@@ -80,9 +92,14 @@ func (repository *Postgres) RemapGrafanaAlert(
 	if alert.EventVersion != expectedVersion {
 		return GrafanaAlertResult{}, ErrConflict
 	}
+	if confirmation != nil {
+		if err := confirmation.lockIncident(ctx, tx, alertID); err != nil {
+			return GrafanaAlertResult{}, err
+		}
+	}
 	var projectID string
 	if err := tx.QueryRowContext(ctx, `
-		SELECT project_id::text FROM services WHERE id = $1 AND project_id = $2 AND deleted_at IS NULL
+		SELECT project_id::text FROM services WHERE id = $1 AND project_id = $2 AND deleted_at IS NULL FOR SHARE
 	`, serviceID, alert.ProjectID).Scan(&projectID); errors.Is(err, sql.ErrNoRows) {
 		return GrafanaAlertResult{}, ErrInvalidInput
 	} else if err != nil {
@@ -118,6 +135,9 @@ func (repository *Postgres) RemapGrafanaAlert(
 		LIMIT 1
 		FOR UPDATE
 	`, incidentID).Scan(&investigationID, &investigationStatus, &investigationAttempt, &investigationServiceID, &investigationEnvironment)
+	if confirmation != nil && err == nil {
+		return GrafanaAlertResult{}, ErrConflict
+	}
 	if errors.Is(err, sql.ErrNoRows) {
 		err = nil
 		if updated.Status == "FIRING" {
@@ -144,7 +164,9 @@ func (repository *Postgres) RemapGrafanaAlert(
 		}
 	}
 	if investigationID != "" {
-		if investigationStatus == "" || !isTerminalInvestigationStatus(investigationStatus) {
+		// Newly inserted attempts already have this owner. A second UPDATE
+		// would also append a redundant RECEIVED transition audit.
+		if investigationStatus != "" && !isTerminalInvestigationStatus(investigationStatus) {
 			if _, err := tx.ExecContext(ctx, `UPDATE investigations SET service_id=$2, environment=$3 WHERE id=$1`, investigationID, serviceID, environment); err != nil {
 				return GrafanaAlertResult{}, fmt.Errorf("update remapped Grafana investigation ownership: %w", err)
 			}
@@ -170,6 +192,11 @@ func (repository *Postgres) RemapGrafanaAlert(
 		result.DeploymentCount = result.DeploymentMatch.Selected
 		if err := persistGrafanaDeploymentCandidateEvidenceTx(ctx, tx, investigationID, time.Now().UTC(), filter); err != nil {
 			return GrafanaAlertResult{}, fmt.Errorf("persist deployment candidate evidence after Grafana remapping: %w", err)
+		}
+	}
+	if confirmation != nil {
+		if err := confirmation.record(ctx, tx, filter, result); err != nil {
+			return GrafanaAlertResult{}, err
 		}
 	}
 	if err := tx.Commit(); err != nil {
@@ -304,6 +331,7 @@ func (repository *Postgres) ingestOneGrafanaAlert(
 	// row locks, retries can append a delivery but must not change ownership,
 	// end times, evidence, or collection work.
 	resolvedReplay := !created && alert.Status == "RESOLVED"
+	keepManualMapping := false
 	if created {
 		alert, err = scanAlert(tx.QueryRowContext(ctx, `
 			INSERT INTO alerts (
@@ -322,10 +350,21 @@ func (repository *Postgres) ingestOneGrafanaAlert(
 			return GrafanaAlertResult{}, fmt.Errorf("create Grafana alert: %w", err)
 		}
 	} else if !resolvedReplay {
+		// A retry can now match a newly registered service. Keep the
+		// confirmed owner for identical labels and record the delivery's
+		// own match state separately. Changed labels follow normal ingestion.
+		keepManualMapping = alert.EventVersion > 1 && alert.ServiceID != nil && alert.Environment != nil && sameRemappedLabels(alert.Labels, labels)
+		if keepManualMapping {
+			serviceID, environment = *alert.ServiceID, *alert.Environment
+			labels = alert.Labels
+		}
+		// Invalidate pending queue snapshots on redelivery, even when only
+		// the operator-visible labels have changed.
 		// Keep the occurrence start and its source timestamp together. Each
 		// delivery still retains its own redacted payload in alert_deliveries.
 		alert, err = scanAlert(tx.QueryRowContext(ctx, `
 			UPDATE alerts SET service_id = NULLIF($2, '')::uuid, environment = NULLIF($3, ''),
+				event_version = event_version + CASE WHEN service_id IS NULL THEN 1 ELSE 0 END,
 				status = $4, severity = $5, summary = $6, ends_at = $7,
 				labels = $8::jsonb, annotations = $9::jsonb, redacted_payload = $10::jsonb,
 				source_reference = $11
@@ -413,7 +452,7 @@ func (repository *Postgres) ingestOneGrafanaAlert(
 	if resolvedReplay {
 		return result, nil
 	}
-	if matched && input.Status == "FIRING" {
+	if matched && !keepManualMapping && input.Status == "FIRING" {
 		var investigationID string
 		var investigationServiceID string
 		var investigationEnvironment string
@@ -455,6 +494,16 @@ func (repository *Postgres) ingestOneGrafanaAlert(
 		}
 	}
 	return result, nil
+}
+
+func sameRemappedLabels(stored, incoming json.RawMessage) bool {
+	var a, b map[string]string
+	if json.Unmarshal(stored, &a) != nil || json.Unmarshal(incoming, &b) != nil || a["mapping_status"] != "MATCHED" {
+		return false
+	}
+	delete(a, "mapping_status")
+	delete(b, "mapping_status")
+	return maps.Equal(a, b)
 }
 
 func enqueueInvestigationCollectionJobTx(ctx context.Context, tx *sql.Tx, investigationID string) error {

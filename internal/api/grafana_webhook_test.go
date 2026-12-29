@@ -85,7 +85,7 @@ func TestGrafanaWebhookRequiresValidSignatureAndRejectsReplay(t *testing.T) {
 	handler := NewHandlerWithDependencies(Dependencies{
 		GrafanaWebhookSecret: secret, GrafanaAlerts: repository, AuditRecorder: recorder,
 	}, discardLogger())
-	body := `{"receiver":"relythra","status":"firing","alerts":[{"status":"firing","labels":{"project":"store","service":"checkout-api","env":"prod","alertname":"HighLatency"},"annotations":{"summary":"high"},"startsAt":"2026-11-05T20:00:00.123+08:00"}]}`
+	body := `{"receiver":"relythra","status":"firing","alerts":[{"status":"firing","labels":{"project":"store","service":"checkout-api","env":"prod","alertname":"HighLatency","mapping_status":"MATCHED"},"annotations":{"summary":"high"},"startsAt":"2026-11-05T20:00:00.123+08:00"}]}`
 	timestamp := strconv.FormatInt(time.Now().Unix(), 10)
 	signature := signGrafanaNativeRequest([]byte("grafana-secret"), timestamp, []byte(body))
 	request := func(sig string) *httptest.ResponseRecorder {
@@ -108,6 +108,10 @@ func TestGrafanaWebhookRequiresValidSignatureAndRejectsReplay(t *testing.T) {
 	}
 	if len(repository.grafanaInputs) != 1 || repository.grafanaRequestID == "" || repository.grafanaFilter == nil {
 		t.Fatalf("Grafana ingestion input = %+v, request=%q, filter=%v", repository.grafanaInputs, repository.grafanaRequestID, repository.grafanaFilter)
+	}
+	if strings.Contains(string(repository.grafanaInputs[0].Labels), "mapping_status") ||
+		!strings.Contains(string(repository.grafanaInputs[0].RedactedPayload), "mapping_status") {
+		t.Fatal("reserved mapping field belongs only in the redacted delivery")
 	}
 	if repository.grafanaInputs[0].SourceTimeText != "2026-11-05T20:00:00.123+08:00" || repository.grafanaInputs[0].SourceTimezone != "+08:00" ||
 		repository.grafanaInputs[0].StartsAt.Format(time.RFC3339Nano) != "2026-11-05T12:00:00.123Z" {
