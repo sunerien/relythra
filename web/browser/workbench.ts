@@ -36,6 +36,9 @@ const coverage = {
 const origin = "https://workbench.test";
 const list = "/api/v1/investigations";
 const detail = list + "/" + investigationID;
+const listCursor = "77777777-0000-4000-8000-000000000019";
+const longVersion = "v4.8.0+" + "a".repeat(249);
+const latestTime = "2026-11-18T00:57:08Z";
 const control = detail + "/control";
 const notices = detail + "/notification-status";
 const retryNotice = notices + "/retry";
@@ -152,7 +155,31 @@ const responses = new Map<string, unknown>([
   [
     list + "?limit=20&service=checkout-api",
     {
-      items: [{ ...investigationRow, status: "COMPLETED", deployment_candidate_count: 100 }],
+      items: Array.from({ length: 20 }, (_, i) => ({
+        ...investigationRow,
+        investigation_id: i ? "77777777-0000-4000-8000-" + String(i).padStart(12, "0") : investigationID,
+        status: "COMPLETED",
+        latest_deployment: { state: "confirmed", version: i ? "v4.7." + i : longVersion, finished_at: latestTime },
+      })),
+      next_before: listCursor,
+      limit: 20,
+    },
+  ],
+  [
+    list + "?before=" + listCursor + "&limit=20&service=checkout-api",
+    {
+      items: [
+        { state: "tied", finished_at: latestTime },
+        { state: "incomplete" },
+        { state: "confirmed", finished_at: latestTime },
+        { state: "unconfirmed" },
+        { state: "missing" },
+      ].map((latest_deployment, i) => ({
+        ...investigationRow,
+        investigation_id: "88888888-0000-4000-8000-" + String(i).padStart(12, "0"),
+        deployment_candidate_count: [2, 100, 1, 1, 0][i],
+        latest_deployment,
+      })),
       limit: 20,
     },
   ],
@@ -325,7 +352,31 @@ for (const width of [1280, 320]) {
       await service.press("Enter");
       const open = button("查看调查 " + investigationID);
       await open.waitFor();
+      const first = page.getByText(longVersion, { exact: true });
+      const row = page.locator("tbody tr").filter({ has: open });
+      const summary = row.locator("summary");
+      await summary.waitFor();
+      assert.ok(!(await first.isVisible()));
+      await summary.press("Enter");
+      await first.waitFor();
       await checkWidth(page);
+      await summary.press("Enter");
+      await first.waitFor({ state: "hidden" });
+      await row.getByText("2026-11-18 00:57:08").waitFor();
+      await row.getByText(/2 个候选/).waitFor();
+      await checkWidth(page);
+      await button("下一页").press("Enter");
+      await page.getByText("同一时间有多次部署").waitFor();
+      await page.getByText("候选范围不完整").waitFor();
+      await page.getByText("版本未知").waitFor();
+      await page.getByText("暂无已确认部署").waitFor();
+      await page.getByText("无部署候选", { exact: true }).waitFor();
+      assert.equal(await first.count(), 0);
+      await checkWidth(page);
+      await button("上一页").press("Enter");
+      await summary.waitFor();
+      assert.equal(reads.filter((url) => url.startsWith(list + "?")).length, 4);
+      assert.ok(!reads.some((url) => url.startsWith(list + "/")));
       await open.press("Enter");
       await page.getByText("MEDIUM · 定性等级").waitFor();
       await page.getByText(/共 4 条 · 本页 4 条/).waitFor();

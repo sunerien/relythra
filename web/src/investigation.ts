@@ -188,6 +188,31 @@ export const severities = [
   "UNKNOWN",
 ] as const;
 
+// Older API versions only provided the candidate count.
+function latestDeployment(value: unknown, count: number) {
+  if (value === undefined) return undefined;
+  const row = object(value);
+  const state = choice(row.state, [
+    "confirmed", "tied", "missing", "unconfirmed", "incomplete",
+  ] as const);
+  const timed = state === "confirmed" || state === "tied";
+  if (
+    (state === "missing") !== (count === 0) ||
+    (state === "tied" && count < 2) ||
+    timed !== (row.finished_at !== undefined) ||
+    (state !== "confirmed" && row.version !== undefined)
+  ) return invalid();
+  const raw = row.version === undefined ? undefined : text(row.version);
+  const version = raw?.includes("[REDACTED]") ? undefined : raw;
+  if (version !== undefined && !/^[a-zA-Z0-9][a-zA-Z0-9._+-]{0,255}$/.test(version))
+    return invalid();
+  return {
+    state,
+    version,
+    finished_at: timed ? timestamp(row.finished_at) : undefined,
+  };
+}
+
 export function parseInvestigationPage(value: unknown) {
   const page = object(value);
   const limit = integer(page.limit);
@@ -200,6 +225,7 @@ export function parseInvestigationPage(value: unknown) {
     return invalid();
   const items = page.items.map((value: unknown) => {
     const row = object(value);
+    const candidateCount = integer(row.deployment_candidate_count);
     return {
       investigation_id: id(row.investigation_id),
       project_slug: text(row.project_slug),
@@ -209,7 +235,8 @@ export function parseInvestigationPage(value: unknown) {
       severity: choice(row.severity, severities),
       started_at: timestamp(row.started_at),
       duration_ms: row.duration_ms === null ? null : integer(row.duration_ms),
-      deployment_candidate_count: integer(row.deployment_candidate_count),
+      deployment_candidate_count: candidateCount,
+      latest_deployment: latestDeployment(row.latest_deployment, candidateCount),
       report_confidence:
         row.report_confidence === null
           ? null

@@ -1364,7 +1364,10 @@ describe("investigation list", () => {
     mockAPI({
       [filtered]: async () =>
         response({
-          items: [{ ...investigationRow, investigation_id: other }],
+          items: [{
+            ...investigationRow, investigation_id: other,
+            latest_deployment: { state: "confirmed", version: "r42+blue", finished_at: "2026-11-18T09:00:00+08:00" },
+          }],
           limit: 1,
           next_before: other,
         }),
@@ -1387,7 +1390,12 @@ describe("investigation list", () => {
     });
     fireEvent.click(screen.getByRole("button", { name: "筛选" }));
     expect(await screen.findByText("暂无报告")).toBeInTheDocument();
+    expect(screen.getByText("r42+blue")).toBeInTheDocument();
+    expect(screen.getByText("2026-11-18 01:00:00")).toHaveAttribute("datetime", "2026-11-18T09:00:00+08:00");
+    expect(screen.getByText(/2 个候选/)).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "下一页" }));
+    expect(await screen.findByText(/2 个候选/)).toBeInTheDocument();
+    expect(screen.queryByText("r42+blue")).not.toBeInTheDocument();
     fireEvent.click(
       await screen.findByRole("button", {
         name: "查看调查 " + investigationID,

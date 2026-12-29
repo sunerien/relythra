@@ -722,6 +722,27 @@ pre {
   overflow-wrap: anywhere;
   font-weight: normal;
 }
+.list-deployment {
+  display: grid;
+  gap: 0.2rem;
+  max-width: 16rem;
+  overflow-wrap: anywhere;
+}
+.list-deployment summary {
+  color: #166744;
+  font-weight: 650;
+  cursor: pointer;
+}
+.list-deployment summary:focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: 2px;
+}
+.investigation-list .duration-cell {
+  white-space: nowrap;
+}
+.list-deployment .muted {
+  font-size: 0.78rem;
+}
 .investigation-list th span {
   display: block;
   margin-top: 0.25rem;
@@ -767,6 +788,8 @@ pre {
     overflow-wrap: anywhere;
   }
   .investigation-list tbody th,
+  .investigation-list .deployment-cell,
+  .investigation-list .confidence-cell,
   .investigation-list td:last-child {
     grid-column: 1 / -1;
     max-width: none;

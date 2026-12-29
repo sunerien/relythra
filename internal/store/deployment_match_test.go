@@ -104,6 +104,13 @@ func testDeploymentMatchCoverage(t *testing.T, window domain.DeploymentWindow) {
 	for _, remap := range []bool{false, true} {
 		r := apply(fmt.Sprintf("ties-%t", remap), remap)
 		check(r, expected, 103)
+		limited, err := repo.ListInvestigations(ctx, InvestigationListFilter{Limit: 20})
+		if err != nil || !slices.ContainsFunc(limited.Items, func(item InvestigationListItem) bool {
+			return item.InvestigationID == r.InvestigationID && item.DeploymentCandidateCount == 100 &&
+				item.LatestDeployment == (LatestDeployment{State: "incomplete"})
+		}) {
+			t.Fatalf("unexpected truncated deployment summary: %v", err)
+		}
 		// A later, narrower match cannot erase historical evidence or feed
 		// stale incident links back into a new worker request.
 		narrow := repo.WithDeploymentWindow(domain.DeploymentWindow{Lookback: time.Minute, Lookahead: 30 * time.Second})
@@ -121,7 +128,7 @@ func testDeploymentMatchCoverage(t *testing.T, window domain.DeploymentWindow) {
 		}
 		list, err := repo.ListInvestigations(ctx, InvestigationListFilter{Limit: 20})
 		if err != nil || !slices.ContainsFunc(list.Items, func(item InvestigationListItem) bool {
-			return item.InvestigationID == r.InvestigationID && item.DeploymentCandidateCount == 0
+			return item.InvestigationID == r.InvestigationID && item.DeploymentCandidateCount == 0 && item.LatestDeployment == (LatestDeployment{State: "missing"})
 		}) {
 			t.Fatalf("stale list count: %v", err)
 		}
