@@ -17,6 +17,9 @@ const faults = new Map([
 ]);
 
 const mechanisms = new Map([
+  ["An invalid timeout setting may explain the repeated configuration errors.", "超时配置值无效，可能导致同一版本反复报告配置错误。"],
+  ["A query plan regression after the lookup predicate changed may explain the latency increase.", "查询条件改变后，执行计划可能退化，导致延迟升高。"],
+  ["Retained memory may explain the growth that cleared after the container started again.", "容器重新启动后内存占用回落，此前的持续增长可能来自内存滞留。"],
   ["Low available bytes on app-data may prevent writes by multiple services.", "app-data 挂载点的可用空间不足，可能导致多个服务无法写入。"],
   ["Slow database queries may increase request latency.", "数据库查询变慢可能延长请求耗时。"],
   ["Sustained container memory growth may exhaust available memory.", "容器内存持续增长可能耗尽可用内存。"],
@@ -26,6 +29,18 @@ const mechanisms = new Map([
 
 // Only translate known, fixed recommendations. Preserve new API text verbatim.
 const reviews = new Map([
+  [
+    "Check the changed timeout against the deployed parser and repeated invalid-value errors for the same key and release.",
+    "对照已部署版本的解析规则，核对改动的超时值和同一配置键反复出现的无效值错误。",
+  ],
+  [
+    "Compare execution plans and expression indexes for the old and case-folded predicates. Neither the plan nor index coverage was observed.",
+    "对比原查询与转换大小写后查询的执行计划和表达式索引。当前证据未包含实际计划或索引覆盖情况。",
+  ],
+  [
+    "Compare heap profiles, cache size and traffic across the start change. A memory reset alone cannot prove a leak.",
+    "对比重启前后的堆分析、缓存大小和流量。仅凭内存回落无法证明泄漏。",
+  ],
   [
     "Compare available bytes with ENOSPC events on the same host and mount. Check inode and quota limits.",
     "对照同一宿主机和挂载点的可用字节数与 ENOSPC 写入错误，核对 inode 余量和配额限制。",

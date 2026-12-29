@@ -176,6 +176,13 @@ func TestLookupRequiresProofAndCitations(t *testing.T) {
 			t.Fatal("missing candidate")
 		}
 		original := p.picks[0]
+		// The generic sentence must still miss even with the same proof.
+		generic := original
+		generic.Mechanism = "slow-query"
+		p.picks[0] = generic
+		if assess(c, s, false, p).Score.Top3 {
+			t.Fatal("borrowed a specific mechanism from the observations")
+		}
 		other := c
 		other.ExpectedRootCause.Category = "healthy"
 		other.AllowedVariants = nil
@@ -189,7 +196,7 @@ func TestLookupRequiresProofAndCitations(t *testing.T) {
 				t.Fatal("uncited observation counted", i)
 			}
 		}
-		p.picks[0] = original
+		p.picks[0] = generic
 		p.picks[0].Proof = nil
 		if a := assess(c, s, false, p); a.Score.Top3 || len(a.LookupChangeRanks) > 0 {
 			t.Fatal("generic SQL counted as a plan regression")
@@ -249,7 +256,7 @@ func TestCreditDoesNotInferMoreThanTheCandidate(t *testing.T) {
 			}
 			before := raw(p.picks)
 			a := assess(c, s, false, p)
-			want := slot == fixedDelay
+			want := slot == fixedDelay || agent
 			if a.Score.Top1 != want || a.Score.Top3 != want || a.Score.Verified != len(c.RequiredEvidence) {
 				t.Errorf("slot %d agent=%t: full evidence, want hit=%t, got %+v", slot, agent, want, a.Score)
 			}
@@ -272,11 +279,12 @@ func TestReportCreditUsesTheStatedMechanismAndEntity(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, tc := range []struct {
-		slot           int
-		rule, specific string
+		slot                    int
+		rule, specific, generic string
 	}{
-		{checkout, diagnosis.RuleSlowQueryLatency, "query-plan-regression"},
-		{invalidConfig, diagnosis.RuleConfigurationErrorSignal, "invalid-timeout"},
+		{checkout, diagnosis.RuleSlowQueryLatency, "query-plan-regression", "Slow database queries may increase request latency."},
+		{invalidConfig, diagnosis.RuleConfigurationErrorSignal, "invalid-timeout", "Missing or invalid configuration may prevent normal service operation."},
+		{memoryGrowth, diagnosis.RuleContainerMemoryGrowth, "retained-memory", "Sustained container memory growth may exhaust available memory."},
 	} {
 		c := suite[tc.slot]
 		s := replay(tc.slot, c.Service, c.Environment, c.Window.Start, c.Window.End, false)
@@ -286,7 +294,7 @@ func TestReportCreditUsesTheStatedMechanismAndEntity(t *testing.T) {
 			t.Fatal("missing final candidate", err)
 		}
 		candidate := report.Candidates[0]
-		if candidate.RuleID != tc.rule || candidate.Hypothesis == nil || candidate.Hypothesis.TriggerChange == "unknown" {
+		if candidate.RuleID != tc.rule || candidate.Hypothesis == nil || (tc.slot != memoryGrowth && candidate.Hypothesis.TriggerChange == "unknown") {
 			t.Fatalf("missing change association for slot %d", tc.slot)
 		}
 		check := func(want bool) {
@@ -297,16 +305,26 @@ func TestReportCreditUsesTheStatedMechanismAndEntity(t *testing.T) {
 				t.Fatalf("slot %d: want hit=%t, got %+v", tc.slot, want, got)
 			}
 		}
+		check(true)
+		stated := candidate.Mechanism
+		if reportPick(candidate).Mechanism != tc.specific {
+			t.Fatal("wrong or implicit mechanism", stated)
+		}
+		candidate.Mechanism = tc.generic
 		check(false)
 		candidate.Mechanism = ""
 		check(false)
 		candidate.Mechanism = tc.specific
 		check(true)
+		candidate.Mechanism = stated
 		candidate.EntityID = hostID
 		check(false)
-		candidate.EntityID, candidate.EntityType = serviceID, "HOST"
+		candidate.EntityID, candidate.EntityType = report.Candidates[0].EntityID, "HOST"
 		check(false)
-		candidate.EntityType = "SERVICE"
+		candidate.EntityType = report.Candidates[0].EntityType
+		candidate.Proof = nil
+		check(false)
+		candidate.Proof = report.Candidates[0].Proof
 		candidate.Proof.SupportEvidenceIDs = []string{hostID}
 		check(false)
 	}

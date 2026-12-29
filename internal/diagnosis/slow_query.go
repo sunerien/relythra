@@ -18,6 +18,7 @@ const slowQueryThreshold = 150 * time.Millisecond
 type slowQueryEvent struct {
 	at                   time.Time
 	operation            string
+	durationMS           float64
 	release, fingerprint string
 	hostID, container    string
 	scoped               bool
@@ -120,7 +121,7 @@ func slowQueryIdentity(content string, stream map[string]string, scope *ServiceS
 	}
 	switch operation {
 	case "SELECT", "INSERT", "UPDATE", "DELETE":
-		event := slowQueryEvent{operation: operation, hostID: slowQueryHostID(stream, labels, scope),
+		event := slowQueryEvent{operation: operation, durationMS: durationMS, hostID: slowQueryHostID(stream, labels, scope),
 			scoped: scope != nil && stream["service"] == scope.ServiceSlug && stream["env"] == scope.Environment}
 		if event.scoped && scope.ProjectSlug != "" && stream["project"] == scope.ProjectSlug && stream["release"] == labels["release"] {
 			event.release = labels["release"]

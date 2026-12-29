@@ -159,6 +159,10 @@ func TestDiskCapacityReport(t *testing.T) {
 				!slices.Equal(c.Proof.SupportEvidenceIDs, []string{metricID, logID}) {
 				t.Fatalf("candidate=%+v proof=%+v", c, c.Proof)
 			}
+			disk, err := analyzeVersion(t.Context(), id, registration, timeline, "v0.56.0")
+			if err != nil || disk.ProofPolicyVersion != "v1.17.0" || len(disk.Candidates) != 1 || disk.Candidates[0].Confidence != c.Confidence || disk.Candidates[0].RuleID != c.RuleID {
+				t.Fatalf("disk replay changed: %+v %v", disk, err)
+			}
 			for _, version := range []string{"v0.54.0", "v0.55.0"} {
 				old, err := analyzeVersion(t.Context(), id, registration, timeline, version)
 				if err != nil || len(old.Candidates) != 0 || old.ProofPolicyVersion != "v1.16.0" {

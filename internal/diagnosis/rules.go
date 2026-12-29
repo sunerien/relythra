@@ -22,7 +22,8 @@ import (
 )
 
 const (
-	RuleSetVersion               = "v0.56.0"
+	RuleSetVersion               = "v0.57.0"
+	diskRuleSetVersion           = "v0.56.0"
 	queryFailureRuleSetVersion   = "v0.55.0"
 	RuleDiskCapacity             = "host-disk-capacity.v1"
 	previousRuleSetVersion       = "v0.54.0"
@@ -132,6 +133,7 @@ type Candidate struct {
 	memoryRestartWitnesses     []memoryRestartWitness
 	memoryHostMetricIDs        []string
 	diskZeroEvidenceID         string
+	refinement                 mechanismRefinement
 }
 
 type memoryRestartWitness struct {
@@ -353,7 +355,7 @@ func Analyze(ctx context.Context, input AnalysisInput) (AnalysisResult, error) {
 
 // SupportsRuleSet identifies the implementations retained for immutable replays.
 func SupportsRuleSet(version string) bool {
-	return version == RuleSetVersion || version == queryFailureRuleSetVersion || version == previousRuleSetVersion
+	return PolicyForRuleSet(version) != ""
 }
 
 // AnalyzeVersion is for replaying a sealed rule version. New investigations use Analyze.
@@ -1038,7 +1040,7 @@ func AnalyzeVersion(ctx context.Context, input AnalysisInput, version string) (A
 		result.Candidates = append(result.Candidates, *candidate)
 	}
 
-	if version == RuleSetVersion {
+	if version == RuleSetVersion || version == diskRuleSetVersion {
 		if disk, gap := diskPressure(input); disk != nil {
 			result.Candidates = append(result.Candidates, *disk)
 		} else if gap != "" {
@@ -1199,6 +1201,13 @@ func attachCandidateProof(candidate *Candidate, input AnalysisInput, serviceLate
 			proofIDs = correlatedIDs
 			candidate.SupportEvidenceIDs = appendUnique(candidate.SupportEvidenceIDs, proofIDs...)
 			sort.Strings(candidate.SupportEvidenceIDs)
+		}
+		if version == RuleSetVersion && id == "same_container_memory_growth" && len(proofIDs) == 1 && scope != nil && scope.InvestigationID == investigationID {
+			if ids := retainedMemoryWitness(candidate.EntityID, evidenceByID[proofIDs[0]], evidenceByID, *scope); len(ids) > 0 {
+				candidate.refinement = mechanismRefinement{RetainedMemoryMechanism, ids}
+				proofIDs = ids
+				candidate.SupportEvidenceIDs = uniqueSorted(append(candidate.SupportEvidenceIDs, ids...))
+			}
 		}
 		if candidate.FaultType == ProofFaultDiskCapacity && id == "zero_available_bytes" && candidate.diskZeroEvidenceID != "" {
 			proofIDs = []string{candidate.diskZeroEvidenceID}
@@ -1452,6 +1461,9 @@ func attachCandidateProof(candidate *Candidate, input AnalysisInput, serviceLate
 	candidate.Confidence = proof.Confidence
 	candidate.ContradictEvidenceIDs = proof.ContradictEvidenceIDs
 	candidate.Proof = &proof
+	if version == RuleSetVersion && scope != nil && scope.InvestigationID == investigationID && candidate.EntityType == "SERVICE" && candidate.EntityID == scope.ServiceID {
+		candidate.refinement = changedMechanism(*candidate, evidenceByID, *scope)
+	}
 	return nil
 }
 
