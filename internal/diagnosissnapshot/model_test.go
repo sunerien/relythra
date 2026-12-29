@@ -77,7 +77,13 @@ func TestModelAdjudication(t *testing.T) {
 	if legacy.ModelReview.PromptVersion != model.LegacyVersion || legacy.Candidates[0].Hypothesis != nil || legacy.ModelReview.InputSHA256 != "a940f73038db86d33e90ae3b192fdf07baa003215fa860a71739be36b00ca1c5" {
 		t.Errorf("legacy golden request %s", legacy.ModelReview.InputSHA256)
 	}
-	if got.ModelReview.InputSHA256 != "0d2f5eaa8176b74dbc791db16aa47b45fa0fc4e80d1b72541579ea4d4f983727" {
+	v2Result := result
+	v2Result.ProofPolicyVersion = "v1.16.0"
+	v2 := rebuild(v2Result, items, &diagnosis.ModelReview{Model: "test-1", Status: "abstained"}, store.RecoveryGapVersion)
+	if v2.ModelReview.PromptVersion != model.PreviousVersion || v2.ModelReview.InputSHA256 != "0d2f5eaa8176b74dbc791db16aa47b45fa0fc4e80d1b72541579ea4d4f983727" {
+		t.Errorf("v2 golden request %s", v2.ModelReview.InputSHA256)
+	}
+	if got.ModelReview.PromptVersion != model.Version || got.ModelReview.InputSHA256 != "da782dabbd20c986874c7d9bd9b31cfbd6118adea2d8ed600a81a46f2696cb45" {
 		t.Errorf("golden request %s", got.ModelReview.InputSHA256)
 	}
 	for _, change := range []func(*diagnosis.Proposal){

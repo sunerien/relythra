@@ -9,7 +9,8 @@ import (
 )
 
 const (
-	ProofPolicyVersion = "v1.16.0"
+	ProofPolicyVersion     = "v1.17.0"
+	ProofFaultDiskCapacity = "HOST_DISK_CAPACITY_PRESSURE"
 
 	ProofFaultSlowSQL         = "DATABASE_PERFORMANCE"
 	ProofFaultMemoryLeak      = "CONTAINER_MEMORY_GROWTH_SIGNAL"
@@ -85,7 +86,29 @@ type proofObligation struct {
 	minimum bool
 }
 
+// PolicyForRuleSet preserves the exact proof catalog of sealed snapshots.
+func PolicyForRuleSet(version string) string {
+	switch version {
+	case RuleSetVersion:
+		return ProofPolicyVersion
+	case previousRuleSetVersion, queryFailureRuleSetVersion:
+		return "v1.16.0"
+	default:
+		return ""
+	}
+}
+
 var proofPolicies = map[string]ProofPolicy{
+	ProofFaultDiskCapacity: {
+		FaultType:                   ProofFaultDiskCapacity,
+		MinimumObligationIDs:        []string{"sustained_low_available_bytes", "multiple_services_reporting_enospc"},
+		HighConfidenceObligationIDs: []string{"zero_available_bytes"},
+		ExpectedSourceFamilies: map[string][]string{
+			"sustained_low_available_bytes":      {"prometheus"},
+			"multiple_services_reporting_enospc": {"loki"},
+			"zero_available_bytes":               {"prometheus"},
+		},
+	},
 	ProofFaultSlowSQL: {
 		FaultType: ProofFaultSlowSQL,
 		MinimumObligationIDs: []string{

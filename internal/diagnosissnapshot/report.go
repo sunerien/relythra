@@ -224,6 +224,8 @@ func mechanism(fault string) string {
 		return "Sustained container memory growth may exhaust available memory."
 	case diagnosis.ProofFaultConfiguration:
 		return "Missing or invalid configuration may prevent normal service operation."
+	case diagnosis.ProofFaultDiskCapacity:
+		return "Low available bytes on app-data may prevent writes by multiple services."
 	case diagnosis.ProofFaultRuntimeResource:
 		return "Host resource contention may disrupt workloads on the same host."
 	default:
@@ -240,6 +242,8 @@ func reviewStep(fault string) string {
 		return "Compare container memory with healthy peers and check whether growth preceded the restart or OOM window."
 	case diagnosis.ProofFaultConfiguration:
 		return "Check whether the deployed configuration changed the key named in repeated startup errors."
+	case diagnosis.ProofFaultDiskCapacity:
+		return "Compare available bytes with ENOSPC events on the same host and mount. Check inode and quota limits."
 	case diagnosis.ProofFaultRuntimeResource:
 		return "Compare host pressure and affected instances with healthy peers and competing code changes."
 	default:

@@ -42,6 +42,7 @@ func analyzeVersion(ctx context.Context, id string, registration store.Investiga
 		}
 		result := diagnosis.IncompleteSnapshot()
 		result.RuleSetVersion, result.ThresholdVersion = version, version
+		result.ProofPolicyVersion = diagnosis.PolicyForRuleSet(version)
 		return result, nil
 	}
 	var scope *diagnosis.ServiceScope

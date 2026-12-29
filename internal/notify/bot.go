@@ -157,6 +157,7 @@ func (m Message) render(origin string) string {
 		diagnosis.ProofFaultMemoryLeak:      "容器内存持续增长",
 		diagnosis.ProofFaultConfiguration:   "服务配置错误",
 		diagnosis.ProofFaultRuntimeResource: "宿主机资源压力",
+		diagnosis.ProofFaultDiskCapacity:    "宿主机磁盘空间不足",
 	}[m.Fault]
 	if top == "" || m.Confidence == "INCONCLUSIVE" {
 		top = "证据不足，请查看报告"

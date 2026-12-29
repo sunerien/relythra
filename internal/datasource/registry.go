@@ -86,7 +86,25 @@ var lokiParameters = []string{
 	"cursor", "direction", "end", "environment", "limit", "service", "severity", "start",
 }
 
+// Disk templates opt into one exporter-defined, non-path mount alias.
+// Mounts are never supplied by alert labels, callers or a model.
+const (
+	DiskCapacityTemplate = "prometheus.host.disk_capacity.v1"
+	DiskWritesTemplate   = "loki.host.disk_writes.v1"
+	DiskMountID          = "app-data"
+)
+
 var templateRegistry = map[string]Template{
+	DiskCapacityTemplate: {
+		ID: DiskCapacityTemplate, Version: 1, Source: SourcePrometheus,
+		Purpose:      "Read fresh available and capacity bytes for the app-data mount.",
+		ResultSchema: "metric.series.v1", AllowedParameters: prometheusParameters,
+	},
+	DiskWritesTemplate: {
+		ID: DiskWritesTemplate, Version: 1, Source: SourceLoki,
+		Purpose:      "Read scoped ENOSPC write events for the app-data mount.",
+		ResultSchema: "log.entry_list.v1", AllowedParameters: lokiParameters,
+	},
 	"github.commits.v1": {
 		ID: "github.commits.v1", Version: 1, Source: SourceGitHub,
 		Purpose:      "Read commits in the bounded diagnosis window.",

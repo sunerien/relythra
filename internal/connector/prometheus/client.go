@@ -286,6 +286,7 @@ func (connector *Connector) Query(ctx context.Context, target Target, query data
 	if len(result.Warnings) > 0 {
 		result.Partial = true
 	}
+	diskQuery := query.TemplateID == datasource.DiskCapacityTemplate
 	hostQuery := strings.HasPrefix(query.TemplateID, "prometheus.runtime.host.")
 	totalPoints := 0
 	allSeriesStale := true
@@ -307,6 +308,16 @@ func (connector *Connector) Query(ctx context.Context, target Target, query data
 			result.Partial = true
 			addWarning(&result.Warnings, "one or more series had no valid samples")
 			continue
+		}
+		if diskQuery {
+			// Keep only public identities. Never retain a device, path or exporter metadata.
+			labels, ok := datasource.DiskLabels(series.Labels, query)
+			if !ok || len(series.Samples) != len(rawSeries.Values) {
+				result.Partial = true
+				addWarning(&result.Warnings, "invalid disk identity or samples")
+				continue
+			}
+			series.Labels = labels
 		}
 		if hostQuery && (len(series.Samples) != len(rawSeries.Values) || !validRuntimeGrid(series, query, queryType, "host_id", "instance")) {
 			// Retain partial observations for inspection, never as complete controls.
@@ -364,8 +375,14 @@ func (connector *Connector) Query(ctx context.Context, target Target, query data
 	}
 	result.Empty = len(result.Series) == 0
 	result.Stale = !result.Empty && allSeriesStale
+	if diskQuery && !result.Empty {
+		if _, ok := DiskGrid(result.Series, query, queryType); !ok {
+			result.Partial = true
+			addWarning(&result.Warnings, "missing or ambiguous disk capacity pair")
+		}
+	}
 	completeRange := queryType == datasource.QueryTypeRange && !result.Empty && !result.Partial && !result.Stale
-	result.HostScrapesChecked = hostQuery && completeRange
+	result.HostScrapesChecked = (hostQuery || diskQuery) && completeRange
 	result.ContainerScrapesChecked = containerQuery && completeRange
 	result.ReadinessScrapesChecked = query.TemplateID == readinessTemplateID && completeRange
 	return result, nil
@@ -608,6 +625,8 @@ func buildExpression(query datasource.NormalizedQuery, containerQuery bool) (str
 		return expression, unit, nil
 	}
 	switch query.TemplateID {
+	case datasource.DiskCapacityTemplate:
+		return diskExpression(selector), "bytes", nil
 	case "prometheus.service.latency.v1":
 		return "histogram_quantile(0.95, sum by (le, route) (rate(demo_http_request_duration_seconds_bucket{" + selector + "}[5m])))", "seconds", nil
 	case "prometheus.service.error_ratio.v1":

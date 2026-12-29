@@ -9,6 +9,7 @@ type Props = {
 };
 
 const faults = new Map([
+  ["HOST_DISK_CAPACITY_PRESSURE", "宿主机磁盘空间不足"],
   ["DATABASE_PERFORMANCE", "慢 SQL"],
   ["CONFIGURATION_ERROR_LOG_SIGNAL", "配置错误"],
   ["CONTAINER_MEMORY_GROWTH_SIGNAL", "容器内存增长"],
@@ -16,6 +17,7 @@ const faults = new Map([
 ]);
 
 const mechanisms = new Map([
+  ["Low available bytes on app-data may prevent writes by multiple services.", "app-data 挂载点的可用空间不足，可能导致多个服务无法写入。"],
   ["Slow database queries may increase request latency.", "数据库查询变慢可能延长请求耗时。"],
   ["Sustained container memory growth may exhaust available memory.", "容器内存持续增长可能耗尽可用内存。"],
   ["Missing or invalid configuration may prevent normal service operation.", "配置缺失或值无效可能导致服务无法正常运行。"],
@@ -24,6 +26,10 @@ const mechanisms = new Map([
 
 // Only translate known, fixed recommendations. Preserve new API text verbatim.
 const reviews = new Map([
+  [
+    "Compare available bytes with ENOSPC events on the same host and mount. Check inode and quota limits.",
+    "对照同一宿主机和挂载点的可用字节数与 ENOSPC 写入错误，核对 inode 余量和配额限制。",
+  ],
   [
     "Compare query latency and slow logs with request volume and host pressure in the same window.",
     "对照同一时段的查询延迟、慢查询日志、请求量和宿主机负载。",
