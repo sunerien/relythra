@@ -9,7 +9,7 @@ make evaluation-gate
 
 两个命令都用 `git archive HEAD` 构建当前**已提交**版本，每次新建私有目录并打印路径。开发中的未提交改动用 `go test -race ./test/evaluation` 验证。前者在完成有效比较后成功退出，质量不达标仍保留红项。后者重新执行全量评测，只有 v1 四项指标均达标才能通过。发布前运行后者。两个入口遇到安全失败、错误或中断均失败。评测进程退出码 1 表示质量未达标，2 表示无法作正式比较。Make 和 Docker 自身的错误可有不同退出码。
 
-Backend CI 运行前者并保留 `paired-evaluation-*` 三天。下载工件后，先看 `report.json` 的 State、Gate、Expected 和 Recorded，再看 [评分口径](#评分口径)。不能用 Backend 通过替代发布验收。按提交核对[固定集复验记录](../../docs/verification.md#固定集复验记录)，真实模型、通知与镜像的验收范围见[剩余风险](../../docs/security/acceptance.md#剩余风险与复查)。
+Backend CI 运行前者并保留 `paired-evaluation-*` 三天。下载工件后，先看 `report.json` 的 State、Gate、Expected 和 Recorded，再看 [评分口径](#评分口径)。不能用 Backend 通过替代发布验收。按提交核对[固定集复验记录](../../docs/verification.md#固定集复验记录)，分别核对[真实模型配对实测](../../docs/verification.md#百炼模型配对实测)、[专用测试群投递](../../docs/security/acceptance.md#专用测试群投递)和[候选镜像验收范围](../../docs/security/acceptance.md#剩余风险与复查)。
 
 ## 评测范围
 
