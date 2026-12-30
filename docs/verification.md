@@ -80,7 +80,7 @@ make evaluation-gate
 
 ## 交付证据
 
-2026-12-29 复跑主干 [b00a682](https://github.com/sunerien/relythra/commit/b00a682d1301a154bbb2160d3c7e24eff1e82c80)，**v1 通过固定集门禁**。真实群投递、真实模型效果、候选镜像及部署环境仍[待验收](security/acceptance.md#剩余风险与复查)。本次没有发布版本。
+2026-12-29 复跑主干 [b00a682](https://github.com/sunerien/relythra/commit/b00a682d1301a154bbb2160d3c7e24eff1e82c80)，**v1 通过固定集门禁**。2026-12-30 完成[飞书和企业微信专用测试群投递](security/acceptance.md#专用测试群投递)，两个群各收到一条消息，两个链接均打开同一调查。真实模型效果、候选镜像及部署环境仍[待验收](security/acceptance.md#剩余风险与复查)。本次没有发布版本。
 
 [固定集](../test/evaluation/README.md#评分口径)包含七个合成案例，每例十轮，另加四十轮缺证据对照，共 110 对。Top-1 和 Top-3 只计算四种故障的四十轮。重复运行用来检查稳定性。本次 `report.json` 记录的规则集为 `v0.57.0`，证明策略为 `v1.17.0`，提示模板为 `ranking-v3`。
 
@@ -135,7 +135,7 @@ go test -count=1 -v ./test/evaluation -run '^TestHeldOut'
 | --- | --- |
 | `make fault-smoke` | `inventory-evaluation-*` 的三种故障各一轮，基线、故障、恢复共九个阶段均通过。仅验证业务行为 |
 | `make control-eval` | `release-controls-*` 中的 `summary.json` 记录正确弃答 20/20、错误高置信 0/30、宿主机压力前三命中 10/10 |
-| `make security-acceptance` | 对照 `demo-smoke-artifacts-clean-slow-sql-*` 的 `report.json`、`security.json` 与截图。测试接收端的成功回执无法验证[真实群投递](https://github.com/sunerien/relythra/issues/247) |
+| `make security-acceptance` | 对照 `demo-smoke-artifacts-clean-slow-sql-*` 的 `report.json`、`security.json` 与截图。测试接收端的回执仅适用于本地演练。[专用测试群实收记录](security/acceptance.md#专用测试群投递)单独核对 |
 | [并行产物复核](demo.md#核验并行验收产物) | 当前矩阵的任务数与早期版本不同。复核旧运行时使用相应提交的脚本和任务清单 |
 
 [候选镜像验收 #250](https://github.com/sunerien/relythra/issues/250) 还需要目标架构镜像摘要、SBOM、来源证明、扫描和回滚记录。`images.txt` 和评测报告仅给出本地镜像身份。核对 [Tags](https://github.com/sunerien/relythra/tags) 与 [Releases](https://github.com/sunerien/relythra/releases) 时，应使用获批的候选提交和发布物。
